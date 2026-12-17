@@ -1,0 +1,110 @@
+## Context
+do-no-work's team has no live picture. `team-status` lists run records; GitHub holds the labels and PRs; the scheduler holds the next tick. team-watch joins them into one model and draws it as the flow line the owner picked (direction B, `design/refs/flow-line.html`). It must stay a viewer: it reads, it never acts.
+
+## Goals / Non-Goals
+Goals: the canvas's direction B, live, with real data; started from any terminal; honest state (unknown is `?`, never a guess); bounded GitHub calls; works at phone width; testable without a browser.
+
+Non-goals: writes, `claude` runs, log reading, remote access, the phase 2 step line, a terminal renderer, a desktop wrapper.
+
+## Decisions
+
+### One Rust binary, a local page
+The owner wants the canvas look and wants to start it from any terminal. Only a browser can draw that look, so the binary serves a page on `127.0.0.1` and opens the browser. Rust was the owner's pick. The page is plain HTML, CSS and JavaScript with no build step and no framework, embedded in the binary with `include_str!`, so `cargo install` is the whole install and the page cannot drift from the binary.
+
+Crates, pinned in `Cargo.lock`: `tiny_http` (sync HTTP server, no async runtime), `serde`, `serde_json`, `clap` (derive), `jiff` (time zones, RFC 3339), `wait-timeout` (command timeouts). Dev: `insta` (JSON snapshots). Fonts (Inter, IBM Plex Mono) ship as `woff2` files in `assets/` under the SIL Open Font License, embedded and served by the binary, so the page needs no network.
+
+### Process shape
+- Main thread: parse flags, start collectors, bind `127.0.0.1:<port>` (default 7341; in use: exit 1 naming the port and `--port`), open the browser unless `--no-open` or no display (`SSH_CONNECTION` set and no `DISPLAY` / `BROWSER`), print `team-watch on http://127.0.0.1:<port>` and, under SSH, `ssh -L <port>:127.0.0.1:<port> <host>`, then serve.
+- Three collector threads write into one shared `Arc<RwLock<Sources>>` and bump a generation counter:
+  - local, every 5 s: `team-status --json`; the newest `$TEAM_STATE_DIR/librarian/*.json` and `$TEAM_STATE_DIR/miner/*.json` by file name; `config.json`.
+  - github, every 60 s: `team-status --scope-json`, then one `gh api graphql` per owner.
+  - schedule, every 60 s: `team-schedule next`.
+- Each command runs with a timeout (10 s local, 30 s GitHub). Each source keeps its last good value, its fetch time and its last error.
+- `model::build(&Sources, now) -> Model` is a pure function. The server builds the model on request.
+
+### HTTP surface (GET only)
+| Route | Returns |
+|---|---|
+| `/` | the page (`index.html`) |
+| `/app.js`, `/app.css`, `/fonts/*.woff2` | embedded assets |
+| `/model` | the current `Model` as JSON |
+| `/events` | `text/event-stream`: one `model` event on connect and on every generation change, a comment every 15 s |
+
+Every response carries `Content-Security-Policy: default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. A request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` gets 421. Any other method gets 405. The page renders every GitHub-sourced string with `textContent`, never `innerHTML`.
+
+### Config and state
+Reads `$TEAM_CONFIG_DIR/config.json` (default `${XDG_CONFIG_HOME:-$HOME/.config}/do-no-work/team`) for `owners`, `concurrency` (default 1) and `dispatch_every_minutes` (default 10) only, and `$TEAM_STATE_DIR` (default `${XDG_STATE_HOME:-$HOME/.local/state}/do-no-work/team`) only for `librarian/` and `miner/`. Opens every file read-only.
+
+### GitHub board query
+One `gh api graphql` per owner with three aliased searches, `first: 100` each:
+- `issues`: `user:<o> is:issue is:open label:ready,claimed:eng,question,needs-human` (comma is OR), with `number`, `title`, `url`, `repository { nameWithOwner }`, `labels`.
+- `open_prs`: `user:<o> is:pr is:open`, with `url`, `labels`, `isDraft` and the last commit's `statusCheckRollup { state }`.
+- `merged`: `user:<o> is:pr is:merged merged:>=<today>`, with `url`, `mergedAt`.
+A search that returns 100 nodes is flagged truncated and the header says so. Only repos in the scope list are kept. A failed or malformed answer for one owner marks that owner's GitHub-sourced jobs unknown; other owners still show.
+
+### Model (the contract between server and page)
+```json
+{
+  "now": "2026-12-17T09:14:00Z",
+  "header": {"engineers": {"busy": 2, "slots": 4}, "next_tick": "2026-12-17T09:20:12Z", "github_at": "…", "truncated": false},
+  "sources": {"local": {"ok": true}, "github": {"ok": false, "error": "gh exited 1: …", "at": null}, "schedule": {"ok": true}, "scope": {"ok": true}},
+  "repos": [{"name": "example-owner/app", "short": "app", "colour": 0}],
+  "stations": {
+    "intake": {"state": "ok", "jobs": []}, "dispatch": {"state": "ok", "jobs": []},
+    "engineers": {"state": "ok", "slots": [{"slot": 1, "job": {}, "elapsed_s": 240, "alive": true, "step": null}]},
+    "review": {}, "shipped": {}, "handoff": {}, "chief_answer": {}, "needs_you": {}, "librarian": {"last": "2026-12-17"}, "miner": {"last": null}
+  },
+  "today": {"shipped": 2, "failed": 1, "answered": 1},
+  "needs_you_first": {"ref": "example-owner/worker#301", "reason": "tests red"}
+}
+```
+A job: `{"repo", "issue", "title", "url", "pr_url", "labels", "status", "reason", "runs", "questions", "started", "ended", "ci": "pending|success|failure|none|unknown", "reviewed": bool}`. A station `state` is `ok` or `unknown` (with `error`). `step` stays `null` until phase 2.
+
+### Station rules
+A job is one `(repo, issue)`. The first matching rule places it:
+
+| # | Condition | Station |
+|---|---|---|
+| 1 | record `running` | ENGINEERS slot (`alive` false shows `process gone`) |
+| 2 | record `answered` | CHIEF ANSWER (answered, resume pending) |
+| 3 | record `question`, or issue label `question` | NEEDS YOU (escalated question) |
+| 4 | issue label `needs-human` | NEEDS YOU (reason from the record when there is one) |
+| 5 | record `failed` or `blocked` ended today, issue not `ready` again | NEEDS YOU |
+| 6 | record `handoff` | HANDOFF |
+| 7 | record `pr`, PR open | REVIEW |
+| 8 | record `pr`, PR merged today | SHIPPED |
+| 9 | issue label `ready` without `epic`, `claimed:eng`, `question`, `needs-human` | YOU + CHIEF |
+| 10 | issue label `claimed:eng` and no record on this host | DISPATCH, flagged `claimed, no run here` |
+
+Rules 3, 4, 7, 8 and 9 need GitHub. Without good GitHub data for an owner, records still place jobs by their own status (rules 1, 2, 5, 6, and 3 from the record) and the GitHub-only stations are `unknown`. Today is the host's local date. Footer counts: shipped = PRs of team records merged today; failed = records `failed` or `blocked` ended today; answered = `chief_log` entries with outcome `answered` dated today.
+
+### Repo colours
+Repos in scope are sorted by name and take colours in order from a fixed set of six muted hues that pass 3:1 against the dark surface: tetsu `#6B8B9E`, sage `#8FA58A`, ochre `#C2A66A`, mauve `#B596B0`, sand `#B8A48C`, slate `#8E97A8`; the seventh repo wraps. Vermillion is never a repo colour.
+
+### Visual system (from the canvas)
+Dark "sumi" ground `#1C1B19`, surface `#242320`, page `#141311`, borders `#333130` and `#2C2B28`, ink `#E8E5E1`, secondary text `#A19C96`, faint `#8A8580`, the line `#5C5650`. Tetsu `#6B8B9E` marks selection and the active station. Vermillion `#D06A4C` (text `#E8937A`) is used only for NEEDS YOU. Inter for UI, IBM Plex Mono for numbers, refs and the countdown. 11 px uppercase tracked station labels, 12–13 px body, 24 px countdown. Station nodes are 16 px rings on a 2 px line; return paths are 1 px dashed, at half opacity when empty. Motion: a job that changes station moves to its new place over 400 ms (ease-out); new jobs fade in; the countdown ticks each second; an engineer card's elapsed time ticks each second. A light "linen" theme follows `prefers-color-scheme` with the tokens from the owner's design language.
+
+### Layout
+Desktop (≥ 960 px): top bar, line area, 290 px detail panel, footer, as on the canvas. The line area scales horizontally; nodes sit at fixed fractions of its width. Below 960 px the panel becomes a bottom sheet. Below 600 px the line turns vertical, stations stack top to bottom with their jobs beside them, and return paths list under the station they leave.
+
+### Interaction
+Selection walks jobs in loop order (intake, dispatch, engineers, review, shipped, chief answer, needs you, handoff). Click selects; `←`/`→`/`↑`/`↓` move; `Enter` focuses the panel; `o` opens `pr_url` else `url` in a new tab; `/` opens a repo filter; `Esc` clears; `?` shows keys. A station with more than 5 jobs shows 4 and `+<n>`; clicking it lists all of them in the panel. Every control is a real `<button>` or `<a>`, with visible focus.
+
+### `--once` and `--snapshot`
+`--once` runs each collector once on the calling thread, prints the `Model` as JSON and exits 0, or 1 when any source failed (the JSON is still printed). `--snapshot <file>` does the same, then writes one self-contained HTML file (page, CSS, JS and fonts inlined, the model embedded, no event stream) and exits. The PR proof is a browser screenshot of a snapshot taken on the owner's machine.
+
+### Testing
+- Unit: every station rule and its order, scope filter, GitHub-missing fallback, colour order, today counts, overflow, Host check, route table, CSP header.
+- Integration: fake `gh`, `team-status` and `team-schedule` scripts on `PATH` print fixtures or fail; `TEAM_CONFIG_DIR` and `TEAM_STATE_DIR` point at temp dirs; `team-watch --once` output is compared with `insta` JSON snapshots; a fixed clock comes from `TEAM_WATCH_NOW`. The server is started on port 0 in-process and hit with plain `TcpStream` requests.
+- Page: `tests/page/*.test.mjs` with `node:test` load the snapshot HTML into a headless browser and assert station contents, selection, keys and the 390 px layout. Run in CI on ubuntu.
+- Fake scripts are bash, so integration tests run on Linux and macOS; Windows CI builds and runs unit tests.
+
+## Risks / Trade-offs
+- Needs a browser. Over SSH the owner tunnels the port; the binary prints the line.
+- A local port is reachable by any local process. Only read-only GET routes exist, Host is checked, and the data is what `team-status` already shows any local user.
+- do-no-work companion flags missing: scope and tick show `?` with the reason; nothing is guessed.
+
+## Open items
+- Phase 2 step line (do-no-work first).
+- `--tui` terminal renderer over the same model.
+- Write actions behind a confirm.

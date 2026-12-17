@@ -1,0 +1,53 @@
+schema: spec-driven
+
+context: |
+  Repo: team-watch (PUBLIC). A live local web view of the do-no-work software team
+  (https://github.com/nathan-iel-tran/do-no-work, docs/team.md): every job from every in-scope repo
+  drawn on one shared loop of stations, like a factory line. It only reads: do-no-work's
+  `team-status --json`, `team-status --scope-json`, `team-schedule next`, the run state directory's
+  librarian and miner records, and `gh`. It never writes to GitHub or the state directory, never runs
+  `claude`, and never reads run logs or transcripts.
+
+  PUBLIC means: no personal details (names, emails, hostnames, IPs, private repo names, home paths) in
+  any tracked file. Fixtures use example-owner/app style names.
+
+  Stack (do NOT introduce alternatives without asking):
+    Rust stable, edition 2021: tiny_http (sync server, 127.0.0.1 only), serde/serde_json, clap, jiff,
+    wait-timeout. No async runtime: collectors run on std threads. External commands run with a timeout.
+    Page: plain HTML, CSS and JavaScript, no framework, no build step, embedded with include_str!.
+    Page tests: node:test with a headless browser, pinned in package-lock.json, test-only.
+    Started from any terminal on Linux, macOS, Windows and WSL; over SSH the owner tunnels the port.
+
+  Layout:
+    src/main.rs            flags, --once, --snapshot, launch
+    src/source/            collectors: team-status, scope, schedule, github, state files
+    src/model.rs           pure: inputs -> stations and jobs (no I/O)
+    src/server.rs          GET routes, Host check, CSP, server-sent events
+    web/                   index.html, app.css, app.js, fonts (embedded in the binary)
+    tests/                 integration tests: fixture JSON and fake `gh`, `team-status`,
+                           `team-schedule` scripts on PATH, model JSON compared as snapshots
+    tests/page/            page tests against a --snapshot file
+    install.sh, install.ps1  build and install the binary; kept at parity
+
+  Test commands:
+    - cargo test
+    - cargo clippy --all-targets -- -D warnings
+    - cargo fmt --check
+
+  Conventions:
+    - Commits: [type-N] type: description. Branch + PR always; never push main.
+    - CHANGELOG.md entries carry IDs type-N.
+    - No comments except public API doc comments and constraints forced by something we cannot change.
+    - Never swallow errors: a failed source shows as `?` with its reason, never as empty.
+    - Design: design/refs/flow-line.html (direction B); tokens in the
+      feat-1 design.md. GitHub-sourced text goes into the page as text, never HTML.
+
+rules:
+  proposal:
+    - Always include a "Non-goals" section.
+    - State whether the change makes team-watch write anything, run claude, or read logs (it must not).
+  tasks:
+    - Every behaviour change adds or extends a test, written before the change.
+    - Keep install.sh and install.ps1 at parity.
+    - Keep README.md and CHANGELOG.md in step with flags, keys and routes.
+    - UI changes carry a screenshot at 390 px and desktop width.
