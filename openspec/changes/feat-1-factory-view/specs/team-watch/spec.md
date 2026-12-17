@@ -1,0 +1,175 @@
+## ADDED Requirements
+
+### Requirement: Read-only sources
+team-watch SHALL read the run records from `team-status --json`, the scope from `team-status --scope-json`, the next dispatcher tick from `team-schedule next`, the newest librarian and miner records under `$TEAM_STATE_DIR`, `owners`, `concurrency` and `dispatch_every_minutes` from `$TEAM_CONFIG_DIR/config.json`, and labels, PR state and checks from one `gh api graphql` query per owner per GitHub refresh. It SHALL NOT write to GitHub, `$TEAM_STATE_DIR` or `$TEAM_CONFIG_DIR`, SHALL NOT run `claude`, and SHALL NOT read run logs, transcripts or `HANDOFF.md`.
+
+#### Scenario: Bounded GitHub calls
+- **WHEN** the config has two owners and 30 open team issues
+- **THEN** one GitHub refresh makes exactly two `gh api graphql` calls of its own (the scope search inside `team-status --scope-json` is that command's, and the fake `team-status` makes none) and no per-issue call
+
+#### Scenario: Nothing written
+- **WHEN** `team-watch --once` runs against fixture sources
+- **THEN** the fake `gh` log holds only `api graphql` calls and the config and state directories are unchanged
+
+### Requirement: Local read-only server
+`team-watch` SHALL bind `127.0.0.1` on `--port` (default 7341), serve only `GET` routes (`/`, the embedded assets, `/model`, `/events`), answer any other method with 405 and any request whose `Host` is missing, repeated, or not `127.0.0.1:<port>` or `localhost:<port>` with 421, send a Content-Security-Policy of `'self'` sources only with `frame-ancestors 'none'` on every response, and never send an `Access-Control-*` header. A slow `/events` stream SHALL NOT delay other requests; at most 4 streams SHALL be open at once and a fifth SHALL get 503. It SHALL open the browser at launch unless `--no-open` is given or it runs under SSH with no display, and SHALL print the URL, plus an `ssh -L` line under SSH. A port in use SHALL exit 1 naming the port.
+
+#### Scenario: Foreign Host
+- **WHEN** a request arrives with `Host: attacker.example:7341`
+- **THEN** the response is 421 and holds no model data
+
+#### Scenario: Missing Host
+- **WHEN** a request arrives with no `Host` header, or with two
+- **THEN** the response is 421
+
+#### Scenario: No cross-origin read
+- **WHEN** a request to `/model` carries `Origin: https://attacker.example`
+- **THEN** the response has no `Access-Control-*` header
+
+#### Scenario: Streams do not block
+- **WHEN** two clients hold `/events` open and a third requests `/model`
+- **THEN** `/model` answers within one second, and a fifth concurrent `/events` client gets 503
+
+#### Scenario: Port in use
+- **WHEN** the port is already bound
+- **THEN** team-watch exits 1 and the message names the port and `--port`
+
+#### Scenario: Launch under SSH
+- **WHEN** `SSH_CONNECTION` is set and neither `DISPLAY` nor `BROWSER` is
+- **THEN** no opener runs, and the output holds the URL and an `ssh -L <port>:127.0.0.1:<port>` line
+
+#### Scenario: No open
+- **WHEN** `--no-open` is given on a desktop
+- **THEN** no opener runs and the URL is printed
+
+#### Scenario: No write routes
+- **WHEN** a `POST` is sent to any path
+- **THEN** the response is 405 and nothing runs
+
+#### Scenario: Live updates
+- **WHEN** a page is connected to `/events` and a collector produces new data
+- **THEN** the page receives one `model` event with the new model without a reload
+
+### Requirement: Refresh and honest unknowns
+The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and schedule every 60 seconds. The model SHALL carry the time of the last good GitHub data and each source's error. When a source fails, the stations that depend on it SHALL have state `unknown` with the error and the page SHALL show them as `?`; no station SHALL be shown empty because of an error.
+
+#### Scenario: GitHub API error
+- **WHEN** `gh api graphql` exits non-zero for the only owner
+- **THEN** intake, dispatch, review, shipped and needs you are `unknown`, engineer slots, chief answer and handoff from the run records are still filled, and `--once` prints the model and exits 1
+
+#### Scenario: Question record while GitHub is down
+- **WHEN** the GitHub query fails and a run record has status `question`
+- **THEN** needs you is `unknown` and still holds that job, `needs_you_first` names it, and the footer reads `Needs you ≥1 ?`
+
+#### Scenario: One owner fails
+- **WHEN** two owners are configured and the query fails for one
+- **THEN** the other owner's jobs are placed as usual and only the failed owner's jobs at GitHub-dependent stations are `unknown`
+
+#### Scenario: Cadence
+- **WHEN** the collector scheduler is stepped through 65 seconds of an injected clock, starting at 0
+- **THEN** the local collector is due 14 times (every 5 s from 0) and the GitHub, scope and schedule collectors twice (at 0 and 60)
+
+#### Scenario: Truncated search
+- **WHEN** one of the board searches returns 100 nodes
+- **THEN** `header.truncated` is true and the page header says the list may be cut off
+
+#### Scenario: Missing do-no-work command
+- **WHEN** `team-schedule next` fails
+- **THEN** `header.next_tick` is null, `sources.schedule` holds the error and the page shows the countdown as `?`
+
+### Requirement: Station placement
+Each `(repo, issue)` job SHALL be placed at exactly one station by the first matching rule in the design's station table, and only jobs in repos the scope lists SHALL be in the model.
+
+#### Scenario: A job at each station
+- **WHEN** fixtures hold a `ready` issue, a `claimed:eng` issue with no record, a running record, an `answered` record, a `question` issue, a `needs-human` issue, a `handoff` record, a `pr` record with an open PR and one merged today
+- **THEN** each job appears once, at intake, dispatch, engineers, chief answer, needs you, needs you, handoff, review and shipped respectively
+
+#### Scenario: Relabelled ready wins over an old record
+- **WHEN** a record is `question`, `failed` or `pr` (merged today) and the issue now carries `ready` with none of `epic`, `claimed:eng`, `question`, `needs-human`
+- **THEN** the job is at intake
+
+#### Scenario: Merged this morning east of UTC
+- **WHEN** the host is at UTC+11, it is 08:00 local, and a team PR merged at 07:30 local (the previous UTC day)
+- **THEN** the job is at shipped and counted in today's shipped
+
+#### Scenario: Out of scope
+- **WHEN** a `ready` issue sits in a repo the scope does not list
+- **THEN** it is not in the model
+
+### Requirement: Engineer slots
+The engineers station SHALL hold `concurrency` slots. Each busy slot SHALL carry the job, elapsed seconds since `started` and `alive`; running records beyond `concurrency` SHALL still be listed and counted in `header.engineers.busy`.
+
+#### Scenario: Four engineers across four repos
+- **WHEN** `concurrency` is 4 and four running records are in four repos
+- **THEN** four slots hold jobs from four different repos and the header reads 4 of 4
+
+#### Scenario: More runs than slots
+- **WHEN** `concurrency` is 1 and two running records exist
+- **THEN** both are in the engineers station and the header reads 2 of 1
+
+#### Scenario: Process gone
+- **WHEN** a running record has `alive` false
+- **THEN** its slot has `alive` false and the page shows `process gone` instead of the elapsed ticker
+
+### Requirement: Flow line view
+The page SHALL draw the loop as one horizontal line with the stations intake, dispatch, engineers, review and shipped as nodes; jobs as pills with their repo's colour, issue number and short repo name; the countdown at dispatch; one card per engineer slot; the review job's CI state and REVIEWED; return paths (handoff, question to chief answer, escalation to needs you, librarian, miner) below the line, dashed and faint when empty; a detail panel for the selected job; a legend; and a footer with `Needs you <n>`, the first reason and today's shipped, failed and answered counts. Needs you SHALL be the only element in vermillion. Text from GitHub or run records SHALL be inserted as text, never as HTML, and a URL SHALL become a link only when it is `https://github.com/<owner>/<repo>/(issues|pull)/<n>`. Jobs inside a station SHALL be ordered oldest first, and the footer's first reason SHALL be the first needs you job in that order.
+
+#### Scenario: Each return path occupied
+- **WHEN** the model holds a handoff job, a chief answer job and a needs you job
+- **THEN** those three paths are drawn at full opacity with their jobs, and with none they are drawn faint
+
+#### Scenario: Hostile title
+- **WHEN** an issue title is `<img src=x onerror=alert(1)>`
+- **THEN** the panel shows that text literally and no element is created from it
+
+#### Scenario: Hostile URL
+- **WHEN** a record's `pr` is `javascript:alert(1)`
+- **THEN** it is shown as text, no link or button carries it, and `o` opens the issue instead
+
+#### Scenario: Footer counts
+- **WHEN** one PR of a team record merged today, one record failed today and one chief answer was given today
+- **THEN** the footer reads `Today 1 shipped · 1 failed · 1 answered`
+
+### Requirement: Overflow
+A station with more than 5 jobs SHALL show 4 pills and `+<n>`, and activating `+<n>` SHALL list every job of that station in the panel.
+
+#### Scenario: Busy intake
+- **WHEN** 9 `ready` issues are in scope
+- **THEN** intake shows 4 pills and `+5`, and activating it lists 9 jobs
+
+### Requirement: Interaction and layout
+Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the panel; `o` SHALL open the PR, else the issue, in a new tab; `/` SHALL filter by repo and `Esc` clear it; `?` SHALL list the keys. Every control SHALL be a button or link with visible focus. Below 960 px the panel SHALL become a bottom sheet, and below 600 px the line SHALL run vertically with no horizontal scroll.
+
+#### Scenario: Detail panel
+- **WHEN** a review job is selected
+- **THEN** the panel shows the repo, issue, title, PR link, CI state and whether REVIEWED is present
+
+#### Scenario: Phone width
+- **WHEN** the snapshot is opened at 390 px wide
+- **THEN** every station label is visible, the page does not scroll sideways and the panel opens as a sheet
+
+### Requirement: One-shot modes
+`--once` SHALL run each collector once, print the model as JSON and exit 0, or 1 when any source failed. `--snapshot <file>` SHALL write one self-contained HTML file holding the page, its assets and the model, needing no server and no network, and exit.
+
+#### Scenario: One source fails
+- **WHEN** only `team-schedule next` fails
+- **THEN** `--once` prints the full model and exits 1
+
+#### Scenario: Hostile title in a snapshot
+- **WHEN** an issue title is `</script><script>alert(1)</script>` and a snapshot is written
+- **THEN** the file holds the title only in escaped form, the page shows it as text, and no script but the snapshot's own runs
+
+#### Scenario: Proof from fixtures
+- **WHEN** the PR proof snapshot is made
+- **THEN** it is built from the fixture sources and holds only `example-owner` and `example-org` names
+
+#### Scenario: Snapshot offline
+- **WHEN** a snapshot file is opened with networking disabled
+- **THEN** the flow line renders with the embedded model and fonts, and the browser reports no CSP violation
+
+### Requirement: Install parity
+`install.sh` and `install.ps1` SHALL both build and install the binary with `cargo install --locked --path .` and fail with a clear message when `cargo` is missing.
+
+#### Scenario: Installers agree
+- **WHEN** the install test reads both installers
+- **THEN** each holds `cargo install --locked --path .` and a missing-cargo message

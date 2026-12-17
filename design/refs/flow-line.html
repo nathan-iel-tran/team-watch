@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>team-watch · flow line direction</title>
+</head>
+<body>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#141311}
+a{color:#6B8B9E}a:hover{color:#8FAABB}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:#242320;border:1px solid #333130;font-family:'IBM Plex Mono',monospace;font-size:12px;color:#E8E5E1;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.node{position:absolute;top:172px;width:16px;height:16px;border-radius:50%;background:#1C1B19;border:2px solid #8A8580;box-sizing:border-box}
+.nlabel{position:absolute;top:196px;width:140px;text-align:center;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#A19C96}
+.stack{position:absolute;bottom:360px;width:180px;display:flex;flex-direction:column;align-items:center;gap:6px}
+.dash{position:absolute;border:1px dashed #5C5650}
+.mono{font-family:'IBM Plex Mono',monospace}
+</style>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:40px;font-family:Inter,system-ui,sans-serif;color:#E8E5E1;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;flex-direction:column;gap:4px">
+<h1 style="margin:0;font-size:15px;font-weight:600">B · Flow line</h1>
+<p style="margin:0;font-size:13px;color:#A19C96">The loop as one quiet line. Jobs sit on their station; return paths branch below. Native window (Tauri) or a local page.</p>
+</div>
+
+<div style="flex-grow:1;background:#1C1B19;border:1px solid #333130;border-radius:12px;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden">
+<div style="display:flex;justify-content:space-between;align-items:center;padding:14px 22px;border-bottom:1px solid #2C2B28">
+<span style="font-weight:600;font-size:14px">team-watch</span>
+<div style="display:flex;gap:22px;font-size:13px;color:#A19C96"><span>engineers <span style="color:#E8E5E1">2 of 4</span></span><span>next tick <span class="mono" style="color:#E8E5E1">6:12</span></span><span>GitHub 12s ago</span></div>
+</div>
+
+<div style="display:flex;flex-grow:1">
+<div style="position:relative;flex-grow:1;margin:0 24px">
+<div style="position:absolute;left:64px;right:64px;top:179px;height:2px;background:#5C5650"></div>
+
+<div class="stack" style="left:-26px;bottom:auto;top:56px;justify-content:flex-end;height:100px">
+<span class="pill"><span class="dot" style="background:#6B8B9E"></span>#260 app</span>
+<span class="pill"><span class="dot" style="background:#C2A66A"></span>#318 worker</span>
+</div>
+<div class="node" style="left:56px"></div>
+<div class="nlabel" style="left:-6px">You + chief</div>
+
+<div style="position:absolute;left:176px;top:96px;width:140px;display:flex;flex-direction:column;align-items:center;gap:2px">
+<span class="mono" style="font-size:24px">6:12</span><span style="font-size:11px;color:#A19C96">to next claim</span>
+</div>
+<div class="node" style="left:238px"></div>
+<div class="nlabel" style="left:176px">Dispatch</div>
+
+<div style="position:absolute;left:330px;top:40px;width:230px;display:flex;flex-direction:column;gap:6px">
+<div style="display:flex;justify-content:space-between;align-items:center;background:#242320;border:1px solid #6B8B9E;border-radius:8px;padding:7px 10px;font-size:12px"><span class="mono"><span class="dot" style="background:#6B8B9E"></span> #257 app</span><span style="color:#A19C96">verify · 4m</span></div>
+<div style="display:flex;justify-content:space-between;align-items:center;background:#242320;border:1px solid #333130;border-radius:8px;padding:7px 10px;font-size:12px"><span class="mono"><span class="dot" style="background:#8FA58A"></span> #410 site</span><span style="color:#A19C96">build · 12m</span></div>
+<div style="display:flex;gap:6px"><span style="flex-grow:1;border:1px dashed #333130;border-radius:8px;padding:6px 10px;font-size:11px;color:#5C5650">slot 3 idle</span><span style="flex-grow:1;border:1px dashed #333130;border-radius:8px;padding:6px 10px;font-size:11px;color:#5C5650">slot 4 idle</span></div>
+</div>
+<div class="node" style="left:437px;border-color:#6B8B9E;background:#6B8B9E"></div>
+<div class="nlabel" style="left:375px">Engineers</div>
+
+<div class="stack" style="left:546px;bottom:auto;top:86px">
+<span class="pill"><span class="dot" style="background:#6B8B9E"></span>#255 app</span>
+<span style="font-size:11px;color:#A19C96">CI running · REVIEWED</span>
+</div>
+<div class="node" style="left:628px"></div>
+<div class="nlabel" style="left:566px">Review</div>
+
+<div class="stack" style="left:722px;bottom:auto;top:56px;justify-content:flex-end;height:100px">
+<span class="pill"><span class="dot" style="background:#6B8B9E"></span>#251 app</span>
+<span class="pill"><span class="dot" style="background:#B596B0"></span>#77 docs</span>
+</div>
+<div class="node" style="left:804px"></div>
+<div class="nlabel" style="left:742px">Shipped</div>
+
+<div class="dash" style="left:246px;top:222px;width:199px;height:36px;border-top:none;border-radius:0 0 18px 18px;opacity:0.5"></div>
+<div style="position:absolute;left:286px;top:264px;font-size:11px;color:#8A8580">handoff · none</div>
+
+<div class="dash" style="left:445px;top:222px;width:0;height:104px;border-width:0 0 0 1px"></div>
+<div style="position:absolute;left:455px;top:286px;font-size:11px;color:#A19C96">question</div>
+
+<div style="position:absolute;left:375px;top:330px;width:140px;display:flex;flex-direction:column;align-items:center;gap:6px">
+<span style="width:12px;height:12px;border-radius:50%;border:2px solid #8A8580;box-sizing:border-box"></span>
+<span style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#A19C96">Chief answer</span>
+<span style="font-size:11px;color:#8A8580">1 answered today</span>
+</div>
+
+<div class="dash" style="left:160px;top:336px;width:262px;height:0;border-width:1px 0 0 0;border-color:#D06A4C"></div>
+<div style="position:absolute;left:250px;top:314px;font-size:11px;color:#E8937A">escalated</div>
+
+<div style="position:absolute;left:0px;top:322px;width:170px;display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #D06A4C;border-radius:10px;background:#2A1F1B;box-sizing:border-box">
+<span style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#E8937A">Needs you · 1</span>
+<span class="pill" style="align-self:flex-start"><span class="dot" style="background:#C2A66A"></span>#301 worker</span>
+<span style="font-size:12px;color:#E8E5E1">tests red</span>
+</div>
+
+<div class="dash" style="left:812px;top:222px;width:0;height:104px;border-width:0 0 0 1px"></div>
+<div style="position:absolute;left:742px;top:334px;width:140px;display:flex;flex-direction:column;align-items:center;gap:4px">
+<span style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#A19C96">Librarian</span>
+<span style="font-size:11px;color:#8A8580">nightly · last 17 Dec</span>
+</div>
+
+<div style="position:absolute;left:0px;top:470px;width:860px;display:flex;justify-content:space-between;align-items:center;border-top:1px solid #2C2B28;padding-top:14px;font-size:12px;color:#A19C96">
+<span>Miner · weekly · last 14 Dec · drafts go back to intake</span>
+<span style="display:flex;gap:14px"><span><span class="dot" style="background:#6B8B9E"></span> app</span><span><span class="dot" style="background:#8FA58A"></span> site</span><span><span class="dot" style="background:#C2A66A"></span> worker</span><span><span class="dot" style="background:#B596B0"></span> docs</span></span>
+</div>
+</div>
+
+<div style="width:290px;border-left:1px solid #2C2B28;padding:20px;display:flex;flex-direction:column;gap:14px;box-sizing:border-box">
+<span class="mono" style="font-size:12px;color:#A19C96">example-owner/app #257</span>
+<p style="margin:0;font-size:16px;font-weight:500;line-height:1.35">Add open-source cards to the project deck</p>
+<div style="display:grid;grid-template-columns:80px minmax(0,1fr);row-gap:8px;font-size:13px">
+<span style="color:#A19C96">Station</span><span>Engineer 1</span>
+<span style="color:#A19C96">Step</span><span>verify · 4m</span>
+<span style="color:#A19C96">Labels</span><span class="mono" style="font-size:12px">claimed:eng</span>
+<span style="color:#A19C96">Run</span><span>1 · alive</span>
+<span style="color:#A19C96">PR</span><span>not yet</span>
+</div>
+<div style="display:flex;gap:8px;margin-top:auto">
+<button style="flex-grow:1;min-height:44px;background:none;border:1px solid #6B8B9E;color:#E8E5E1;border-radius:8px;font:inherit;font-size:13px">Open issue</button>
+</div>
+</div>
+</div>
+
+<div style="display:flex;justify-content:space-between;align-items:center;padding:12px 22px;border-top:1px solid #2C2B28;font-size:13px">
+<span><span style="color:#E8937A">Needs you 1</span><span style="color:#A19C96"> · worker #301 failed: tests red</span></span>
+<span style="color:#A19C96">Today <span style="color:#E8E5E1">2</span> shipped · <span style="color:#E8E5E1">1</span> failed · <span style="color:#E8E5E1">1</span> answered</span>
+</div>
+</div>
+</div>
+</body>
+</html>
