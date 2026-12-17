@@ -57,6 +57,10 @@ The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and
 - **WHEN** `gh api graphql` exits non-zero for the only owner
 - **THEN** intake, dispatch, review, shipped and needs you are `unknown`, engineer slots, chief answer and handoff from the run records are still filled, and `--once` prints the model and exits 1
 
+#### Scenario: Question record while GitHub is down
+- **WHEN** the GitHub query fails and a run record has status `question`
+- **THEN** needs you is `unknown` and still holds that job, `needs_you_first` names it, and the footer reads `Needs you ≥1 ?`
+
 #### Scenario: One owner fails
 - **WHEN** two owners are configured and the query fails for one
 - **THEN** the other owner's jobs are placed as usual and only the failed owner's jobs at GitHub-dependent stations are `unknown`
@@ -161,7 +165,7 @@ Clicking a job SHALL select it; arrow keys SHALL move the selection in loop orde
 
 #### Scenario: Snapshot offline
 - **WHEN** a snapshot file is opened with networking disabled
-- **THEN** the flow line renders with the embedded model and fonts
+- **THEN** the flow line renders with the embedded model and fonts, and the browser reports no CSP violation
 
 ### Requirement: Install parity
 `install.sh` and `install.ps1` SHALL both build and install the binary with `cargo install --locked --path .` and fail with a clear message when `cargo` is missing.
