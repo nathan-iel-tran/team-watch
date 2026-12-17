@@ -2,8 +2,8 @@
 Each group below is one issue and one PR, built by the do-no-work team in this order (later groups depend on earlier ones). Test first in every group. Fixtures use `example-owner/app` style names only. `cargo test`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean before each commit. The look is `design/refs/flow-line.html` (direction B); `mockups.md` describes it in words.
 
 ## 1. Scaffold and CI
-- [ ] 1.1 `Cargo.toml` with the design's crates, `Cargo.lock`, `rust-toolchain.toml` (stable), `.gitignore`, `CLAUDE.md`, `CHANGELOG.md`, `README.md`, `TODO.md`, `PLAN.md`
-- [ ] 1.2 CI on GitHub-hosted runners: ubuntu and macOS (test, clippy, fmt), windows (build, unit tests), gitleaks, page tests on ubuntu, and a public-safety scan of fixtures, snapshots and `design/refs` (only `example-owner` / `example-org` names)
+- [x] 1.1 `Cargo.toml` with the design's crates, `Cargo.lock`, `rust-toolchain.toml` (stable), `.gitignore`, `CLAUDE.md`, `CHANGELOG.md`, `README.md`, `TODO.md`, `PLAN.md`
+- [x] 1.2 CI on GitHub-hosted runners: ubuntu and macOS (test, clippy, fmt), windows (build, unit tests), gitleaks, page tests on ubuntu, and a public-safety scan of fixtures, snapshots and `design/refs` (only `example-owner` / `example-org` names)
 
 ## 2. Sources
 - [ ] 2.1 Tests: fake `team-status`, `team-schedule`, `gh` on PATH; parse records, scope, next tick, board JSON; failure and timeout of each become a source error with the reason; truncated search flagged; config and state read-only
