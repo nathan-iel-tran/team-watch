@@ -3,29 +3,29 @@ Each group below is one issue and one PR, built by the do-no-work team in this o
 
 ## 1. Scaffold and CI
 - [ ] 1.1 `Cargo.toml` with the design's crates, `Cargo.lock`, `rust-toolchain.toml` (stable), `.gitignore`, `CLAUDE.md`, `CHANGELOG.md`, `README.md`, `TODO.md`, `PLAN.md`
-- [ ] 1.2 CI on GitHub-hosted runners: ubuntu and macOS (test, clippy, fmt), windows (build, unit tests), gitleaks, page tests on ubuntu
+- [ ] 1.2 CI on GitHub-hosted runners: ubuntu and macOS (test, clippy, fmt), windows (build, unit tests), gitleaks, page tests on ubuntu, and a public-safety scan of fixtures, snapshots and `design/refs` (only `example-owner` / `example-org` names)
 
 ## 2. Sources
 - [ ] 2.1 Tests: fake `team-status`, `team-schedule`, `gh` on PATH; parse records, scope, next tick, board JSON; failure and timeout of each become a source error with the reason; truncated search flagged; config and state read-only
 - [ ] 2.2 Implement the command runner with timeout and the collectors
 
 ## 3. Model
-- [ ] 3.1 Unit tests: every station rule, rule order, scope filter, GitHub-missing fallback, engineer slots, colour order, today counts, overflow
+- [ ] 3.1 Unit tests: every station rule, rule order (fresh `ready` wins over old records), local-midnight merged filter at UTC+11, order inside a station and `needs_you_first`, collector cadence on an injected clock, scope filter, GitHub-missing fallback, engineer slots, colour order, today counts, overflow
 - [ ] 3.2 Implement `model::build` as a pure function and `--once`; `insta` snapshots of the fixture models
 
 ## 4. Server
-- [ ] 4.1 Tests: routes, 405, 421 on a foreign Host, CSP and no-store headers, `/model` JSON, `/events` sends on generation change, port in use exits 1, SSH launch prints the `ssh -L` line and opens nothing
+- [ ] 4.1 Tests: routes, 405, 421 on a foreign, missing or repeated Host, no `Access-Control-*` header, two open streams do not block `/model` and a fifth gets 503, CSP and no-store headers, `/model` JSON, `/events` sends on generation change, port in use exits 1, SSH launch prints the `ssh -L` line and opens nothing
 - [ ] 4.2 Implement the `tiny_http` server, SSE, browser opener and launch messages
 
 ## 5. Page
-- [ ] 5.1 Page tests (`node:test` + headless browser on a snapshot): a job at each station; four engineers in four repos; each return path occupied and faint; API error shows `?`; overflow `+<n>`; hostile title stays text; keys and click selection; 390 px vertical layout with no sideways scroll
+- [ ] 5.1 Page tests (`node:test` + headless browser on a snapshot): a job at each station; four engineers in four repos; each return path occupied and faint; API error shows `?`; overflow `+<n>`; hostile title stays text (live and snapshot); a `javascript:` PR URL is never linked; served page loads with zero CSP violations; keys and click selection; 390 px vertical layout with no sideways scroll
 - [ ] 5.2 Implement `index.html`, `app.css`, `app.js` and the embedded fonts to match direction B; light theme from the design language under `prefers-color-scheme: light`
 - [ ] 5.3 `--snapshot` writes the self-contained file
 
 ## 6. Install, docs and proof
 - [ ] 6.1 Test: both installers hold `cargo install --locked --path .` and a missing-cargo message
 - [ ] 6.2 `install.sh`, `install.ps1`, README (install, run, SSH tunnel, flags, keys, data sources, GitHub cost, what it never does), CHANGELOG
-- [ ] 6.3 The PR shows a browser screenshot of a `--snapshot` taken on the owner's machine
+- [ ] 6.3 The PR shows a browser screenshot of a `--snapshot` built from the fixture sources (desktop and 390 px); a live-data snapshot goes in only if the owner reviews it and says so
 
 ## 7. do-no-work companion (separate change and PR in that repo, before group 2 can show scope and tick)
 - [ ] 7.1 OpenSpec change there: `team-status --scope-json` and `team-schedule next`, read-only, with tests; docs/team.md Day to day points at team-watch
