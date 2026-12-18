@@ -70,7 +70,7 @@ check_bare_slugs() {
   while IFS= read -r line; do report "$file" "$line" 'owner/repo string'; done <<<"$hits"
 }
 
-for f in "${files[@]}"; do
+for f in ${files[@]+"${files[@]}"}; do
   check "$f" 'github\.com/[A-Za-z0-9_.-]+' 'github url owner' "$allowed|$upstream"
   check "$f" "$slug#[0-9]+" 'owner/repo#n ref'
   check_keyed "$f" 'owner|owners|login|org|orgs' owner 'owner field'
