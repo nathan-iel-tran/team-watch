@@ -216,13 +216,11 @@ fn nested_snapshot_dir_under_src_is_scanned() {
 
 #[test]
 fn src_code_is_not_scanned() {
-    let (ok, out) = scan_repo(
-        "git-src-code",
-        &[(
-            "src/lib.rs",
-            "use std::path::Path;\nconst P: &str = \"std/path\";\nconst U: &str = \"https://github.com/{c}/x\";\n",
-        )],
-    );
+    let c = corp();
+    let body = format!(r#"{{"owners": ["{c}"]}}"#);
+    let (ok, out) = scan_repo("git-src-code-control", &[("data/x.json", &body)]);
+    assert!(!ok, "control file outside src/ must be flagged: {out}");
+    let (ok, out) = scan_repo("git-src-code", &[("src/x.json", &body)]);
     assert!(ok, "{out}");
 }
 
