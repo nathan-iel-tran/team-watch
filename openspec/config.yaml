@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   Repo: team-watch (PUBLIC). A live local web view of the do-no-work software team
-  (https://github.com/nathan-iel-tran/do-no-work, docs/team.md): every job from every in-scope repo
+  (do-no-work docs/team.md): every job from every in-scope repo
   drawn on one shared loop of stations, like a factory line. It only reads: do-no-work's
   `team-status --json`, `team-status --scope-json`, `team-schedule next`, the run state directory's
   librarian and miner records, and `gh`. It never writes to GitHub or the state directory, never runs

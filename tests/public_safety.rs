@@ -1,0 +1,239 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn corp() -> String {
+    ["acme", "corp"].join("-")
+}
+
+fn script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/public-safety-scan.sh")
+}
+
+fn result(out: std::process::Output) -> (bool, String) {
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+fn scan(dirs: &[&Path]) -> (bool, String) {
+    result(
+        Command::new("bash")
+            .arg(script())
+            .args(dirs)
+            .output()
+            .expect("run scan script"),
+    )
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .expect("run git");
+    assert!(status.success(), "git {args:?}");
+}
+
+fn scan_repo(name: &str, files: &[(&str, &str)]) -> (bool, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    for (path, body) in files {
+        let full = dir.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, body).unwrap();
+    }
+    git(&dir, &["add", "-A"]);
+    result(
+        Command::new("bash")
+            .arg(script())
+            .current_dir(&dir)
+            .output()
+            .expect("run scan script"),
+    )
+}
+
+fn sample_dir(name: &str, file: &str, body: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(file), body).unwrap();
+    dir
+}
+
+fn assert_flagged(name: &str, file: &str, body: &str) {
+    let dir = sample_dir(name, file, body);
+    let (ok, out) = scan(&[&dir]);
+    assert!(!ok, "{name} should be flagged");
+    assert!(out.contains(file), "{out}");
+}
+
+fn assert_clean(name: &str, file: &str, body: &str) {
+    let dir = sample_dir(name, file, body);
+    let (ok, out) = scan(&[&dir]);
+    assert!(ok, "{name}: {out}");
+}
+
+#[test]
+fn example_names_pass() {
+    assert_clean(
+        "safe",
+        "a.json",
+        r#"{"repo": "example-owner/app", "url": "https://github.com/example-org/app/issues/1", "ref": "example-owner/app#257", "owners": ["example-owner", "example-org"], "repos": [{"name": "example-owner/app", "short": "app"}], "list": ["example-org/api"]}"#,
+    );
+}
+
+#[test]
+fn real_looking_repo_field_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-field",
+        "a.json",
+        &format!(r#"{{"nameWithOwner": "{c}/widgets"}}"#),
+    );
+}
+
+#[test]
+fn real_looking_url_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-url",
+        "a.html",
+        &format!("<a href=\"https://github.com/{c}/widgets/pull/3\">x</a>"),
+    );
+}
+
+#[test]
+fn real_looking_ref_fails() {
+    let c = corp();
+    assert_flagged("bad-ref", "a.md", &format!("see {c}/widgets#301"));
+}
+
+#[test]
+fn search_qualifier_fails() {
+    let c = corp();
+    assert_flagged("bad-user", "q.txt", &format!("user:{c} is:issue"));
+}
+
+#[test]
+fn owner_array_fails() {
+    let c = corp();
+    assert_flagged("bad-owners", "a.json", &format!(r#"{{"owners": ["{c}"]}}"#));
+}
+
+#[test]
+fn owner_array_with_one_bad_entry_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-owners-mixed",
+        "a.json",
+        &format!(r#"{{"owners": ["example-owner", "{c}"]}}"#),
+    );
+}
+
+#[test]
+fn owner_scalar_fails() {
+    let c = corp();
+    assert_flagged("bad-owner", "a.json", &format!(r#"{{"owner": "{c}"}}"#));
+}
+
+#[test]
+fn bare_slug_array_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-slug-array",
+        "a.json",
+        &format!(r#"{{"scope": ["{c}/widgets"]}}"#),
+    );
+}
+
+#[test]
+fn name_key_slug_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-name",
+        "a.json",
+        &format!(r#"{{"repos": [{{"name": "{c}/widgets"}}]}}"#),
+    );
+}
+
+#[test]
+fn repos_list_slug_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-repos",
+        "a.json",
+        &format!(r#"{{"repos": ["{c}/widgets"]}}"#),
+    );
+}
+
+#[test]
+fn plain_names_and_paths_pass() {
+    assert_clean(
+        "plain-names",
+        "a.json",
+        r#"{"name": "team-watch", "short": "app", "path": "tests/fixtures/a.json"}"#,
+    );
+}
+
+#[test]
+fn missing_scan_root_fails() {
+    let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-such-root");
+    let (ok, out) = scan(&[&missing]);
+    assert!(!ok);
+    assert!(out.contains("does not exist"), "{out}");
+}
+
+#[test]
+fn tracked_file_in_new_location_is_scanned() {
+    let c = corp();
+    let (ok, out) = scan_repo(
+        "git-new-location",
+        &[("data/extra/x.json", &format!(r#"{{"owners": ["{c}"]}}"#))],
+    );
+    assert!(!ok);
+    assert!(out.contains("data/extra/x.json"), "{out}");
+}
+
+#[test]
+fn nested_snapshot_dir_under_src_is_scanned() {
+    let c = corp();
+    let (ok, out) = scan_repo(
+        "git-src-snapshots",
+        &[(
+            "src/web/snapshots/a.snap",
+            &format!(r#"{{"repo": "{c}/widgets"}}"#),
+        )],
+    );
+    assert!(!ok);
+    assert!(out.contains("src/web/snapshots/a.snap"), "{out}");
+}
+
+#[test]
+fn src_code_is_not_scanned() {
+    let (ok, out) = scan_repo(
+        "git-src-code",
+        &[(
+            "src/lib.rs",
+            "use std::path::Path;\nconst P: &str = \"std/path\";\nconst U: &str = \"https://github.com/{c}/x\";\n",
+        )],
+    );
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn repo_design_refs_and_tracked_files_are_clean() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = Command::new("bash")
+        .arg(script())
+        .current_dir(root)
+        .output()
+        .expect("run scan script");
+    let (ok, out) = result(out);
+    assert!(ok, "{out}");
+}
