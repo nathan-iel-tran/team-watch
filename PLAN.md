@@ -1,6 +1,6 @@
 # Plan
 
 ## Current State
-- Phase: feat-1-factory-view, group 2 (sources) in progress: runner, records, scope, next tick.
-- Next: group 2 config, state reports and GitHub board, then group 3.
+- Phase: feat-1-factory-view, group 2 (sources) built.
+- Next: group 3 (model).
 - Blocked: none (do-no-work companion flags merged).

@@ -6,8 +6,8 @@ Each group below is one issue and one PR, built by the do-no-work team in this o
 - [x] 1.2 CI on GitHub-hosted runners: ubuntu and macOS (test, clippy, fmt), windows (build, unit tests), gitleaks, page tests on ubuntu, and a public-safety scan of fixtures, snapshots and `design/refs` (only `example-owner` / `example-org` names)
 
 ## 2. Sources
-- [ ] 2.1 Tests: fake `team-status`, `team-schedule`, `gh` on PATH; parse records, scope, next tick, board JSON; failure and timeout of each become a source error with the reason; truncated search flagged; config and state read-only
-- [ ] 2.2 Implement the command runner with timeout and the collectors
+- [x] 2.1 Tests: fake `team-status`, `team-schedule`, `gh` on PATH; parse records, scope, next tick, board JSON; failure and timeout of each become a source error with the reason; truncated search flagged; config and state read-only
+- [x] 2.2 Implement the command runner with timeout and the collectors
 
 ## 3. Model
 - [ ] 3.1 Unit tests: every station rule, rule order (fresh `ready` wins over old records), local-midnight merged filter at UTC+11, order inside a station and `needs_you_first`, collector cadence on an injected clock, scope filter, GitHub-missing fallback, engineer slots, colour order, today counts, overflow
