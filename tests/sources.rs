@@ -15,7 +15,7 @@ fn fake(dir: &Path, name: &str, body: &str) {
 }
 
 fn runner(dir: &Path) -> Runner {
-    Runner::new().with_path_prefix(dir)
+    Runner::new().with_path_prefix(dir).unwrap()
 }
 
 fn printing(dir: &Path, name: &str, stdout: &str) {
@@ -32,12 +32,14 @@ const RECORDS: &str = r#"[{"repo":"example-owner/app","issue":7,"status":"runnin
 fn records_parse_and_ignore_extras() {
     let dir = tempfile::tempdir().unwrap();
     printing(dir.path(), "team-status", RECORDS);
-    let records = sources::records(&runner(dir.path())).unwrap();
+    let found = sources::records(&runner(dir.path())).unwrap();
+    assert!(found.skipped.is_empty());
+    let records = found.records;
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].repo, "example-owner/app");
     assert_eq!(records[0].issue, 7);
     assert!(records[0].alive);
-    assert_eq!(records[0].chief_log[0].outcome, "answered");
+    assert_eq!(records[0].chief_log[0].outcome.as_deref(), Some("answered"));
     assert_eq!(records[1].status, "pr");
     assert_eq!(records[1].ended.as_deref(), Some("2026-12-22T02:00:00Z"));
 }
@@ -158,4 +160,72 @@ fn next_tick_exit_1_carries_the_reason() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("no team timer is installed"), "{err}");
+}
+
+#[test]
+fn partial_records_are_skipped_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    printing(
+        dir.path(),
+        "team-status",
+        r#"[{"repo":"example-owner/app","issue":1,"status":"pr","chief_log":[{"at":"x"},"junk"]},{"issue":2,"status":"pr"},{"repo":"example-owner/app","status":"pr"},{"repo":"example-owner/app","issue":4,"status":"failed","chief_log":"none"}]"#,
+    );
+    let found = sources::records(&runner(dir.path())).unwrap();
+    let issues: Vec<u64> = found.records.iter().map(|r| r.issue).collect();
+    assert_eq!(issues, [1, 4]);
+    assert_eq!(found.records[0].chief_log.len(), 1);
+    assert_eq!(found.records[0].chief_log[0].outcome, None);
+    assert_eq!(found.skipped.len(), 2);
+    assert!(found.skipped[0].starts_with("record 2:") && found.skipped[0].contains("repo"));
+    assert!(found.skipped[1].starts_with("record 3:") && found.skipped[1].contains("issue"));
+}
+
+fn alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn gone(pid: i32) -> bool {
+    (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        !alive(pid)
+    })
+}
+
+#[test]
+fn timeout_runs_traps_and_leaves_no_grandchild() {
+    let dir = tempfile::tempdir().unwrap();
+    let (trap, pidfile) = (dir.path().join("trapped"), dir.path().join("pid"));
+    fake(
+        dir.path(),
+        "team-status",
+        &format!(
+            "trap 'touch {}; exit 0' TERM\nsleep 30 &\necho $! > {}\nwait",
+            trap.display(),
+            pidfile.display()
+        ),
+    );
+    let r = runner(dir.path()).with_timeouts(Duration::from_millis(500), Duration::from_secs(30));
+    let err = sources::records(&r).unwrap_err().to_string();
+    assert!(err.contains("timed out"), "{err}");
+    assert!(trap.exists(), "the TERM trap did not run");
+    let pid: i32 = fs::read_to_string(pidfile).unwrap().trim().parse().unwrap();
+    assert!(gone(pid), "grandchild {pid} survived");
+}
+
+#[test]
+fn grandchild_holding_the_pipe_hits_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("pid");
+    fake(
+        dir.path(),
+        "team-status",
+        &format!("sleep 60 &\necho $! > {}\necho '[]'", pidfile.display()),
+    );
+    let r = runner(dir.path()).with_timeouts(Duration::from_millis(500), Duration::from_secs(30));
+    let start = std::time::Instant::now();
+    let err = sources::records(&r).unwrap_err().to_string();
+    assert!(err.contains("timed out"), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let pid: i32 = fs::read_to_string(pidfile).unwrap().trim().parse().unwrap();
+    assert!(gone(pid), "grandchild {pid} survived");
 }

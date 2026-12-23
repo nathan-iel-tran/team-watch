@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 use crate::runner::Runner;
 
@@ -33,7 +34,22 @@ fn parse<T: for<'a> Deserialize<'a>>(what: &str, text: &str) -> Fetch<T> {
 #[derive(Debug, Deserialize)]
 pub struct ChiefEntry {
     pub at: Option<String>,
-    pub outcome: String,
+    pub outcome: Option<String>,
+}
+
+fn chief_log<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ChiefEntry>, D::Error> {
+    let text = |entry: &Value, key: &str| entry.get(key).and_then(Value::as_str).map(String::from);
+    Ok(match Value::deserialize(d)? {
+        Value::Array(items) => items
+            .iter()
+            .filter(|entry| entry.is_object())
+            .map(|entry| ChiefEntry {
+                at: text(entry, "at"),
+                outcome: text(entry, "outcome"),
+            })
+            .collect(),
+        _ => Vec::new(),
+    })
 }
 
 /// One run record from `team-status --json`.
@@ -50,15 +66,33 @@ pub struct Record {
     pub reason: Option<String>,
     #[serde(default)]
     pub alive: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "chief_log")]
     pub chief_log: Vec<ChiefEntry>,
 }
 
-pub fn records(runner: &Runner) -> Fetch<Vec<Record>> {
-    parse(
+/// The usable run records, and one reason for each record that had to be skipped.
+#[derive(Debug)]
+pub struct Records {
+    pub records: Vec<Record>,
+    pub skipped: Vec<String>,
+}
+
+pub fn records(runner: &Runner) -> Fetch<Records> {
+    let rows: Vec<Value> = parse(
         "team-status --json",
         &runner.local("team-status", &["--json"])?,
-    )
+    )?;
+    let mut found = Records {
+        records: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for (n, row) in rows.into_iter().enumerate() {
+        match serde_json::from_value(row) {
+            Ok(record) => found.records.push(record),
+            Err(e) => found.skipped.push(format!("record {}: {e}", n + 1)),
+        }
+    }
+    Ok(found)
 }
 
 /// Output of `team-status --scope-json`.
