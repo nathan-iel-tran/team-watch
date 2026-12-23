@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, BufReader};
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
@@ -174,4 +178,93 @@ pub fn next_tick(runner: &Runner) -> Fetch<NextTick> {
         miner: tick("miner", raw.miner.as_deref(), &raw.unknown)?,
         scheduler: raw.scheduler,
     })
+}
+
+/// Where `config.json` and the librarian and miner records live.
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    pub config: PathBuf,
+    pub state: PathBuf,
+}
+
+const TAIL: &str = "do-no-work/team";
+
+impl Dirs {
+    pub fn from_env() -> Fetch<Self> {
+        Self::resolve(|name| std::env::var_os(name))
+    }
+
+    /// Resolves both directories from `get`: the `TEAM_*_DIR` variable, else the XDG one, else under `HOME`.
+    /// Empty variables count as unset.
+    pub fn resolve(get: impl Fn(&str) -> Option<OsString>) -> Fetch<Self> {
+        let var = |name: &str| get(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let pick = |own: &str, xdg: &str, under_home: &str| -> Fetch<PathBuf> {
+            if let Some(dir) = var(own) {
+                return Ok(dir);
+            }
+            if let Some(dir) = var(xdg) {
+                return Ok(dir.join(TAIL));
+            }
+            let home = var("HOME").ok_or_else(|| {
+                SourceError(format!("{own} and {xdg} are unset and HOME is not set"))
+            })?;
+            Ok(home.join(under_home).join(TAIL))
+        };
+        Ok(Self {
+            config: pick("TEAM_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")?,
+            state: pick("TEAM_STATE_DIR", "XDG_STATE_HOME", ".local/state")?,
+        })
+    }
+}
+
+fn default_concurrency() -> u32 {
+    1
+}
+
+fn default_every() -> u32 {
+    10
+}
+
+/// The three `config.json` keys team-watch reads.
+#[derive(Debug, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub owners: Vec<String>,
+    #[serde(default = "default_concurrency")]
+    pub concurrency: u32,
+    #[serde(default = "default_every")]
+    pub dispatch_every_minutes: u32,
+}
+
+pub fn config(dirs: &Dirs) -> Fetch<Config> {
+    let path = dirs.config.join("config.json");
+    let fail = |e: &dyn fmt::Display| SourceError(format!("{}: {e}", path.display()));
+    let file = File::open(&path).map_err(|e| fail(&e))?;
+    serde_json::from_reader(BufReader::new(file)).map_err(|e| fail(&e))
+}
+
+/// The newest `<state>/<kind>/*.json` by file name, as its name without `.json`.
+pub fn last_report(dirs: &Dirs, kind: &str) -> Fetch<Option<String>> {
+    let dir = dirs.state.join(kind);
+    let fail = |e: io::Error| SourceError(format!("{}: {e}", dir.display()));
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(fail(e)),
+    };
+    let mut newest: Option<String> = None;
+    for entry in entries {
+        let name = entry
+            .map_err(fail)?
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if newest.as_deref() < Some(stem) {
+            newest = Some(stem.to_string());
+        }
+    }
+    Ok(newest)
 }
