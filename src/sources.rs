@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -267,4 +267,180 @@ pub fn last_report(dirs: &Dirs, kind: &str) -> Fetch<Option<String>> {
         }
     }
     Ok(newest)
+}
+
+const SEARCH_LIMIT: usize = 100;
+
+const QUERY: &str = "query($issues:String!,$open_prs:String!,$merged:String!){\
+issues:search(query:$issues,type:ISSUE,first:100){nodes{... on Issue{number title url createdAt repository{nameWithOwner} labels(first:20){nodes{name}}}}}\
+open_prs:search(query:$open_prs,type:ISSUE,first:100){nodes{... on PullRequest{number url isDraft repository{nameWithOwner} labels(first:20){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}\
+merged:search(query:$merged,type:ISSUE,first:100){nodes{... on PullRequest{number url mergedAt repository{nameWithOwner}}}}}";
+
+fn labels<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Name {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Nodes {
+        nodes: Vec<Name>,
+    }
+    Ok(Nodes::deserialize(d)?
+        .nodes
+        .into_iter()
+        .map(|n| n.name)
+        .collect())
+}
+
+fn repository<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Repo {
+        name_with_owner: String,
+    }
+    Ok(Repo::deserialize(d)?.name_with_owner)
+}
+
+fn rollup<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Commit {
+        status_check_rollup: Option<State>,
+    }
+    #[derive(Deserialize)]
+    struct State {
+        state: String,
+    }
+    #[derive(Deserialize)]
+    struct Node {
+        commit: Commit,
+    }
+    #[derive(Deserialize)]
+    struct Nodes {
+        nodes: Vec<Node>,
+    }
+    let last = Nodes::deserialize(d)?.nodes.into_iter().next_back();
+    Ok(last
+        .and_then(|n| n.commit.status_check_rollup)
+        .map(|s| s.state))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardIssue {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub created_at: String,
+    #[serde(rename = "repository", deserialize_with = "repository")]
+    pub repo: String,
+    #[serde(deserialize_with = "labels")]
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardPr {
+    pub number: u64,
+    pub url: String,
+    pub is_draft: bool,
+    #[serde(rename = "repository", deserialize_with = "repository")]
+    pub repo: String,
+    #[serde(deserialize_with = "labels")]
+    pub labels: Vec<String>,
+    #[serde(rename = "commits", deserialize_with = "rollup")]
+    pub ci: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedPr {
+    pub number: u64,
+    pub url: String,
+    pub merged_at: String,
+    #[serde(rename = "repository", deserialize_with = "repository")]
+    pub repo: String,
+}
+
+/// One owner's answer from the GitHub board query.
+#[derive(Debug)]
+pub struct Board {
+    pub issues: Vec<BoardIssue>,
+    pub open_prs: Vec<BoardPr>,
+    pub merged: Vec<MergedPr>,
+    pub truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Data {
+    issues: Nodes<BoardIssue>,
+    open_prs: Nodes<BoardPr>,
+    merged: Nodes<MergedPr>,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    data: Option<Data>,
+    #[serde(default)]
+    errors: Vec<GraphqlError>,
+}
+
+#[derive(Deserialize)]
+struct GraphqlError {
+    message: String,
+}
+
+fn yesterday_utc(now: Timestamp) -> Fetch<String> {
+    let day = now
+        .checked_sub(SignedDuration::from_hours(24))
+        .map_err(|e| SourceError(format!("date arithmetic: {e}")))?;
+    Ok(day.strftime("%Y-%m-%d").to_string())
+}
+
+/// One `gh api graphql` call for `owner`: ready, claimed, question and needs-human issues,
+/// open PRs, and PRs merged since yesterday (UTC).
+pub fn board(runner: &Runner, owner: &str, now: Timestamp) -> Fetch<Board> {
+    let issues =
+        format!("user:{owner} is:issue is:open label:ready,claimed:eng,question,needs-human");
+    let open_prs = format!("user:{owner} is:pr is:open");
+    let merged = format!(
+        "user:{owner} is:pr is:merged merged:>={}",
+        yesterday_utc(now)?
+    );
+    let args = [
+        "api",
+        "graphql",
+        "-f",
+        &format!("query={QUERY}"),
+        "-f",
+        &format!("issues={issues}"),
+        "-f",
+        &format!("open_prs={open_prs}"),
+        "-f",
+        &format!("merged={merged}"),
+    ];
+    let answer: Answer = parse("gh api graphql", &runner.github("gh", &args)?)?;
+    let data = match (answer.data, answer.errors.first()) {
+        (_, Some(e)) => return Err(SourceError(format!("gh api graphql: {}", e.message))),
+        (Some(data), None) => data,
+        (None, None) => return Err(SourceError("gh api graphql: no data".into())),
+    };
+    let truncated = [
+        data.issues.nodes.len(),
+        data.open_prs.nodes.len(),
+        data.merged.nodes.len(),
+    ]
+    .iter()
+    .any(|&n| n >= SEARCH_LIMIT);
+    Ok(Board {
+        issues: data.issues.nodes,
+        open_prs: data.open_prs.nodes,
+        merged: data.merged.nodes,
+        truncated,
+    })
 }
