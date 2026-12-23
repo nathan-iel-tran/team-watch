@@ -427,8 +427,10 @@ dependencies = [
  "clap",
  "insta",
  "jiff",
+ "libc",
  "serde",
  "serde_json",
+ "tempfile",
  "tiny_http",
  "wait-timeout",
 ]

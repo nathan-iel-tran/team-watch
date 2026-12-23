@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat-1: command runner (group 2, task 2.2): runs a command under one deadline covering exit and output; on timeout the process group gets SIGTERM, a 2 s grace, then SIGKILL, so traps run and no child outlives it; every failure (spawn, exit, timeout, unreadable output, failed cleanup) is an error carrying the reason. Tests first (2.1).
 - docs-2: architecture diagram of the planned v1 (collectors, Sources, pure model::build, tiny_http GET-only server with Host/CSP guard, embedded flow-line page, --once/--snapshot), light/dark SVG pair embedded in the README with its editable HTML sources.
 - feat-1: scaffold (Cargo project with the design's crates, toolchain, repo docs) and CI (test, clippy, fmt on ubuntu and macOS; windows build and full tests; gitleaks; page-test job; public-safety scan of every tracked file outside src and all snapshot dirs; page-test job fails if page tests exist without a lockfile).
 - docs-1: OpenSpec change feat-1-factory-view (flow-line live view of the do-no-work team) and the direction B design reference.
