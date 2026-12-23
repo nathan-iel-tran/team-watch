@@ -50,6 +50,18 @@ fn nonzero_exit_carries_code_and_stderr() {
 }
 
 #[test]
+fn nonzero_exit_keeps_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    fake(dir.path(), "tool", "echo partial\necho why >&2\nexit 1");
+    let err = runner(dir.path(), Duration::from_secs(5))
+        .local("tool", &[])
+        .unwrap_err();
+    assert!(
+        matches!(&err, RunError::Exit { stdout, stderr, .. } if stdout == "partial\n" && stderr == "why")
+    );
+}
+
+#[test]
 fn missing_command_is_a_spawn_error() {
     let err = Runner::new().local("team-watch-no-such-command", &[]);
     assert!(matches!(err, Err(RunError::Spawn { .. })));

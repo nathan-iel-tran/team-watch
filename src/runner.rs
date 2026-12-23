@@ -28,6 +28,7 @@ pub enum RunError {
     Exit {
         program: String,
         code: Option<i32>,
+        stdout: String,
         stderr: String,
     },
     Output {
@@ -50,6 +51,7 @@ impl fmt::Display for RunError {
                 program,
                 code,
                 stderr,
+                ..
             } => {
                 let code = code.map_or("by signal".to_string(), |c| c.to_string());
                 write!(f, "{program} exited {code}: {stderr}")
@@ -212,6 +214,7 @@ impl Call<'_> {
         Err(RunError::Exit {
             program: self.program.to_string(),
             code: status.code(),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
         })
     }

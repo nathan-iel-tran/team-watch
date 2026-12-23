@@ -48,22 +48,51 @@ fn records_parse_and_ignore_extras() {
     assert_eq!(records[1].ended.as_deref(), Some("2026-12-22T02:00:00Z"));
 }
 
-#[test]
-fn records_failure_carries_the_reason() {
-    let dir = tempfile::tempdir().unwrap();
-    failing(
-        dir.path(),
+fn exiting_with(dir: &Path, code: i32, stdout: &str, stderr: &str) {
+    fake(
+        dir,
         "team-status",
-        1,
-        "team-status: unreadable record x",
+        &format!("echo '{stderr}' >&2\ncat <<'EOF'\n{stdout}\nEOF\nexit {code}"),
     );
+}
+
+#[test]
+fn exit_1_with_valid_stdout_keeps_the_records_and_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    exiting_with(
+        dir.path(),
+        1,
+        RECORDS,
+        "team-status: unreadable record x.json",
+    );
+    let found = sources::records(&runner(dir.path())).unwrap();
+    assert_eq!(found.records.len(), 2);
+    assert_eq!(found.skipped, ["team-status: unreadable record x.json"]);
+}
+
+#[test]
+fn exit_1_with_empty_or_unparsable_stdout_is_an_error_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    for stdout in ["", "not json"] {
+        exiting_with(dir.path(), 1, stdout, "team-status: no state dir");
+        let err = sources::records(&runner(dir.path()))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("exited 1") && err.contains("no state dir"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn other_exit_codes_are_errors_even_with_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    exiting_with(dir.path(), 2, RECORDS, "team-status: usage");
     let err = sources::records(&runner(dir.path()))
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("exited 1") && err.contains("unreadable record x"),
-        "{err}"
-    );
+    assert!(err.contains("exited 2") && err.contains("usage"), "{err}");
 }
 
 #[test]
@@ -198,6 +227,14 @@ fn scope_and_next_tick_time_out_with_a_reason() {
 }
 
 #[test]
-fn github_timeout_outlasts_the_scope_producer_deadline() {
-    assert!(team_watch::runner::GITHUB_TIMEOUT > Duration::from_secs(20));
+fn scope_gets_the_github_timeout_not_the_local_one() {
+    let dir = tempfile::tempdir().unwrap();
+    fake(
+        dir.path(),
+        "team-status",
+        "sleep 0.6\necho '{\"topic\":\"t\",\"owners\":[],\"repos\":[],\"truncated\":false,\"truncated_owners\":[]}'",
+    );
+    let r = runner(dir.path()).with_timeouts(Duration::from_millis(200), Duration::from_secs(10));
+    assert!(sources::scope(&r).is_ok());
+    assert!(sources::records(&r).is_err());
 }

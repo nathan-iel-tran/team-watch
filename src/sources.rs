@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::runner::Runner;
+use crate::runner::{RunError, Runner};
 
 /// A source that failed, with the reason the page shows after `?`.
 #[derive(Debug, PartialEq, Eq)]
@@ -77,22 +77,33 @@ pub struct Records {
     pub skipped: Vec<String>,
 }
 
+/// `team-status --json` exits 1 when a record is unreadable and still prints the rest:
+/// its stderr lines become warnings in `skipped`. Any other failure is an error.
 pub fn records(runner: &Runner) -> Fetch<Records> {
-    let rows: Vec<Value> = parse(
-        "team-status --json",
-        &runner.local("team-status", &["--json"])?,
-    )?;
-    let mut found = Records {
-        records: Vec::new(),
-        skipped: Vec::new(),
-    };
+    let what = "team-status --json";
+    let (rows, mut skipped): (Vec<Value>, Vec<String>) =
+        match runner.local("team-status", &["--json"]) {
+            Ok(text) => (parse(what, &text)?, Vec::new()),
+            Err(RunError::Exit {
+                code: Some(1),
+                stdout,
+                stderr,
+                program,
+            }) => {
+                let rows = parse(what, &stdout)
+                    .map_err(|e| SourceError(format!("{program} exited 1: {stderr} ({e})")))?;
+                (rows, stderr.lines().map(str::to_string).collect())
+            }
+            Err(e) => return Err(e.into()),
+        };
+    let mut records = Vec::new();
     for (n, row) in rows.into_iter().enumerate() {
         match serde_json::from_value(row) {
-            Ok(record) => found.records.push(record),
-            Err(e) => found.skipped.push(format!("record {}: {e}", n + 1)),
+            Ok(record) => records.push(record),
+            Err(e) => skipped.push(format!("record {}: {e}", n + 1)),
         }
     }
-    Ok(found)
+    Ok(Records { records, skipped })
 }
 
 /// Output of `team-status --scope-json`.
