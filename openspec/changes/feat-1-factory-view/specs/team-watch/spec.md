@@ -73,14 +73,6 @@ The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and
 - **WHEN** one of the board searches returns 100 nodes
 - **THEN** `header.truncated` is true and the page header says the list may be cut off
 
-#### Scenario: Truncated scope
-- **WHEN** `team-status --scope-json` exits 0 with `truncated` true and an owner in `truncated_owners`
-- **THEN** `header.truncated` is true, the scope source is flagged incomplete for that owner, and the repos it did list are still used
-
-#### Scenario: Tick time unknown with a reason
-- **WHEN** `team-schedule next` prints `dispatch` null with `unknown.dispatch` set (launchd)
-- **THEN** `header.next_tick` is null and the page shows the countdown as `?` followed by that reason
-
 #### Scenario: Missing do-no-work command
 - **WHEN** `team-schedule next` fails
 - **THEN** `header.next_tick` is null, `sources.schedule` holds the error and the page shows the countdown as `?`
