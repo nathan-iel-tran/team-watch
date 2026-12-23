@@ -1,0 +1,723 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::{Timestamp, Zoned};
+use serde::Serialize;
+
+use crate::collect::{Source, Sources};
+use crate::sources::{BoardIssue, BoardPr, MergedPr, Record, Tick};
+
+const COLOURS: usize = 6;
+const NOT_READY: [&str; 4] = ["epic", "claimed:eng", "question", "needs-human"];
+
+/// The instant the model is built for and the host-local midnight that starts "today".
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    now: Timestamp,
+    midnight: Timestamp,
+}
+
+impl Clock {
+    /// `now` carries the host's time zone, so `build` never reads one itself.
+    pub fn new(now: &Zoned) -> Result<Self, jiff::Error> {
+        Ok(Self {
+            now: now.timestamp(),
+            midnight: now.start_of_day()?.timestamp(),
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Model {
+    pub now: String,
+    pub header: Header,
+    pub sources: SourceStates,
+    pub repos: Vec<RepoInfo>,
+    pub stations: Stations,
+    pub today: Today,
+    pub needs_you_first: Option<NeedsFirst>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Header {
+    pub engineers: EngineerCount,
+    pub next_tick: Option<String>,
+    pub next_tick_reason: Option<String>,
+    pub github_at: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EngineerCount {
+    pub busy: Option<usize>,
+    pub slots: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceState {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub at: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_owners: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceStates {
+    pub local: SourceState,
+    pub github: SourceState,
+    pub schedule: SourceState,
+    pub scope: SourceState,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RepoInfo {
+    pub name: String,
+    pub short: String,
+    pub colour: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Ok,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Station {
+    pub state: State,
+    pub error: Option<String>,
+    pub jobs: Vec<Job>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Slot {
+    pub slot: usize,
+    pub job: Option<Job>,
+    pub elapsed_s: Option<i64>,
+    pub alive: Option<bool>,
+    pub step: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EngineerStation {
+    pub state: State,
+    pub error: Option<String>,
+    pub slots: Vec<Slot>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub state: State,
+    pub error: Option<String>,
+    pub last: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Stations {
+    pub intake: Station,
+    pub dispatch: Station,
+    pub engineers: EngineerStation,
+    pub review: Station,
+    pub shipped: Station,
+    pub handoff: Station,
+    pub chief_answer: Station,
+    pub needs_you: Station,
+    pub librarian: Report,
+    pub miner: Report,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Today {
+    pub shipped: Option<usize>,
+    pub failed: Option<usize>,
+    pub answered: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NeedsFirst {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Job {
+    pub repo: String,
+    pub issue: u64,
+    pub title: Option<String>,
+    pub url: String,
+    pub pr_url: Option<String>,
+    pub labels: Option<Vec<String>>,
+    pub status: Option<String>,
+    pub reason: Option<String>,
+    pub runs: Option<u64>,
+    pub questions: Option<u64>,
+    pub started: Option<String>,
+    pub ended: Option<String>,
+    pub ci: &'static str,
+    pub reviewed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flag: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Where {
+    Intake,
+    Dispatch,
+    Engineers,
+    Review,
+    Shipped,
+    Handoff,
+    ChiefAnswer,
+    NeedsYou,
+}
+
+const PLACES: usize = 8;
+
+type Key = (bool, Option<Timestamp>, String, u64);
+
+struct Entry {
+    key: Key,
+    job: Job,
+    elapsed: Option<i64>,
+    alive: bool,
+}
+
+struct View<'a> {
+    issues: BTreeMap<(String, u64), &'a BoardIssue>,
+    open: BTreeMap<String, &'a BoardPr>,
+    merged: BTreeMap<String, &'a MergedPr>,
+    ok_owners: BTreeSet<String>,
+    unusable: Vec<String>,
+    truncated: bool,
+    at: Option<Timestamp>,
+}
+
+fn owner_of(repo: &str) -> String {
+    repo.split('/').next().unwrap_or(repo).to_lowercase()
+}
+
+fn stamp(text: Option<&str>, what: &str, warnings: &mut Vec<String>) -> Option<Timestamp> {
+    let text = text.filter(|t| !t.is_empty())?;
+    match text.parse() {
+        Ok(at) => Some(at),
+        Err(e) => {
+            warnings.push(format!("{what}: bad time {text:?}: {e}"));
+            None
+        }
+    }
+}
+
+fn iso(at: Timestamp) -> String {
+    at.to_string()
+}
+
+fn state_of(source: &Source<impl Sized>, warnings: Vec<String>) -> SourceState {
+    SourceState {
+        ok: source.good().is_ok(),
+        error: source.good().err(),
+        at: source.at.map(iso),
+        warnings,
+        incomplete_owners: Vec::new(),
+    }
+}
+
+fn github_view<'a>(
+    src: &'a Sources,
+    scope_repos: Option<&BTreeSet<String>>,
+    owners: &BTreeSet<String>,
+) -> View<'a> {
+    let by_owner: BTreeMap<String, &Source<_>> = src
+        .boards
+        .iter()
+        .map(|(owner, board)| (owner.to_lowercase(), board))
+        .collect();
+    let mut view = View {
+        issues: BTreeMap::new(),
+        open: BTreeMap::new(),
+        merged: BTreeMap::new(),
+        ok_owners: BTreeSet::new(),
+        unusable: Vec::new(),
+        truncated: false,
+        at: None,
+    };
+    for owner in owners {
+        let Some(source) = by_owner.get(owner) else {
+            view.unusable.push(format!("{owner}: no GitHub data"));
+            continue;
+        };
+        if source.value.is_some() {
+            view.at = match (view.at, source.at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        let board = match source.good() {
+            Ok(board) => board,
+            Err(e) => {
+                view.unusable.push(format!("{owner}: {e}"));
+                continue;
+            }
+        };
+        view.ok_owners.insert(owner.clone());
+        view.truncated |= board.truncated;
+        let in_scope = |repo: &str| scope_repos.is_none_or(|s| s.contains(&repo.to_lowercase()));
+        for issue in board.issues.iter().filter(|i| in_scope(&i.repo)) {
+            view.issues
+                .insert((issue.repo.to_lowercase(), issue.number), issue);
+        }
+        for pr in &board.open_prs {
+            view.open.insert(pr.url.to_lowercase(), pr);
+        }
+        for pr in &board.merged {
+            view.merged.insert(pr.url.to_lowercase(), pr);
+        }
+    }
+    view
+}
+
+fn ci_state(pr: &BoardPr) -> &'static str {
+    match pr.ci.as_deref() {
+        None => "none",
+        Some("SUCCESS") => "success",
+        Some("FAILURE" | "ERROR") => "failure",
+        Some("PENDING" | "EXPECTED") => "pending",
+        Some(_) => "unknown",
+    }
+}
+
+fn ended_today(r: &Record, clock: &Clock, warnings: &mut Vec<String>) -> bool {
+    let what = format!("{}#{} ended", r.repo, r.issue);
+    if r.ended.as_deref().is_none_or(str::is_empty) {
+        warnings.push(format!("{what}: {} record has no ended time", r.status));
+        return false;
+    }
+    stamp(r.ended.as_deref(), &what, warnings).is_some_and(|at| at >= clock.midnight)
+}
+
+fn place(
+    record: Option<&Record>,
+    issue: Option<&BoardIssue>,
+    view: Option<&View>,
+    clock: &Clock,
+    warnings: &mut Vec<String>,
+) -> Option<(Where, Option<&'static str>)> {
+    let status = record.map(|r| r.status.as_str());
+    match status {
+        Some("running") => return Some((Where::Engineers, None)),
+        Some("answered") => return Some((Where::ChiefAnswer, None)),
+        _ => {}
+    }
+    let Some(view) = view else {
+        return match status {
+            Some("question") => Some((Where::NeedsYou, Some("question"))),
+            Some("handoff") => Some((Where::Handoff, None)),
+            _ => None,
+        };
+    };
+    let has = |label: &str| issue.is_some_and(|i| i.labels.iter().any(|l| l == label));
+    if has("ready") && !NOT_READY.iter().any(|l| has(l)) {
+        return Some((Where::Intake, None));
+    }
+    if status == Some("question") || has("question") {
+        return Some((Where::NeedsYou, Some("question")));
+    }
+    if has("needs-human") {
+        return Some((Where::NeedsYou, Some("needs-human")));
+    }
+    if let Some(r) = record.filter(|r| matches!(r.status.as_str(), "failed" | "blocked")) {
+        if ended_today(r, clock, warnings) {
+            let cause = if r.status == "failed" {
+                "failed"
+            } else {
+                "blocked"
+            };
+            return Some((Where::NeedsYou, Some(cause)));
+        }
+    }
+    if status == Some("handoff") {
+        return Some((Where::Handoff, None));
+    }
+    if let Some(pr) = record
+        .filter(|r| r.status == "pr")
+        .and_then(|r| r.pr.as_deref())
+        .filter(|p| !p.is_empty())
+        .map(str::to_lowercase)
+    {
+        if view.open.contains_key(&pr) {
+            return Some((Where::Review, None));
+        }
+        let merged_today = view.merged.get(&pr).is_some_and(|m| {
+            stamp(Some(&m.merged_at), &pr, warnings).is_some_and(|at| at >= clock.midnight)
+        });
+        if merged_today {
+            return Some((Where::Shipped, None));
+        }
+    }
+    (has("claimed:eng") && record.is_none()).then_some((Where::Dispatch, None))
+}
+
+fn job(
+    repo: &str,
+    number: u64,
+    record: Option<&Record>,
+    issue: Option<&BoardIssue>,
+    view: Option<&View>,
+    fallback: Option<&'static str>,
+    flag: Option<&'static str>,
+) -> Job {
+    let pr_url = record.and_then(|r| r.pr.clone()).filter(|p| !p.is_empty());
+    let open = pr_url
+        .as_deref()
+        .and_then(|p| view.and_then(|v| v.open.get(&p.to_lowercase())));
+    let ci = match (&pr_url, open) {
+        (None, _) => "none",
+        (Some(_), Some(pr)) => ci_state(pr),
+        _ => "unknown",
+    };
+    let reviewed = match (&pr_url, open) {
+        (None, _) => Some(false),
+        (Some(_), Some(pr)) => Some(pr.labels.iter().any(|l| l == "REVIEWED")),
+        _ => None,
+    };
+    let reason = record
+        .and_then(|r| r.reason.clone())
+        .filter(|r| !r.is_empty())
+        .or(fallback.map(String::from));
+    Job {
+        repo: repo.to_string(),
+        issue: number,
+        title: issue.map(|i| i.title.clone()),
+        url: issue.map_or_else(
+            || format!("https://github.com/{repo}/issues/{number}"),
+            |i| i.url.clone(),
+        ),
+        pr_url,
+        labels: issue.map(|i| i.labels.clone()),
+        status: record.map(|r| r.status.clone()),
+        reason,
+        runs: record.map(|r| r.runs),
+        questions: record.and_then(|r| r.questions),
+        started: record.and_then(|r| r.started.clone()),
+        ended: record.and_then(|r| r.ended.clone()),
+        ci,
+        reviewed,
+        flag,
+    }
+}
+
+fn station(jobs: Vec<Entry>, gap: &Option<String>) -> Station {
+    Station {
+        state: if gap.is_some() {
+            State::Unknown
+        } else {
+            State::Ok
+        },
+        error: gap.clone(),
+        jobs: jobs.into_iter().map(|e| e.job).collect(),
+    }
+}
+
+fn report(source: &Source<Option<String>>) -> Report {
+    Report {
+        state: if source.good().is_ok() {
+            State::Ok
+        } else {
+            State::Unknown
+        },
+        error: source.good().err(),
+        last: source.good().ok().cloned().flatten(),
+    }
+}
+
+fn colours(scope: Option<&crate::sources::Scope>) -> Vec<RepoInfo> {
+    let mut names: Vec<&String> = scope.map_or_else(Vec::new, |s| s.repos.iter().collect());
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(n, name)| RepoInfo {
+            name: name.clone(),
+            short: name.rsplit('/').next().unwrap_or(name).to_string(),
+            colour: n % COLOURS,
+        })
+        .collect()
+}
+
+/// Joins everything collected into the model. Pure: the clock, and with it the time zone, is an argument.
+pub fn build(src: &Sources, clock: &Clock) -> Model {
+    let mut warnings = Vec::new();
+    let scope = src.scope.good();
+    let scope_repos: Option<BTreeSet<String>> = scope
+        .as_ref()
+        .ok()
+        .map(|s| s.repos.iter().map(|r| r.to_lowercase()).collect());
+    let in_scope = |repo: &str| {
+        scope_repos
+            .as_ref()
+            .is_none_or(|s| s.contains(&repo.to_lowercase()))
+    };
+
+    let records = src.records.good();
+    let mut latest: BTreeMap<(String, u64), &Record> = BTreeMap::new();
+    if let Ok(found) = &records {
+        for r in found.records.iter().filter(|r| in_scope(&r.repo)) {
+            if latest.insert((r.repo.to_lowercase(), r.issue), r).is_some() {
+                warnings.push(format!(
+                    "{}#{}: more than one record, using the last",
+                    r.repo, r.issue
+                ));
+            }
+        }
+    }
+
+    let mut owners: BTreeSet<String> = latest.keys().map(|(repo, _)| owner_of(repo)).collect();
+    if let Ok(s) = &scope {
+        owners.extend(s.owners.iter().map(|o| o.to_lowercase()));
+    }
+    let config = src.config.good();
+    if let Ok(c) = &config {
+        owners.extend(c.owners.iter().map(|o| o.to_lowercase()));
+    }
+    let view = github_view(src, scope_repos.as_ref(), &owners);
+
+    let mut common: Vec<String> = Vec::new();
+    if let Err(e) = &scope {
+        common.push(format!("scope: {e}"));
+    }
+    if let Err(e) = &config {
+        common.push(format!("config: {e}"));
+    }
+    let mut github_errors: Vec<String> = config
+        .as_ref()
+        .err()
+        .map(|e| format!("config: {e}"))
+        .into_iter()
+        .collect();
+    github_errors.extend(view.unusable.iter().cloned());
+    let github_error = (!github_errors.is_empty()).then(|| github_errors.join("; "));
+    let truncated_gap = scope
+        .as_ref()
+        .ok()
+        .filter(|s| !s.truncated_owners.is_empty())
+        .map(|s| {
+            format!(
+                "scope truncated for {}: its repos are not listed",
+                s.truncated_owners.join(", ")
+            )
+        });
+    let join = |parts: &[Option<String>]| {
+        let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
+        (!parts.is_empty()).then(|| parts.join("; "))
+    };
+    let gap = join(&[
+        (!common.is_empty()).then(|| common.join("; ")),
+        (!view.unusable.is_empty()).then(|| view.unusable.join("; ")),
+        truncated_gap.clone(),
+    ]);
+    let records_gap = records.as_ref().err().map(|e| format!("records: {e}"));
+    let record_station_gap = join(&[records_gap.clone(), truncated_gap.clone()]);
+
+    let mut keys: BTreeSet<(String, u64)> = latest.keys().cloned().collect();
+    keys.extend(view.issues.keys().cloned());
+    let mut buckets: [Vec<Entry>; PLACES] = Default::default();
+    if records_gap.is_none() {
+        for (key, number) in keys {
+            let record = latest.get(&(key.clone(), number)).copied();
+            let issue = view.issues.get(&(key.clone(), number)).copied();
+            let repo = record
+                .map(|r| r.repo.as_str())
+                .or(issue.map(|i| i.repo.as_str()))
+                .unwrap_or(&key);
+            let usable = scope_repos.is_some() && view.ok_owners.contains(&owner_of(repo));
+            let view_for = usable.then_some(&view);
+            let Some((at, fallback)) = place(record, issue, view_for, clock, &mut warnings) else {
+                continue;
+            };
+            let flag = (at == Where::Dispatch).then_some("claimed, no run here");
+            let fallback = if at == Where::NeedsYou {
+                fallback
+            } else {
+                None
+            };
+            let job = job(repo, number, record, issue, view_for, fallback, flag);
+            let started = record.and_then(|r| {
+                stamp(
+                    r.started.as_deref(),
+                    &format!("{repo}#{number} started"),
+                    &mut warnings,
+                )
+            });
+            let created = issue.and_then(|i| {
+                stamp(
+                    Some(&i.created_at),
+                    &format!("{repo}#{number} created"),
+                    &mut warnings,
+                )
+            });
+            let order = started.or(created);
+            let elapsed = started.map(|s| clock.now.as_second() - s.as_second());
+            let alive = record.is_some_and(|r| r.alive);
+            buckets[at as usize].push(Entry {
+                key: (order.is_none(), order, key.clone(), number),
+                job,
+                elapsed,
+                alive,
+            });
+        }
+    }
+    for bucket in &mut buckets {
+        bucket.sort_by(|a, b| a.key.cmp(&b.key));
+    }
+    let [intake, dispatch, engineers, review, shipped, handoff, chief_answer, needs_you] = buckets;
+
+    let needs_you_first = needs_you.first().map(|e| NeedsFirst {
+        reference: format!("{}#{}", e.job.repo, e.job.issue),
+        reason: e.job.reason.clone(),
+    });
+
+    let busy = record_station_gap.is_none().then_some(engineers.len());
+    let wanted = config.as_ref().ok().map(|c| c.concurrency as usize);
+    let total = wanted.unwrap_or(0).max(engineers.len());
+    let mut slots: Vec<Slot> = Vec::new();
+    let mut running = engineers.into_iter();
+    for n in 1..=total {
+        let slot = match running.next() {
+            Some(e) => Slot {
+                slot: n,
+                job: Some(e.job),
+                elapsed_s: e.elapsed,
+                alive: Some(e.alive),
+                step: None,
+            },
+            None => Slot {
+                slot: n,
+                job: None,
+                elapsed_s: None,
+                alive: None,
+                step: None,
+            },
+        };
+        slots.push(slot);
+    }
+    let engineers_gap = join(&[
+        record_station_gap.clone(),
+        config.as_ref().err().map(|e| format!("config: {e}")),
+    ]);
+    let github_gap = join(&[records_gap.clone(), gap.clone()]);
+
+    let merged_today: BTreeSet<String> = latest
+        .values()
+        .filter_map(|r| r.pr.as_deref().filter(|p| !p.is_empty()))
+        .map(str::to_lowercase)
+        .filter(|pr| {
+            view.merged.get(pr).is_some_and(|m| {
+                stamp(Some(&m.merged_at), pr, &mut warnings).is_some_and(|at| at >= clock.midnight)
+            })
+        })
+        .collect();
+    let counted = record_station_gap.is_none();
+    let today = Today {
+        shipped: (counted && gap.is_none()).then_some(merged_today.len()),
+        failed: counted.then(|| {
+            latest
+                .values()
+                .filter(|r| matches!(r.status.as_str(), "failed" | "blocked"))
+                .filter(|r| ended_today(r, clock, &mut warnings))
+                .count()
+        }),
+        answered: counted.then(|| {
+            latest
+                .values()
+                .flat_map(|r| &r.chief_log)
+                .filter(|c| c.outcome.as_deref() == Some("answered"))
+                .filter(|c| {
+                    stamp(c.at.as_deref(), "chief_log at", &mut warnings)
+                        .is_some_and(|at| at >= clock.midnight)
+                })
+                .count()
+        }),
+    };
+
+    let (next_tick, next_tick_reason) = match src.next_tick.good().map(|t| &t.dispatch) {
+        Ok(Tick::At(at)) => (Some(iso(*at)), None),
+        Ok(Tick::Unknown(reason)) => (None, Some(reason.clone())),
+        Err(_) => (None, None),
+    };
+
+    let mut local_error: Vec<String> = Vec::new();
+    for (name, error) in [
+        ("records", src.records.good().err()),
+        ("config", config.as_ref().err().cloned()),
+        ("librarian", src.librarian.good().err()),
+        ("miner", src.miner.good().err()),
+    ] {
+        local_error.extend(error.map(|e| format!("{name}: {e}")));
+    }
+    let skipped = records
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |r| r.skipped.clone());
+    warnings.sort();
+    warnings.dedup();
+    let mut local = state_of(&src.records, [skipped, warnings].concat());
+    local.ok = local_error.is_empty();
+    local.error = (!local_error.is_empty()).then(|| local_error.join("; "));
+    let incomplete_owners = scope
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |s| s.truncated_owners.clone());
+    let mut scope_state = state_of(&src.scope, Vec::new());
+    scope_state.incomplete_owners = incomplete_owners;
+
+    Model {
+        now: iso(clock.now),
+        header: Header {
+            engineers: EngineerCount {
+                busy,
+                slots: config.as_ref().ok().map(|c| c.concurrency),
+            },
+            next_tick,
+            next_tick_reason,
+            github_at: view.at.map(iso),
+            truncated: view.truncated || scope.as_ref().is_ok_and(|s| s.truncated),
+        },
+        sources: SourceStates {
+            local,
+            github: SourceState {
+                ok: github_error.is_none(),
+                error: github_error,
+                at: view.at.map(iso),
+                warnings: Vec::new(),
+                incomplete_owners: Vec::new(),
+            },
+            schedule: state_of(&src.next_tick, Vec::new()),
+            scope: scope_state,
+        },
+        repos: colours(scope.ok()),
+        stations: Stations {
+            intake: station(intake, &github_gap),
+            dispatch: station(dispatch, &github_gap),
+            engineers: EngineerStation {
+                state: if engineers_gap.is_some() {
+                    State::Unknown
+                } else {
+                    State::Ok
+                },
+                error: engineers_gap,
+                slots,
+            },
+            review: station(review, &github_gap),
+            shipped: station(shipped, &github_gap),
+            handoff: station(handoff, &record_station_gap),
+            chief_answer: station(chief_answer, &record_station_gap),
+            needs_you: station(needs_you, &github_gap),
+            librarian: report(&src.librarian),
+            miner: report(&src.miner),
+        },
+        today,
+        needs_you_first,
+    }
+}
