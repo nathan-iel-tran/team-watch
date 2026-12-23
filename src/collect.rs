@@ -16,6 +16,16 @@ pub enum Collector {
 
 const COLLECTORS: [Collector; 3] = [Collector::Local, Collector::Github, Collector::Schedule];
 
+impl std::fmt::Display for Collector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Local => "local",
+            Self::Github => "github",
+            Self::Schedule => "schedule",
+        })
+    }
+}
+
 impl Collector {
     pub fn every(self) -> Duration {
         match self {
@@ -89,11 +99,24 @@ impl<T> Source<T> {
         }
     }
 
-    pub fn from_result(result: Result<T, SourceError>, at: Timestamp) -> Self {
-        match result {
-            Ok(value) => Self::fetched(value, at),
-            Err(e) => Self::failed(e.to_string()),
+    pub fn empty() -> Self {
+        Self {
+            value: None,
+            at: None,
+            error: None,
         }
+    }
+
+    /// A good result replaces the value and clears the error; a failure keeps the last good value and its time.
+    pub fn update(&mut self, result: Result<T, SourceError>, at: Timestamp) {
+        match result {
+            Ok(value) => *self = Self::fetched(value, at),
+            Err(e) => self.fail(e.to_string()),
+        }
+    }
+
+    pub fn fail(&mut self, error: impl Into<String>) {
+        self.error = Some(error.into());
     }
 
     /// The value when the newest attempt succeeded.
@@ -118,34 +141,144 @@ pub struct Sources {
     pub boards: BTreeMap<String, Source<Board>>,
 }
 
-/// Runs every collector once, in order, on the calling thread: one `gh api graphql` per configured owner.
-pub fn collect_once(runner: &Runner, dirs: &Result<Dirs, SourceError>, now: Timestamp) -> Sources {
-    let in_dirs = |read: &dyn Fn(&Dirs) -> Result<Option<String>, SourceError>| match dirs {
-        Ok(dirs) => Source::from_result(read(dirs), now),
-        Err(e) => Source::failed(e.to_string()),
-    };
-    let config = match dirs {
-        Ok(dirs) => Source::from_result(sources::config(dirs), now),
-        Err(e) => Source::failed(e.to_string()),
-    };
-    let owners = config
-        .value
-        .as_ref()
-        .map_or_else(Vec::new, |c| c.owners.clone());
-    let boards = owners
-        .into_iter()
-        .map(|owner| {
-            let board = Source::from_result(sources::board(runner, &owner, now), now);
-            (owner, board)
-        })
-        .collect();
-    Sources {
-        records: Source::from_result(sources::records(runner), now),
-        scope: Source::from_result(sources::scope(runner), now),
-        next_tick: Source::from_result(sources::next_tick(runner), now),
-        config,
-        librarian: in_dirs(&|d| sources::last_report(d, "librarian")),
-        miner: in_dirs(&|d| sources::last_report(d, "miner")),
-        boards,
+impl Sources {
+    /// Nothing fetched yet: every source reads "no data yet".
+    pub fn empty() -> Self {
+        Self {
+            records: Source::empty(),
+            scope: Source::empty(),
+            next_tick: Source::empty(),
+            config: Source::empty(),
+            librarian: Source::empty(),
+            miner: Source::empty(),
+            boards: BTreeMap::new(),
+        }
     }
+
+    pub fn apply_local(&mut self, fetch: LocalFetch, at: Timestamp) {
+        self.records.update(fetch.records, at);
+        self.config.update(fetch.config, at);
+        self.librarian.update(fetch.librarian, at);
+        self.miner.update(fetch.miner, at);
+    }
+
+    pub fn apply_github(&mut self, fetch: GithubFetch, at: Timestamp) {
+        self.scope.update(fetch.scope, at);
+        if let Some(e) = fetch.config_error {
+            self.config.fail(e.to_string());
+        }
+        for (owner, board) in fetch.boards {
+            self.boards
+                .entry(owner)
+                .or_insert_with(Source::empty)
+                .update(board, at);
+        }
+    }
+
+    pub fn apply_schedule(&mut self, fetch: ScheduleFetch, at: Timestamp) {
+        self.next_tick.update(fetch.next_tick, at);
+    }
+
+    /// Marks every source `collector` feeds as failed, keeping the last good values.
+    pub fn mark_dead(&mut self, collector: Collector, reason: &str) {
+        let reason = format!("{collector} collector stopped: {reason}");
+        match collector {
+            Collector::Local => {
+                self.records.fail(&reason);
+                self.config.fail(&reason);
+                self.librarian.fail(&reason);
+                self.miner.fail(&reason);
+            }
+            Collector::Github => {
+                self.scope.fail(&reason);
+                for board in self.boards.values_mut() {
+                    board.fail(&reason);
+                }
+            }
+            Collector::Schedule => self.next_tick.fail(&reason),
+        }
+    }
+}
+
+type Fetch<T> = Result<T, SourceError>;
+
+/// What one run of the local collector read.
+pub struct LocalFetch {
+    records: Fetch<Records>,
+    config: Fetch<Config>,
+    librarian: Fetch<Option<String>>,
+    miner: Fetch<Option<String>>,
+}
+
+/// What one run of the GitHub collector read: the scope and one board per owner.
+pub struct GithubFetch {
+    scope: Fetch<Scope>,
+    config_error: Option<SourceError>,
+    boards: Vec<(String, Fetch<Board>)>,
+}
+
+/// What one run of the schedule collector read.
+pub struct ScheduleFetch {
+    next_tick: Fetch<NextTick>,
+}
+
+fn in_dirs<T>(dirs: &Fetch<Dirs>, read: impl FnOnce(&Dirs) -> Fetch<T>) -> Fetch<T> {
+    match dirs {
+        Ok(dirs) => read(dirs),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+pub fn fetch_local(runner: &Runner, dirs: &Fetch<Dirs>) -> LocalFetch {
+    LocalFetch {
+        records: sources::records(runner),
+        config: in_dirs(dirs, sources::config),
+        librarian: in_dirs(dirs, |d| sources::last_report(d, "librarian")),
+        miner: in_dirs(dirs, |d| sources::last_report(d, "miner")),
+    }
+}
+
+/// The owners `config.json` lists.
+pub fn read_owners(dirs: &Fetch<Dirs>) -> Fetch<Vec<String>> {
+    in_dirs(dirs, sources::config).map(|config| config.owners)
+}
+
+/// Runs `team-status --scope-json` and one `gh api graphql` per owner. Without owners
+/// (the config failed) no board is queried and the config error is carried to `apply_github`.
+pub fn fetch_github(runner: &Runner, owners: Fetch<Vec<String>>, now: Timestamp) -> GithubFetch {
+    let scope = sources::scope(runner);
+    match owners {
+        Ok(owners) => GithubFetch {
+            scope,
+            config_error: None,
+            boards: owners
+                .into_iter()
+                .map(|owner| {
+                    let board = sources::board(runner, &owner, now);
+                    (owner, board)
+                })
+                .collect(),
+        },
+        Err(e) => GithubFetch {
+            scope,
+            config_error: Some(e),
+            boards: Vec::new(),
+        },
+    }
+}
+
+pub fn fetch_schedule(runner: &Runner) -> ScheduleFetch {
+    ScheduleFetch {
+        next_tick: sources::next_tick(runner),
+    }
+}
+
+/// Runs every collector once, in order, on the calling thread: one `gh api graphql` per configured owner.
+pub fn collect_once(runner: &Runner, dirs: &Fetch<Dirs>, now: Timestamp) -> Sources {
+    let mut sources = Sources::empty();
+    sources.apply_local(fetch_local(runner, dirs), now);
+    let owners = read_owners(dirs);
+    sources.apply_github(fetch_github(runner, owners, now), now);
+    sources.apply_schedule(fetch_schedule(runner), now);
+    sources
 }
