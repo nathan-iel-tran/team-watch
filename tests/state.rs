@@ -101,6 +101,19 @@ fn config_reads_three_keys_with_defaults() {
 }
 
 #[test]
+fn an_absurd_concurrency_is_a_source_error() {
+    let root = tempfile::tempdir().unwrap();
+    let big = dirs_with_config(root.path(), r#"{"owners":[],"concurrency":4000000000}"#);
+    let error = sources::config(&big).unwrap_err().to_string();
+    assert!(
+        error.contains("concurrency") && error.contains("64"),
+        "{error}"
+    );
+    let top = dirs_with_config(root.path(), r#"{"owners":[],"concurrency":64}"#);
+    assert_eq!(sources::config(&top).unwrap().concurrency, 64);
+}
+
+#[test]
 fn missing_or_malformed_config_is_a_source_error() {
     let root = tempfile::tempdir().unwrap();
     let dirs = Dirs {

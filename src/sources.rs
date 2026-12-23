@@ -64,6 +64,7 @@ pub struct Record {
     pub status: String,
     #[serde(default)]
     pub runs: u64,
+    pub questions: Option<u64>,
     pub started: Option<String>,
     pub ended: Option<String>,
     pub pr: Option<String>,
@@ -217,6 +218,8 @@ impl Dirs {
     }
 }
 
+const MAX_CONCURRENCY: u32 = 64;
+
 fn default_concurrency() -> u32 {
     1
 }
@@ -240,7 +243,14 @@ pub fn config(dirs: &Dirs) -> Fetch<Config> {
     let path = dirs.config.join("config.json");
     let fail = |e: &dyn fmt::Display| SourceError(format!("{}: {e}", path.display()));
     let file = File::open(&path).map_err(|e| fail(&e))?;
-    serde_json::from_reader(BufReader::new(file)).map_err(|e| fail(&e))
+    let config: Config = serde_json::from_reader(BufReader::new(file)).map_err(|e| fail(&e))?;
+    if config.concurrency > MAX_CONCURRENCY {
+        return Err(fail(&format!(
+            "concurrency {} is above the supported {MAX_CONCURRENCY}",
+            config.concurrency
+        )));
+    }
+    Ok(config)
 }
 
 /// The newest `<state>/<kind>/*.json` by file name, as its name without `.json`.

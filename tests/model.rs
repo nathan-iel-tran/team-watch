@@ -596,7 +596,11 @@ fn review_jobs_carry_ci_and_reviewed() {
     let got: Vec<_> = jobs.iter().map(|j| (j.ci, j.reviewed)).collect();
     assert_eq!(
         got,
-        [("success", true), ("failure", false), ("none", false)]
+        [
+            ("success", Some(true)),
+            ("failure", Some(false)),
+            ("none", Some(false))
+        ]
     );
     assert_eq!(jobs[0].pr_url.as_deref(), Some(pr_url("web", 10).as_str()));
 }
@@ -897,4 +901,265 @@ fn reports_carry_last_and_errors() {
     assert_eq!(m.stations.librarian.state, State::Ok);
     assert_eq!(m.stations.miner.state, State::Unknown);
     assert!(!m.sources.local.ok);
+}
+
+#[test]
+fn jobs_with_no_time_sort_after_dated_jobs() {
+    let sources = world(
+        vec![
+            record("app", 1, "question", json!({})),
+            record(
+                "web",
+                2,
+                "question",
+                json!({"started": "2026-12-16T10:00:00Z"}),
+            ),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    assert_eq!(
+        refs(&build(&sources).stations.needs_you),
+        ["web#2", "app#1"]
+    );
+}
+
+#[test]
+fn ci_states_map_from_the_rollup() {
+    let states = [
+        ("SUCCESS", "success"),
+        ("FAILURE", "failure"),
+        ("ERROR", "failure"),
+        ("PENDING", "pending"),
+        ("EXPECTED", "pending"),
+        ("WEIRD", "unknown"),
+    ];
+    for (n, (rollup, want)) in states.into_iter().enumerate() {
+        let n = n as u64 + 1;
+        let sources = world(
+            vec![record("web", n, "pr", json!({"pr": pr_url("web", n)}))],
+            board(vec![], vec![open_pr("web", n, &[], Some(rollup))], vec![]),
+        );
+        assert_eq!(build(&sources).stations.review.jobs[0].ci, want, "{rollup}");
+    }
+}
+
+#[test]
+fn questions_is_the_records_own_counter() {
+    let sources = world(
+        vec![
+            record("app", 1, "question", json!({"questions": 2})),
+            record(
+                "app",
+                2,
+                "question",
+                json!({"chief_log": [{"at": "2026-12-16T20:00:00Z", "outcome": "escalated"}]}),
+            ),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    let jobs = build(&sources).stations.needs_you.jobs;
+    assert_eq!(jobs[0].questions, Some(2));
+    assert_eq!(jobs[1].questions, None);
+}
+
+#[test]
+fn github_is_not_ok_when_config_and_scope_both_fail() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.config = Source::failed("config.json: missing");
+    sources.scope = Source::failed("exited 2");
+    sources.boards.clear();
+    let m = build(&sources);
+    assert!(!m.sources.github.ok);
+    assert!(m.sources.github.error.unwrap().contains("config"));
+}
+
+#[test]
+fn the_last_good_github_time_survives_a_newer_error() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.boards.insert(
+        OWNER.into(),
+        Source {
+            value: Some(board(vec![], vec![], vec![])),
+            at: Some(at("2026-12-16T20:58:00Z")),
+            error: Some("gh exited 1".into()),
+        },
+    );
+    let m = build(&sources);
+    assert_eq!(m.header.github_at.as_deref(), Some("2026-12-16T20:58:00Z"));
+    assert_eq!(m.sources.github.at.as_deref(), Some("2026-12-16T20:58:00Z"));
+    assert!(!m.sources.github.ok);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+}
+
+#[test]
+fn rules_eight_and_nine_need_record_status_pr() {
+    let sources = world(
+        vec![
+            record(
+                "web",
+                1,
+                "failed",
+                json!({"ended": "2026-12-01T00:00:00Z", "pr": pr_url("web", 10)}),
+            ),
+            record(
+                "web",
+                2,
+                "failed",
+                json!({"ended": "2026-12-01T00:00:00Z", "pr": pr_url("web", 20)}),
+            ),
+            record("web", 3, "pr", json!({"pr": pr_url("web", 30)})),
+            record("web", 4, "pr", json!({"pr": pr_url("web", 40)})),
+        ],
+        board(
+            vec![],
+            vec![open_pr("web", 10, &[], None), open_pr("web", 30, &[], None)],
+            vec![
+                merged("web", 20, "2026-12-16T20:30:00Z"),
+                merged("web", 40, "2026-12-16T20:30:00Z"),
+            ],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.review), ["web#3"]);
+    assert_eq!(refs(&m.stations.shipped), ["web#4"]);
+}
+
+#[test]
+fn dispatch_needs_an_issue_with_no_record_at_all() {
+    let sources = world(
+        vec![record(
+            "app",
+            1,
+            "failed",
+            json!({"ended": "2026-12-01T00:00:00Z"}),
+        )],
+        board(
+            vec![
+                issue("app", 1, &["claimed:eng"], "2026-12-10T00:00:00Z"),
+                issue("app", 2, &["claimed:eng"], "2026-12-10T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.dispatch), ["app#2"]);
+    assert!(m.stations.needs_you.jobs.is_empty());
+}
+
+#[test]
+fn a_truncated_owner_makes_every_station_unknown() {
+    let mut sources = world(
+        vec![
+            record("app", 1, "running", json!({})),
+            serde_json::from_value(
+                json!({"repo": "example-org/svc", "issue": 2, "status": "running"}),
+            )
+            .unwrap(),
+        ],
+        board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER, "example-org"], "repos": [format!("{OWNER}/app")],
+            "truncated": true, "truncated_owners": ["example-org"],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources.boards.insert(
+        "example-org".into(),
+        Source::fetched(board(vec![], vec![], vec![]), at("2026-12-16T21:00:00Z")),
+    );
+    let m = build(&sources);
+    let s = &m.stations;
+    assert_eq!(engineer_refs(&m), ["app#1"]);
+    assert_eq!(m.header.engineers.busy, None);
+    assert_eq!(refs(&s.intake), ["app#5"]);
+    for station in [
+        &s.intake,
+        &s.dispatch,
+        &s.review,
+        &s.shipped,
+        &s.handoff,
+        &s.chief_answer,
+        &s.needs_you,
+    ] {
+        assert_eq!(station.state, State::Unknown);
+        assert!(station.error.as_deref().unwrap().contains("example-org"));
+    }
+    assert_eq!(s.engineers.state, State::Unknown);
+    assert!(s
+        .engineers
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("example-org"));
+    assert_eq!(
+        (m.today.shipped, m.today.failed, m.today.answered),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn repo_names_and_pr_urls_match_without_regard_to_case() {
+    let mut sources = world(
+        vec![serde_json::from_value(json!({
+            "repo": "example-owner/App", "issue": 1, "status": "pr",
+            "pr": "https://github.com/example-owner/App/pull/9",
+        }))
+        .unwrap()],
+        board(
+            vec![issue("app", 1, &["claimed:eng"], "2026-12-10T00:00:00Z")],
+            vec![open_pr("app", 9, &[], Some("SUCCESS"))],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    assert!(m.stations.dispatch.jobs.is_empty());
+    assert_eq!(m.stations.review.jobs.len(), 1);
+    assert_eq!(m.stations.review.jobs[0].ci, "success");
+    assert_eq!(m.stations.review.jobs[0].repo, "example-owner/App");
+    sources.scope = Source::fetched(scope(&["App"]), at("2026-12-16T21:00:00Z"));
+    assert_eq!(build(&sources).stations.review.jobs.len(), 1);
+}
+
+#[test]
+fn a_failed_record_without_an_end_time_is_reported() {
+    let sources = world(
+        vec![record("app", 1, "failed", json!({}))],
+        board(vec![], vec![], vec![]),
+    );
+    let m = build(&sources);
+    assert!(m.stations.needs_you.jobs.is_empty());
+    assert!(m
+        .sources
+        .local
+        .warnings
+        .iter()
+        .any(|w| w.contains("app#1") && w.contains("no ended time")));
+}
+
+#[test]
+fn reviewed_is_null_unless_the_open_pr_labels_are_known() {
+    let sources = world(
+        vec![
+            record("web", 1, "pr", json!({"pr": pr_url("web", 10)})),
+            record("web", 2, "pr", json!({"pr": pr_url("web", 20)})),
+            record("web", 3, "handoff", json!({})),
+        ],
+        board(
+            vec![],
+            vec![open_pr("web", 10, &[], None)],
+            vec![merged("web", 20, "2026-12-16T20:30:00Z")],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(m.stations.review.jobs[0].reviewed, Some(false));
+    assert_eq!(m.stations.shipped.jobs[0].reviewed, None);
+    assert_eq!(m.stations.handoff.jobs[0].reviewed, Some(false));
 }
