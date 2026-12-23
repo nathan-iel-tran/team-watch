@@ -1,0 +1,173 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::Duration;
+
+use team_watch::runner::Runner;
+use team_watch::sources::{self, Tick};
+
+fn fake(dir: &Path, name: &str, body: &str) {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn runner(dir: &Path) -> Runner {
+    Runner::new().with_path_prefix(dir)
+}
+
+fn printing(dir: &Path, name: &str, stdout: &str) {
+    fake(dir, name, &format!("cat <<'EOF'\n{stdout}\nEOF"));
+}
+
+fn failing(dir: &Path, name: &str, code: i32, stderr: &str) {
+    fake(dir, name, &format!("echo '{stderr}' >&2\nexit {code}"));
+}
+
+const RECORDS: &str = r#"[{"repo":"example-owner/app","issue":7,"status":"running","runs":2,"started":"2026-12-23T01:00:00Z","ended":null,"pr":"","reason":"","alive":true,"_key":"k","_tail":"log line","chief_log":[{"at":"2026-12-23T02:00:00Z","outcome":"answered","comment":"x"}]},{"repo":"example-owner/web","issue":9,"status":"pr","started":"2026-12-22T01:00:00Z","ended":"2026-12-22T02:00:00Z","pr":"https://github.com/example-owner/web/pull/4","alive":false}]"#;
+
+#[test]
+fn records_parse_and_ignore_extras() {
+    let dir = tempfile::tempdir().unwrap();
+    printing(dir.path(), "team-status", RECORDS);
+    let records = sources::records(&runner(dir.path())).unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].repo, "example-owner/app");
+    assert_eq!(records[0].issue, 7);
+    assert!(records[0].alive);
+    assert_eq!(records[0].chief_log[0].outcome, "answered");
+    assert_eq!(records[1].status, "pr");
+    assert_eq!(records[1].ended.as_deref(), Some("2026-12-22T02:00:00Z"));
+}
+
+#[test]
+fn records_failure_carries_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    failing(
+        dir.path(),
+        "team-status",
+        1,
+        "team-status: unreadable record x",
+    );
+    let err = sources::records(&runner(dir.path()))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("exited 1") && err.contains("unreadable record x"),
+        "{err}"
+    );
+}
+
+#[test]
+fn records_malformed_output_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    printing(dir.path(), "team-status", "not json");
+    let err = sources::records(&runner(dir.path()))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("team-status --json"), "{err}");
+}
+
+#[test]
+fn timeout_becomes_a_source_error() {
+    let dir = tempfile::tempdir().unwrap();
+    fake(dir.path(), "team-status", "exec sleep 5");
+    let r = runner(dir.path()).with_timeouts(Duration::from_millis(200), Duration::from_secs(30));
+    let err = sources::records(&r).unwrap_err().to_string();
+    assert!(err.contains("timed out"), "{err}");
+}
+
+#[test]
+fn missing_command_is_a_source_error() {
+    let err = Runner::new()
+        .local("team-watch-no-such-command", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("team-watch-no-such-command could not start"),
+        "{err}"
+    );
+}
+
+#[test]
+fn scope_parses_and_flags_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    printing(
+        dir.path(),
+        "team-status",
+        r#"{"topic":"claude-team","owners":["example-owner","example-org"],"repos":["example-owner/app"],"truncated":true,"truncated_owners":["example-org"]}"#,
+    );
+    let scope = sources::scope(&runner(dir.path())).unwrap();
+    assert_eq!(scope.repos, ["example-owner/app"]);
+    assert!(scope.truncated);
+    assert_eq!(scope.truncated_owners, ["example-org"]);
+}
+
+#[test]
+fn scope_exit_codes_carry_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    for (code, reason) in [(1, "allow_topic is unset"), (2, "usage error")] {
+        failing(dir.path(), "team-status", code, reason);
+        let err = sources::scope(&runner(dir.path())).unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("exited {code}")) && err.contains(reason),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn next_tick_parses_times_and_reasons() {
+    let dir = tempfile::tempdir().unwrap();
+    fake(
+        dir.path(),
+        "team-schedule",
+        r#"echo "team-schedule: scheduler systemd (auto)" >&2
+echo '{"scheduler":"systemd","dispatch":"2026-12-23T04:33:17Z","librarian":"2026-12-23T15:30:00Z","miner":null,"unknown":{"miner":"team-schedule installs no miner timer"}}'"#,
+    );
+    let tick = sources::next_tick(&runner(dir.path())).unwrap();
+    assert_eq!(tick.scheduler, "systemd");
+    assert_eq!(
+        tick.dispatch,
+        Tick::At("2026-12-23T04:33:17Z".parse().unwrap())
+    );
+    assert_eq!(
+        tick.librarian,
+        Tick::At("2026-12-23T15:30:00Z".parse().unwrap())
+    );
+    assert_eq!(
+        tick.miner,
+        Tick::Unknown("team-schedule installs no miner timer".into())
+    );
+}
+
+#[test]
+fn next_tick_null_without_reason_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    printing(
+        dir.path(),
+        "team-schedule",
+        r#"{"scheduler":"launchd","dispatch":null,"librarian":null,"miner":null,"unknown":{"miner":"none"}}"#,
+    );
+    let err = sources::next_tick(&runner(dir.path()))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("dispatch"), "{err}");
+}
+
+#[test]
+fn next_tick_exit_1_carries_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    failing(
+        dir.path(),
+        "team-schedule",
+        1,
+        "team-schedule: no team timer is installed",
+    );
+    let err = sources::next_tick(&runner(dir.path()))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no team timer is installed"), "{err}");
+}

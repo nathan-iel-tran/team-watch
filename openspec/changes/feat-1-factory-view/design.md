@@ -38,6 +38,12 @@ Untrusted text: issue titles, labels and reasons come from GitHub or from run re
 ### Config and state
 Reads `$TEAM_CONFIG_DIR/config.json` (default `${XDG_CONFIG_HOME:-$HOME/.config}/do-no-work/team`) for `owners`, `concurrency` (default 1) and `dispatch_every_minutes` (default 10) only, and `$TEAM_STATE_DIR` (default `${XDG_STATE_HOME:-$HOME/.local/state}/do-no-work/team`) only for `librarian/` and `miner/`. Opens every file read-only.
 
+### Companion command output
+Both are do-no-work commands (feat-171) and print exactly one JSON line on stdout; stderr is read only when the exit is not 0.
+- `team-status --json`: an array of run records (`repo`, `issue`, `status`, `runs`, `started`, `ended`, `pr`, `reason`, `alive`, `chief_log`); extra fields, including the log tail, are ignored and never kept.
+- `team-status --scope-json`: `{"topic","owners","repos","truncated","truncated_owners"}`. Exit 1 (search failed or `allow_topic` unset) and exit 2 (usage or config) are source errors carrying the stderr reason. A truncated owner search is exit 0 with `truncated` true and the lower-case owner in `truncated_owners`, and that owner's repos are absent from `repos`; the scope is therefore incomplete and `header.truncated` is set. It has its own 20 s deadline, inside the 30 s GitHub timeout.
+- `team-schedule next`: `{"scheduler","dispatch","librarian","miner","unknown"}`. Times are ISO-8601 UTC. A null time always has its reason under `unknown.<key>` (on launchd `dispatch` is null; `miner` is always null) and the model carries that reason, shown as `?` plus the reason. A null time with no reason is a source error. Exit 1 (no timer installed) is a source error with the stderr reason. stderr on exit 0 is ignored.
+
 ### GitHub board query
 One `gh api graphql` per owner with three aliased searches, `first: 100` each:
 - `issues`: `user:<o> is:issue is:open label:ready,claimed:eng,question,needs-human` (comma is OR), with `number`, `title`, `url`, `repository { nameWithOwner }`, `labels`.
