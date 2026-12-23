@@ -2,7 +2,16 @@
 Live terminal view of the do-no-work software team: every job from every repo moving through the team loop.
 
 ## Status
-Sources and model are built. `team-watch --once` runs each collector once, prints the model as JSON and exits 0, or 1 when a source failed (the JSON is still printed), or 2 with a message on stderr when it cannot run at all (a bad `TEAM_WATCH_NOW`, no host time zone, stdout unwritable). `TEAM_WATCH_NOW` (RFC 3339) fixes the clock for tests. The server and page are not built yet; see `openspec/changes/feat-1-factory-view/`.
+Sources and model are built. `team-watch --once` runs each collector once, prints the model as JSON and exits 0, or 1 when a source failed (the JSON is still printed), or 2 with a message on stderr when it cannot run at all (a bad `TEAM_WATCH_NOW`, no host time zone, stdout unwritable). `TEAM_WATCH_NOW` (RFC 3339) fixes the clock for tests. The page is not built yet (a placeholder shows the live model); see `openspec/changes/feat-1-factory-view/`.
+
+## Run
+`team-watch` serves on `127.0.0.1:7341`, prints `team-watch on http://127.0.0.1:<port>` and opens your browser.
+- `--port <n>` picks the port; a port in use exits 1 and names it. `--port 0` picks a free one.
+- `--no-open` prints the URL and opens nothing.
+- Under SSH with neither `DISPLAY` nor `BROWSER` set no browser opens; the `ssh -L <port>:127.0.0.1:<port> <host>` line is printed under any SSH session (`<host>` is the server address from `SSH_CONNECTION`).
+- `BROWSER` names the program to open (just the program, run directly with the URL as its one argument, never through a shell).
+
+Routes, GET only (any other method is 405): `/` page, `/app.js`, `/app.css`, `/model` the model as JSON, `/events` the model as server-sent events (one on connect, one per refresh, a comment every 15 s; at most 4 at once, a fifth gets 503). A request whose `Host` is missing, repeated, or not `127.0.0.1:<port>` / `localhost:<port>` gets 421. Every response carries the CSP, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, and none carries an `Access-Control-*` header.
 
 ## Architecture
 <picture>

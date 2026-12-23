@@ -21,6 +21,7 @@ Crates, pinned in `Cargo.lock`: `tiny_http` (sync HTTP server, no async runtime)
   - github, every 60 s: `team-status --scope-json`, then one `gh api graphql` per owner.
   - schedule, every 60 s: `team-schedule next`.
 - Each command runs with a timeout (10 s local, 30 s GitHub). Each source keeps its last good value, its fetch time and its last error.
+- `tiny_http` 0.12 findings, tested: it hands over every `Host` header, so a repeated one is visible; it has no write timeout and gives no handle to the socket, and the connection it hands to `into_writer` stays open after the writer is dropped. So the event head and every event are written by a per-stream pump thread, and the stream gives up on a client that has not taken a write for 10 s: its slot is freed, `/model`, the page and shutdown are unaffected, and only the pump thread stays blocked until the socket errors. A closed tab frees its slot at its next write (the next refresh, within 5 s while the local collector runs, else the 15 s comment). `BROWSER` is run as a program path with the URL as its one argument, the `ssh -L` host is the server address in `SSH_CONNECTION` (`<host>` when it cannot be read), and an opener that fails to start is reported on stderr, not fatal.
 - `model::build(&Sources, now) -> Model` is a pure function. The server builds the model on request.
 
 ### HTTP surface (GET only)
