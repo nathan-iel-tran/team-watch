@@ -17,4 +17,4 @@ The `.html` files next to the SVGs are the editable sources, drawn with the diag
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo fmt --check`
 
-CI runs these on ubuntu and macOS, builds and tests on windows, runs gitleaks, the page-test job and a public-safety scan that fails on any owner or org name in any tracked file outside `src/` (and in any snapshot directory) other than `example-owner` / `example-org`.
+CI runs these on ubuntu and macOS (GitHub's Intel runner, because its Apple silicon pool often has no free machine), builds and tests on windows, runs gitleaks, the page-test job and a public-safety scan that fails on any owner or org name in any tracked file outside `src/` (and in any snapshot directory) other than `example-owner` / `example-org`.
