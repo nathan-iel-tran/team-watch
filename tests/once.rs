@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
@@ -105,7 +105,7 @@ fn records() -> String {
             "example-owner/app",
             3,
             "handoff",
-            json!({"started": "2026-12-15T00:00:00Z"})
+            json!({"started": "2026-12-15T00:00:00Z", "questions": 2})
         ),
         rec(
             "example-owner/web",
@@ -129,7 +129,7 @@ fn records() -> String {
             "example-owner/app",
             7,
             "question",
-            json!({"started": "2026-12-15T00:00:00Z"})
+            json!({"started": "2026-12-15T00:00:00Z", "questions": 2})
         ),
         rec(
             "example-owner/worker",
@@ -201,20 +201,27 @@ impl Fixture {
     }
 
     fn run_in(&self, now: &str, zone: &str) -> Output {
+        self.command(zone)
+            .env("TEAM_WATCH_NOW", now)
+            .output()
+            .unwrap()
+    }
+
+    fn command(&self, zone: &str) -> Command {
         let path = std::env::join_paths(
             std::iter::once(self.bin.path().to_path_buf())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        Command::new(env!("CARGO_BIN_EXE_team-watch"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_team-watch"));
+        command
             .arg("--once")
             .env("PATH", path)
             .env("TEAM_CONFIG_DIR", self.config.path())
             .env("TEAM_STATE_DIR", self.state.path())
-            .env("TEAM_WATCH_NOW", now)
-            .env("TZ", zone)
-            .output()
-            .unwrap()
+            .env_remove("TEAM_WATCH_NOW")
+            .env("TZ", zone);
+        command
     }
 }
 
@@ -325,6 +332,84 @@ fn the_host_zone_decides_today() {
         0
     );
     assert_eq!(moscow["today"]["shipped"], json!(0));
+}
+
+#[test]
+fn a_failed_local_source_alone_exits_one() {
+    let f = Fixture::new();
+    f.replace(
+        "team-status",
+        &format!(
+            "case \"$1\" in --scope-json) cat {}/scope.json;; *) echo 'cannot read records' >&2; exit 2;; esac",
+            f.bin.path().display()
+        ),
+    );
+    let output = f.run(NOW);
+    assert_eq!(output.status.code(), Some(1));
+    let m = model(&output);
+    assert_eq!(m["sources"]["local"]["ok"], json!(false));
+    for other in ["github", "schedule"] {
+        assert_eq!(m["sources"][other]["ok"], json!(true), "{other}");
+    }
+}
+
+#[test]
+fn a_failed_scope_alone_exits_one() {
+    let f = Fixture::new();
+    f.replace(
+        "team-status",
+        &format!(
+            "case \"$1\" in --json) cat {}/records.json;; *) echo 'search failed' >&2; exit 1;; esac",
+            f.bin.path().display()
+        ),
+    );
+    let output = f.run(NOW);
+    assert_eq!(output.status.code(), Some(1));
+    let m = model(&output);
+    assert_eq!(m["sources"]["scope"]["ok"], json!(false));
+    assert_eq!(m["sources"]["local"]["ok"], json!(true));
+    assert_eq!(m["sources"]["schedule"]["ok"], json!(true));
+}
+
+#[test]
+fn an_unknown_host_zone_exits_two_without_a_model() {
+    let f = Fixture::new();
+    let output = f.run_in(NOW, "Not/A_Zone");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("time zone"));
+}
+
+#[test]
+fn a_closed_stdout_is_an_error_not_a_panic() {
+    let f = Fixture::new();
+    let mut child = f
+        .command("Australia/Sydney")
+        .env("TEAM_WATCH_NOW", NOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(stderr.contains("stdout"), "{stderr}");
+}
+
+#[test]
+fn the_model_clock_is_read_after_the_collectors_finish() {
+    let f = Fixture::new();
+    let dir = f.bin.path().display();
+    f.replace("team-schedule", &format!("sleep 1.2\ncat {dir}/next.json"));
+    let before = jiff::Timestamp::now();
+    let output = f.command("Australia/Sydney").output().unwrap();
+    let now: jiff::Timestamp = model(&output)["now"].as_str().unwrap().parse().unwrap();
+    assert!(
+        now.as_millisecond() - before.as_millisecond() >= 1000,
+        "{now} vs {before}"
+    );
 }
 
 #[test]

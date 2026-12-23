@@ -162,11 +162,11 @@ pub struct Job {
     pub status: Option<String>,
     pub reason: Option<String>,
     pub runs: Option<u64>,
-    pub questions: Option<usize>,
+    pub questions: Option<u64>,
     pub started: Option<String>,
     pub ended: Option<String>,
     pub ci: &'static str,
-    pub reviewed: bool,
+    pub reviewed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flag: Option<&'static str>,
 }
@@ -195,9 +195,9 @@ struct Entry {
 }
 
 struct View<'a> {
-    issues: BTreeMap<(&'a str, u64), &'a BoardIssue>,
-    open: BTreeMap<&'a str, &'a BoardPr>,
-    merged: BTreeMap<&'a str, &'a MergedPr>,
+    issues: BTreeMap<(String, u64), &'a BoardIssue>,
+    open: BTreeMap<String, &'a BoardPr>,
+    merged: BTreeMap<String, &'a MergedPr>,
     ok_owners: BTreeSet<String>,
     unusable: Vec<String>,
     truncated: bool,
@@ -257,6 +257,12 @@ fn github_view<'a>(
             view.unusable.push(format!("{owner}: no GitHub data"));
             continue;
         };
+        if source.value.is_some() {
+            view.at = match (view.at, source.at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
         let board = match source.good() {
             Ok(board) => board,
             Err(e) => {
@@ -266,19 +272,16 @@ fn github_view<'a>(
         };
         view.ok_owners.insert(owner.clone());
         view.truncated |= board.truncated;
-        view.at = match (view.at, source.at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
         let in_scope = |repo: &str| scope_repos.is_none_or(|s| s.contains(&repo.to_lowercase()));
         for issue in board.issues.iter().filter(|i| in_scope(&i.repo)) {
-            view.issues.insert((&issue.repo, issue.number), issue);
+            view.issues
+                .insert((issue.repo.to_lowercase(), issue.number), issue);
         }
         for pr in &board.open_prs {
-            view.open.insert(&pr.url, pr);
+            view.open.insert(pr.url.to_lowercase(), pr);
         }
         for pr in &board.merged {
-            view.merged.insert(&pr.url, pr);
+            view.merged.insert(pr.url.to_lowercase(), pr);
         }
     }
     view
@@ -292,6 +295,15 @@ fn ci_state(pr: &BoardPr) -> &'static str {
         Some("PENDING" | "EXPECTED") => "pending",
         Some(_) => "unknown",
     }
+}
+
+fn ended_today(r: &Record, clock: &Clock, warnings: &mut Vec<String>) -> bool {
+    let what = format!("{}#{} ended", r.repo, r.issue);
+    if r.ended.as_deref().is_none_or(str::is_empty) {
+        warnings.push(format!("{what}: {} record has no ended time", r.status));
+        return false;
+    }
+    stamp(r.ended.as_deref(), &what, warnings).is_some_and(|at| at >= clock.midnight)
 }
 
 fn place(
@@ -325,8 +337,7 @@ fn place(
         return Some((Where::NeedsYou, Some("needs-human")));
     }
     if let Some(r) = record.filter(|r| matches!(r.status.as_str(), "failed" | "blocked")) {
-        let what = format!("{}#{} ended", r.repo, r.issue);
-        if stamp(r.ended.as_deref(), &what, warnings).is_some_and(|at| at >= clock.midnight) {
+        if ended_today(r, clock, warnings) {
             let cause = if r.status == "failed" {
                 "failed"
             } else {
@@ -339,14 +350,16 @@ fn place(
         return Some((Where::Handoff, None));
     }
     if let Some(pr) = record
+        .filter(|r| r.status == "pr")
         .and_then(|r| r.pr.as_deref())
         .filter(|p| !p.is_empty())
+        .map(str::to_lowercase)
     {
-        if view.open.contains_key(pr) {
+        if view.open.contains_key(&pr) {
             return Some((Where::Review, None));
         }
-        let merged_today = view.merged.get(pr).is_some_and(|m| {
-            stamp(Some(&m.merged_at), pr, warnings).is_some_and(|at| at >= clock.midnight)
+        let merged_today = view.merged.get(&pr).is_some_and(|m| {
+            stamp(Some(&m.merged_at), &pr, warnings).is_some_and(|at| at >= clock.midnight)
         });
         if merged_today {
             return Some((Where::Shipped, None));
@@ -367,11 +380,16 @@ fn job(
     let pr_url = record.and_then(|r| r.pr.clone()).filter(|p| !p.is_empty());
     let open = pr_url
         .as_deref()
-        .and_then(|p| view.and_then(|v| v.open.get(p)));
-    let ci = match (&pr_url, view, open) {
-        (None, _, _) => "none",
-        (Some(_), _, Some(pr)) => ci_state(pr),
+        .and_then(|p| view.and_then(|v| v.open.get(&p.to_lowercase())));
+    let ci = match (&pr_url, open) {
+        (None, _) => "none",
+        (Some(_), Some(pr)) => ci_state(pr),
         _ => "unknown",
+    };
+    let reviewed = match (&pr_url, open) {
+        (None, _) => Some(false),
+        (Some(_), Some(pr)) => Some(pr.labels.iter().any(|l| l == "REVIEWED")),
+        _ => None,
     };
     let reason = record
         .and_then(|r| r.reason.clone())
@@ -390,11 +408,11 @@ fn job(
         status: record.map(|r| r.status.clone()),
         reason,
         runs: record.map(|r| r.runs),
-        questions: record.map(|r| r.chief_log.len()),
+        questions: record.and_then(|r| r.questions),
         started: record.and_then(|r| r.started.clone()),
         ended: record.and_then(|r| r.ended.clone()),
         ci,
-        reviewed: open.is_some_and(|pr| pr.labels.iter().any(|l| l == "REVIEWED")),
+        reviewed,
         flag,
     }
 }
@@ -453,10 +471,10 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     };
 
     let records = src.records.good();
-    let mut latest: BTreeMap<(&str, u64), &Record> = BTreeMap::new();
+    let mut latest: BTreeMap<(String, u64), &Record> = BTreeMap::new();
     if let Ok(found) = &records {
         for r in found.records.iter().filter(|r| in_scope(&r.repo)) {
-            if latest.insert((&r.repo, r.issue), r).is_some() {
+            if latest.insert((r.repo.to_lowercase(), r.issue), r).is_some() {
                 warnings.push(format!(
                     "{}#{}: more than one record, using the last",
                     r.repo, r.issue
@@ -482,21 +500,47 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     if let Err(e) = &config {
         common.push(format!("config: {e}"));
     }
-    let github_error = (!view.unusable.is_empty()).then(|| view.unusable.join("; "));
-    let gap = (!common.is_empty() || !view.unusable.is_empty()).then(|| {
-        [common.as_slice(), view.unusable.as_slice()]
-            .concat()
-            .join("; ")
-    });
+    let mut github_errors: Vec<String> = config
+        .as_ref()
+        .err()
+        .map(|e| format!("config: {e}"))
+        .into_iter()
+        .collect();
+    github_errors.extend(view.unusable.iter().cloned());
+    let github_error = (!github_errors.is_empty()).then(|| github_errors.join("; "));
+    let truncated_gap = scope
+        .as_ref()
+        .ok()
+        .filter(|s| !s.truncated_owners.is_empty())
+        .map(|s| {
+            format!(
+                "scope truncated for {}: its repos are not listed",
+                s.truncated_owners.join(", ")
+            )
+        });
+    let join = |parts: &[Option<String>]| {
+        let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
+        (!parts.is_empty()).then(|| parts.join("; "))
+    };
+    let gap = join(&[
+        (!common.is_empty()).then(|| common.join("; ")),
+        (!view.unusable.is_empty()).then(|| view.unusable.join("; ")),
+        truncated_gap.clone(),
+    ]);
     let records_gap = records.as_ref().err().map(|e| format!("records: {e}"));
+    let record_station_gap = join(&[records_gap.clone(), truncated_gap.clone()]);
 
-    let mut keys: BTreeSet<(&str, u64)> = latest.keys().copied().collect();
-    keys.extend(view.issues.keys().copied());
+    let mut keys: BTreeSet<(String, u64)> = latest.keys().cloned().collect();
+    keys.extend(view.issues.keys().cloned());
     let mut buckets: [Vec<Entry>; PLACES] = Default::default();
     if records_gap.is_none() {
-        for (repo, number) in keys {
-            let record = latest.get(&(repo, number)).copied();
-            let issue = view.issues.get(&(repo, number)).copied();
+        for (key, number) in keys {
+            let record = latest.get(&(key.clone(), number)).copied();
+            let issue = view.issues.get(&(key.clone(), number)).copied();
+            let repo = record
+                .map(|r| r.repo.as_str())
+                .or(issue.map(|i| i.repo.as_str()))
+                .unwrap_or(&key);
             let usable = scope_repos.is_some() && view.ok_owners.contains(&owner_of(repo));
             let view_for = usable.then_some(&view);
             let Some((at, fallback)) = place(record, issue, view_for, clock, &mut warnings) else {
@@ -527,7 +571,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             let elapsed = started.map(|s| clock.now.as_second() - s.as_second());
             let alive = record.is_some_and(|r| r.alive);
             buckets[at as usize].push(Entry {
-                key: (order.is_none(), order, repo.to_string(), number),
+                key: (order.is_none(), order, key.clone(), number),
                 job,
                 elapsed,
                 alive,
@@ -544,7 +588,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         reason: e.job.reason.clone(),
     });
 
-    let busy = records_gap.is_none().then_some(engineers.len());
+    let busy = record_station_gap.is_none().then_some(engineers.len());
     let wanted = config.as_ref().ok().map(|c| c.concurrency as usize);
     let total = wanted.unwrap_or(0).max(engineers.len());
     let mut slots: Vec<Slot> = Vec::new();
@@ -568,32 +612,30 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         };
         slots.push(slot);
     }
-    let engineers_gap = records_gap
-        .clone()
-        .or_else(|| config.as_ref().err().map(|e| format!("config: {e}")));
-    let github_gap = records_gap.clone().or(gap.clone());
+    let engineers_gap = join(&[
+        record_station_gap.clone(),
+        config.as_ref().err().map(|e| format!("config: {e}")),
+    ]);
+    let github_gap = join(&[records_gap.clone(), gap.clone()]);
 
-    let merged_today: BTreeSet<&str> = latest
+    let merged_today: BTreeSet<String> = latest
         .values()
         .filter_map(|r| r.pr.as_deref().filter(|p| !p.is_empty()))
+        .map(str::to_lowercase)
         .filter(|pr| {
             view.merged.get(pr).is_some_and(|m| {
                 stamp(Some(&m.merged_at), pr, &mut warnings).is_some_and(|at| at >= clock.midnight)
             })
         })
         .collect();
-    let counted = records_gap.is_none();
+    let counted = record_station_gap.is_none();
     let today = Today {
         shipped: (counted && gap.is_none()).then_some(merged_today.len()),
         failed: counted.then(|| {
             latest
                 .values()
                 .filter(|r| matches!(r.status.as_str(), "failed" | "blocked"))
-                .filter(|r| {
-                    let what = format!("{}#{} ended", r.repo, r.issue);
-                    stamp(r.ended.as_deref(), &what, &mut warnings)
-                        .is_some_and(|at| at >= clock.midnight)
-                })
+                .filter(|r| ended_today(r, clock, &mut warnings))
                 .count()
         }),
         answered: counted.then(|| {
@@ -677,8 +719,8 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             },
             review: station(review, &github_gap),
             shipped: station(shipped, &github_gap),
-            handoff: station(handoff, &records_gap),
-            chief_answer: station(chief_answer, &records_gap),
+            handoff: station(handoff, &record_station_gap),
+            chief_answer: station(chief_answer, &record_station_gap),
             needs_you: station(needs_you, &github_gap),
             librarian: report(&src.librarian),
             miner: report(&src.miner),

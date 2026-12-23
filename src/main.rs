@@ -1,8 +1,9 @@
+use std::io::Write;
 use std::process::ExitCode;
 
 use clap::Parser;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::Timestamp;
 use team_watch::collect::collect_once;
 use team_watch::model::{self, Clock};
 use team_watch::runner::Runner;
@@ -17,26 +18,24 @@ struct Cli {
     once: bool,
 }
 
-fn now() -> Result<Zoned, String> {
+fn instant() -> Result<Timestamp, String> {
     match std::env::var("TEAM_WATCH_NOW") {
-        Ok(text) => {
-            let at: Timestamp = text
-                .parse()
-                .map_err(|e| format!("TEAM_WATCH_NOW {text:?}: {e}"))?;
-            Ok(at.to_zoned(TimeZone::system()))
-        }
-        Err(std::env::VarError::NotPresent) => Ok(Zoned::now()),
+        Ok(text) => text
+            .parse()
+            .map_err(|e| format!("TEAM_WATCH_NOW {text:?}: {e}")),
+        Err(std::env::VarError::NotPresent) => Ok(Timestamp::now()),
         Err(e) => Err(format!("TEAM_WATCH_NOW: {e}")),
     }
 }
 
 fn once() -> Result<bool, String> {
-    let now = now()?;
+    let zone = TimeZone::try_system().map_err(|e| format!("host time zone: {e}"))?;
+    let sources = collect_once(&Runner::new(), &Dirs::from_env(), instant()?);
+    let now = instant()?.to_zoned(zone);
     let clock = Clock::new(&now).map_err(|e| format!("clock: {e}"))?;
-    let sources = collect_once(&Runner::new(), &Dirs::from_env(), now.timestamp());
     let model = model::build(&sources, &clock);
     let json = serde_json::to_string_pretty(&model).map_err(|e| format!("model: {e}"))?;
-    println!("{json}");
+    writeln!(std::io::stdout().lock(), "{json}").map_err(|e| format!("stdout: {e}"))?;
     Ok(model.sources_ok())
 }
 

@@ -77,6 +77,22 @@ The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and
 - **WHEN** `team-status --scope-json` exits 0 with `truncated` true and an owner in `truncated_owners`
 - **THEN** `header.truncated` is true, the scope source is flagged incomplete for that owner, and the repos it did list are still used
 
+#### Scenario: Truncated owner hides records
+- **WHEN** the scope is truncated for an owner and a running record of that owner is therefore dropped
+- **THEN** every station is `unknown` with a reason naming the owner, `header.engineers.busy` and the `today` counts are `null`, and the jobs that were placed still show
+
+#### Scenario: Last good GitHub time is kept
+- **WHEN** an owner's board fetched at 20:58 and the next refresh failed
+- **THEN** `header.github_at` and `sources.github.at` read 20:58, the owner's stations are `unknown` and `sources.github.ok` is false
+
+#### Scenario: Nothing queried
+- **WHEN** `config.json` is unreadable so no owner is known
+- **THEN** `sources.github.ok` is false with a reason naming the config
+
+#### Scenario: Reviewed is not guessed
+- **WHEN** a job's PR is merged, or GitHub is down
+- **THEN** its `reviewed` is `null`, not false
+
 #### Scenario: Tick time unknown with a reason
 - **WHEN** `team-schedule next` prints `dispatch` null with `unknown.dispatch` set (launchd)
 - **THEN** `header.next_tick` is null and the page shows the countdown as `?` followed by that reason
