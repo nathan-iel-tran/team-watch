@@ -1,6 +1,6 @@
 # Plan
 
 ## Current State
-- Phase: feat-1-factory-view, group 1 (scaffold and CI) built.
-- Next: group 2 (sources).
-- Blocked: group 2 scope and tick data need the do-no-work companion flags (group 7).
+- Phase: feat-1-factory-view, group 2 (sources) in progress: runner, records, scope, next tick.
+- Next: group 2 config, state reports and GitHub board, then group 3.
+- Blocked: none (do-no-work companion flags merged).

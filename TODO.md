@@ -1,6 +1,6 @@
 # TODO
 
-- [ ] feat-1 group 2: sources (collectors, command runner)
+- [ ] feat-1 group 2: sources (runner and records, scope, next tick done; config, state reports and GitHub board in stacked PRs)
 - [ ] feat-1 group 3: model
 - [ ] feat-1 group 4: server
 - [ ] feat-1 group 5: page, page tests, `--snapshot`
