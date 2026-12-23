@@ -1,0 +1,328 @@
+---
+source: tests/once.rs
+expression: model(&output)
+---
+{
+  "header": {
+    "engineers": {
+      "busy": 1,
+      "slots": 2
+    },
+    "github_at": "2026-12-16T21:00:00Z",
+    "next_tick": "2026-12-16T21:06:00Z",
+    "next_tick_reason": null,
+    "truncated": false
+  },
+  "needs_you_first": {
+    "reason": "needs-human",
+    "ref": "example-owner/web#13"
+  },
+  "now": "2026-12-16T21:00:00Z",
+  "repos": [
+    {
+      "colour": 0,
+      "name": "example-org/svc",
+      "short": "svc"
+    },
+    {
+      "colour": 1,
+      "name": "example-owner/app",
+      "short": "app"
+    },
+    {
+      "colour": 2,
+      "name": "example-owner/web",
+      "short": "web"
+    },
+    {
+      "colour": 3,
+      "name": "example-owner/worker",
+      "short": "worker"
+    }
+  ],
+  "sources": {
+    "github": {
+      "at": "2026-12-16T21:00:00Z",
+      "error": null,
+      "ok": true
+    },
+    "local": {
+      "at": "2026-12-16T21:00:00Z",
+      "error": null,
+      "ok": true
+    },
+    "schedule": {
+      "at": "2026-12-16T21:00:00Z",
+      "error": null,
+      "ok": true
+    },
+    "scope": {
+      "at": "2026-12-16T21:00:00Z",
+      "error": null,
+      "ok": true
+    }
+  },
+  "stations": {
+    "chief_answer": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 2,
+          "labels": null,
+          "pr_url": null,
+          "questions": 1,
+          "reason": null,
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": 1,
+          "started": null,
+          "status": "answered",
+          "title": null,
+          "url": "https://github.com/example-owner/app/issues/2"
+        }
+      ],
+      "state": "ok"
+    },
+    "dispatch": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "flag": "claimed, no run here",
+          "issue": 11,
+          "labels": [
+            "claimed:eng"
+          ],
+          "pr_url": null,
+          "questions": null,
+          "reason": null,
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": null,
+          "started": null,
+          "status": null,
+          "title": "issue 11",
+          "url": "https://github.com/example-owner/app/issues/11"
+        }
+      ],
+      "state": "ok"
+    },
+    "engineers": {
+      "error": null,
+      "slots": [
+        {
+          "alive": true,
+          "elapsed_s": 240,
+          "job": {
+            "ci": "none",
+            "ended": null,
+            "issue": 1,
+            "labels": null,
+            "pr_url": null,
+            "questions": 0,
+            "reason": null,
+            "repo": "example-owner/app",
+            "reviewed": false,
+            "runs": 1,
+            "started": "2026-12-16T20:56:00Z",
+            "status": "running",
+            "title": null,
+            "url": "https://github.com/example-owner/app/issues/1"
+          },
+          "slot": 1,
+          "step": null
+        },
+        {
+          "alive": null,
+          "elapsed_s": null,
+          "job": null,
+          "slot": 2,
+          "step": null
+        }
+      ],
+      "state": "ok"
+    },
+    "handoff": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 3,
+          "labels": null,
+          "pr_url": null,
+          "questions": 0,
+          "reason": null,
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": 1,
+          "started": "2026-12-15T00:00:00Z",
+          "status": "handoff",
+          "title": null,
+          "url": "https://github.com/example-owner/app/issues/3"
+        }
+      ],
+      "state": "ok"
+    },
+    "intake": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 1,
+          "labels": [
+            "ready"
+          ],
+          "pr_url": null,
+          "questions": null,
+          "reason": null,
+          "repo": "example-org/svc",
+          "reviewed": false,
+          "runs": null,
+          "started": null,
+          "status": null,
+          "title": "issue 1",
+          "url": "https://github.com/example-org/svc/issues/1"
+        },
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 10,
+          "labels": [
+            "ready"
+          ],
+          "pr_url": null,
+          "questions": null,
+          "reason": null,
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": null,
+          "started": null,
+          "status": null,
+          "title": "issue 10",
+          "url": "https://github.com/example-owner/app/issues/10"
+        }
+      ],
+      "state": "ok"
+    },
+    "librarian": {
+      "error": null,
+      "last": "2026-12-16",
+      "state": "ok"
+    },
+    "miner": {
+      "error": null,
+      "last": null,
+      "state": "ok"
+    },
+    "needs_you": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 13,
+          "labels": [
+            "needs-human"
+          ],
+          "pr_url": null,
+          "questions": null,
+          "reason": "needs-human",
+          "repo": "example-owner/web",
+          "reviewed": false,
+          "runs": null,
+          "started": null,
+          "status": null,
+          "title": "issue 13",
+          "url": "https://github.com/example-owner/web/issues/13"
+        },
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 7,
+          "labels": null,
+          "pr_url": null,
+          "questions": 0,
+          "reason": "question",
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": 1,
+          "started": "2026-12-15T00:00:00Z",
+          "status": "question",
+          "title": null,
+          "url": "https://github.com/example-owner/app/issues/7"
+        },
+        {
+          "ci": "none",
+          "ended": "2026-12-16T20:00:00Z",
+          "issue": 6,
+          "labels": null,
+          "pr_url": null,
+          "questions": 0,
+          "reason": "tests red",
+          "repo": "example-owner/web",
+          "reviewed": false,
+          "runs": 1,
+          "started": null,
+          "status": "failed",
+          "title": null,
+          "url": "https://github.com/example-owner/web/issues/6"
+        }
+      ],
+      "state": "ok"
+    },
+    "review": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "pending",
+          "ended": null,
+          "issue": 4,
+          "labels": null,
+          "pr_url": "https://github.com/example-owner/web/pull/40",
+          "questions": 0,
+          "reason": null,
+          "repo": "example-owner/web",
+          "reviewed": true,
+          "runs": 1,
+          "started": null,
+          "status": "pr",
+          "title": null,
+          "url": "https://github.com/example-owner/web/issues/4"
+        }
+      ],
+      "state": "ok"
+    },
+    "shipped": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "unknown",
+          "ended": null,
+          "issue": 5,
+          "labels": null,
+          "pr_url": "https://github.com/example-owner/web/pull/50",
+          "questions": 0,
+          "reason": null,
+          "repo": "example-owner/web",
+          "reviewed": false,
+          "runs": 1,
+          "started": null,
+          "status": "pr",
+          "title": null,
+          "url": "https://github.com/example-owner/web/issues/5"
+        }
+      ],
+      "state": "ok"
+    }
+  },
+  "today": {
+    "answered": 1,
+    "failed": 1,
+    "shipped": 1
+  }
+}

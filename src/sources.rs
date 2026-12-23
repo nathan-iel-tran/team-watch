@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::runner::{RunError, Runner};
 
 /// A source that failed, with the reason the page shows after `?`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceError(pub String);
 
 impl fmt::Display for SourceError {

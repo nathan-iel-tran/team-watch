@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat-1: model 2/2 (group 3, tasks 3.1 and 3.2 done): `--once` runs each collector once on the calling thread (one `gh api graphql` per configured owner), prints the model and exits 0, or 1 with the JSON still printed when a source failed; `TEAM_WATCH_NOW` fixes the clock and `TZ` the host zone; collector cadence (`Cadence`, local every 5 s, GitHub and schedule every 60 s) on an injected clock; `insta` snapshots of the healthy, GitHub-down and one-owner-down fixture models.
+
 - feat-1: model 1/2 (group 3, task 3.1 tests and `model::build` of 3.2; ticked with part 2): pure `model::build(&Sources, &Clock)` places each `(repo, issue)` by the ten station rules, keeps unknown per owner (a failed owner or scope shows `unknown` with the reason, record-certain jobs still show, counts that cannot be known are null), cuts "today" at host-local midnight (UTC+11, 25-hour and skipped-midnight days tested), fills engineer slots, orders oldest first and names `needs_you_first`.
 
 - feat-1: sources 4/4 (group 2, tasks 2.1 and 2.2 done): per-owner GitHub board collector, one `gh api graphql` call with three aliased searches; a full search is flagged truncated, GraphQL errors, non-zero exits and timeouts carry their reason.

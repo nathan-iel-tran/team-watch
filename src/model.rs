@@ -37,6 +37,14 @@ pub struct Model {
     pub needs_you_first: Option<NeedsFirst>,
 }
 
+impl Model {
+    /// False when any source failed; warnings about single records do not count.
+    pub fn sources_ok(&self) -> bool {
+        let s = &self.sources;
+        s.local.ok && s.github.ok && s.schedule.ok && s.scope.ok
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Header {
     pub engineers: EngineerCount,

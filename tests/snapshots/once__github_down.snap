@@ -1,0 +1,203 @@
+---
+source: tests/once.rs
+expression: model(&output)
+---
+{
+  "header": {
+    "engineers": {
+      "busy": 1,
+      "slots": 2
+    },
+    "github_at": null,
+    "next_tick": "2026-12-16T21:06:00Z",
+    "next_tick_reason": null,
+    "truncated": false
+  },
+  "needs_you_first": {
+    "reason": "question",
+    "ref": "example-owner/app#7"
+  },
+  "now": "2026-12-16T21:00:00Z",
+  "repos": [
+    {
+      "colour": 0,
+      "name": "example-org/svc",
+      "short": "svc"
+    },
+    {
+      "colour": 1,
+      "name": "example-owner/app",
+      "short": "app"
+    },
+    {
+      "colour": 2,
+      "name": "example-owner/web",
+      "short": "web"
+    },
+    {
+      "colour": 3,
+      "name": "example-owner/worker",
+      "short": "worker"
+    }
+  ],
+  "sources": {
+    "github": {
+      "at": null,
+      "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+      "ok": false
+    },
+    "local": {
+      "at": "2026-12-16T21:00:00Z",
+      "error": null,
+      "ok": true
+    },
+    "schedule": {
+      "at": "2026-12-16T21:00:00Z",
+      "error": null,
+      "ok": true
+    },
+    "scope": {
+      "at": "2026-12-16T21:00:00Z",
+      "error": null,
+      "ok": true
+    }
+  },
+  "stations": {
+    "chief_answer": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 2,
+          "labels": null,
+          "pr_url": null,
+          "questions": 1,
+          "reason": null,
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": 1,
+          "started": null,
+          "status": "answered",
+          "title": null,
+          "url": "https://github.com/example-owner/app/issues/2"
+        }
+      ],
+      "state": "ok"
+    },
+    "dispatch": {
+      "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+      "jobs": [],
+      "state": "unknown"
+    },
+    "engineers": {
+      "error": null,
+      "slots": [
+        {
+          "alive": true,
+          "elapsed_s": 240,
+          "job": {
+            "ci": "none",
+            "ended": null,
+            "issue": 1,
+            "labels": null,
+            "pr_url": null,
+            "questions": 0,
+            "reason": null,
+            "repo": "example-owner/app",
+            "reviewed": false,
+            "runs": 1,
+            "started": "2026-12-16T20:56:00Z",
+            "status": "running",
+            "title": null,
+            "url": "https://github.com/example-owner/app/issues/1"
+          },
+          "slot": 1,
+          "step": null
+        },
+        {
+          "alive": null,
+          "elapsed_s": null,
+          "job": null,
+          "slot": 2,
+          "step": null
+        }
+      ],
+      "state": "ok"
+    },
+    "handoff": {
+      "error": null,
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 3,
+          "labels": null,
+          "pr_url": null,
+          "questions": 0,
+          "reason": null,
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": 1,
+          "started": "2026-12-15T00:00:00Z",
+          "status": "handoff",
+          "title": null,
+          "url": "https://github.com/example-owner/app/issues/3"
+        }
+      ],
+      "state": "ok"
+    },
+    "intake": {
+      "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+      "jobs": [],
+      "state": "unknown"
+    },
+    "librarian": {
+      "error": null,
+      "last": "2026-12-16",
+      "state": "ok"
+    },
+    "miner": {
+      "error": null,
+      "last": null,
+      "state": "ok"
+    },
+    "needs_you": {
+      "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+      "jobs": [
+        {
+          "ci": "none",
+          "ended": null,
+          "issue": 7,
+          "labels": null,
+          "pr_url": null,
+          "questions": 0,
+          "reason": "question",
+          "repo": "example-owner/app",
+          "reviewed": false,
+          "runs": 1,
+          "started": "2026-12-15T00:00:00Z",
+          "status": "question",
+          "title": null,
+          "url": "https://github.com/example-owner/app/issues/7"
+        }
+      ],
+      "state": "unknown"
+    },
+    "review": {
+      "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+      "jobs": [],
+      "state": "unknown"
+    },
+    "shipped": {
+      "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+      "jobs": [],
+      "state": "unknown"
+    }
+  },
+  "today": {
+    "answered": 1,
+    "failed": 1,
+    "shipped": null
+  }
+}

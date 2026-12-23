@@ -10,8 +10,8 @@ Each group below is one issue and one PR, built by the do-no-work team in this o
 - [x] 2.2 Implement the command runner with timeout and the collectors
 
 ## 3. Model
-- [ ] 3.1 Unit tests: every station rule, rule order (fresh `ready` wins over old records), local-midnight merged filter at UTC+11, order inside a station and `needs_you_first`, collector cadence on an injected clock, scope filter, GitHub-missing fallback, engineer slots, colour order, today counts, overflow
-- [ ] 3.2 Implement `model::build` as a pure function and `--once`; `insta` snapshots of the fixture models
+- [x] 3.1 Unit tests: every station rule, rule order (fresh `ready` wins over old records), local-midnight merged filter at UTC+11, order inside a station and `needs_you_first`, collector cadence on an injected clock, scope filter, GitHub-missing fallback, engineer slots, colour order, today counts, overflow
+- [x] 3.2 Implement `model::build` as a pure function and `--once`; `insta` snapshots of the fixture models
 
 ## 4. Server
 - [ ] 4.1 Tests: routes, 405, 421 on a foreign, missing or repeated Host, no `Access-Control-*` header, two open streams do not block `/model` and a fifth gets 503, CSP and no-store headers, `/model` JSON, `/events` sends on generation change, port in use exits 1, SSH launch prints the `ssh -L` line and opens nothing

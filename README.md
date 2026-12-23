@@ -2,7 +2,7 @@
 Live terminal view of the do-no-work software team: every job from every repo moving through the team loop.
 
 ## Status
-Scaffold only. The binary does nothing yet; see `openspec/changes/feat-1-factory-view/`.
+Sources and model are built. `team-watch --once` runs each collector once, prints the model as JSON and exits 0, or 1 when a source failed (the JSON is still printed). `TEAM_WATCH_NOW` (RFC 3339) fixes the clock for tests. The server and page are not built yet; see `openspec/changes/feat-1-factory-view/`.
 
 ## Architecture
 <picture>

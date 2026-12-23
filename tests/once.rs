@@ -1,0 +1,337 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{json, Value};
+
+const NOW: &str = "2026-12-16T21:00:00Z";
+
+struct Fixture {
+    bin: tempfile::TempDir,
+    config: tempfile::TempDir,
+    state: tempfile::TempDir,
+}
+
+fn script(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/bash\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn labels(names: &[&str]) -> Value {
+    json!({"nodes": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()})
+}
+
+fn issue(repo: &str, number: u64, names: &[&str], created: &str) -> Value {
+    json!({"number": number, "title": format!("issue {number}"), "createdAt": created,
+        "url": format!("https://github.com/{repo}/issues/{number}"),
+        "repository": {"nameWithOwner": repo}, "labels": labels(names)})
+}
+
+fn answer(issues: Vec<Value>, open_prs: Vec<Value>, merged: Vec<Value>) -> String {
+    json!({"data": {"issues": {"nodes": issues}, "open_prs": {"nodes": open_prs}, "merged": {"nodes": merged}}}).to_string()
+}
+
+fn owner_answer() -> String {
+    let open = json!({"number": 40, "url": "https://github.com/example-owner/web/pull/40", "isDraft": false,
+        "repository": {"nameWithOwner": "example-owner/web"}, "labels": labels(&["REVIEWED"]),
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}});
+    let merged = json!({"number": 50, "url": "https://github.com/example-owner/web/pull/50",
+        "mergedAt": "2026-12-16T20:30:00Z", "repository": {"nameWithOwner": "example-owner/web"}});
+    answer(
+        vec![
+            issue("example-owner/app", 10, &["ready"], "2026-12-10T00:00:00Z"),
+            issue(
+                "example-owner/app",
+                11,
+                &["claimed:eng"],
+                "2026-12-11T00:00:00Z",
+            ),
+            issue(
+                "example-owner/web",
+                13,
+                &["needs-human"],
+                "2026-12-12T00:00:00Z",
+            ),
+            issue(
+                "example-owner/worker",
+                14,
+                &["ready", "epic"],
+                "2026-12-13T00:00:00Z",
+            ),
+        ],
+        vec![open],
+        vec![merged],
+    )
+}
+
+fn org_answer() -> String {
+    answer(
+        vec![issue(
+            "example-org/svc",
+            1,
+            &["ready"],
+            "2026-12-09T00:00:00Z",
+        )],
+        vec![],
+        vec![],
+    )
+}
+
+fn records() -> String {
+    let rec = |repo: &str, issue: u64, status: &str, extra: Value| {
+        let mut row = json!({"repo": repo, "issue": issue, "status": status, "runs": 1});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    json!([
+        rec(
+            "example-owner/app",
+            1,
+            "running",
+            json!({"started": "2026-12-16T20:56:00Z", "alive": true})
+        ),
+        rec(
+            "example-owner/app",
+            2,
+            "answered",
+            json!({"chief_log": [{"at": "2026-12-16T19:00:00Z", "outcome": "answered"}]})
+        ),
+        rec(
+            "example-owner/app",
+            3,
+            "handoff",
+            json!({"started": "2026-12-15T00:00:00Z"})
+        ),
+        rec(
+            "example-owner/web",
+            4,
+            "pr",
+            json!({"pr": "https://github.com/example-owner/web/pull/40"})
+        ),
+        rec(
+            "example-owner/web",
+            5,
+            "pr",
+            json!({"pr": "https://github.com/example-owner/web/pull/50"})
+        ),
+        rec(
+            "example-owner/web",
+            6,
+            "failed",
+            json!({"ended": "2026-12-16T20:00:00Z", "reason": "tests red"})
+        ),
+        rec(
+            "example-owner/app",
+            7,
+            "question",
+            json!({"started": "2026-12-15T00:00:00Z"})
+        ),
+        rec(
+            "example-owner/worker",
+            8,
+            "failed",
+            json!({"ended": "2026-12-10T00:00:00Z"})
+        ),
+    ])
+    .to_string()
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let f = Self {
+            bin: tempfile::tempdir().unwrap(),
+            config: tempfile::tempdir().unwrap(),
+            state: tempfile::tempdir().unwrap(),
+        };
+        let data = |name: &str, text: &str| fs::write(f.bin.path().join(name), text).unwrap();
+        data("records.json", &records());
+        data(
+            "scope.json",
+            &json!({"topic": "example-topic", "owners": ["example-owner", "example-org"],
+                "repos": ["example-owner/app", "example-owner/web", "example-owner/worker", "example-org/svc"],
+                "truncated": false, "truncated_owners": []})
+            .to_string(),
+        );
+        data(
+            "next.json",
+            r#"{"scheduler":"cron","dispatch":"2026-12-16T21:06:00Z","librarian":"2026-12-17T14:00:00Z","miner":null,"unknown":{"miner":"not scheduled"}}"#,
+        );
+        data("owner.json", &owner_answer());
+        data("org.json", &org_answer());
+        let dir = f.bin.path().display();
+        script(
+            &f.bin.path().join("team-status"),
+            &format!("case \"$1\" in --json) cat {dir}/records.json;; --scope-json) cat {dir}/scope.json;; esac"),
+        );
+        script(
+            &f.bin.path().join("team-schedule"),
+            &format!("cat {dir}/next.json"),
+        );
+        script(
+            &f.bin.path().join("gh"),
+            &format!("echo \"$*\" >> {dir}/gh.log\ncase \"$*\" in *user:example-org*) cat {dir}/org.json;; *) cat {dir}/owner.json;; esac"),
+        );
+        fs::write(
+            f.config.path().join("config.json"),
+            r#"{"owners":["example-owner","example-org"],"concurrency":2,"dispatch_every_minutes":10}"#,
+        )
+        .unwrap();
+        fs::create_dir(f.state.path().join("librarian")).unwrap();
+        fs::write(f.state.path().join("librarian/2026-12-16.json"), "{}").unwrap();
+        f
+    }
+
+    fn replace(&self, name: &str, body: &str) {
+        script(&self.bin.path().join(name), body);
+    }
+
+    fn gh_log(&self) -> Vec<String> {
+        fs::read_to_string(self.bin.path().join("gh.log"))
+            .map(|t| t.lines().map(String::from).collect())
+            .unwrap_or_default()
+    }
+
+    fn run(&self, now: &str) -> Output {
+        self.run_in(now, "Australia/Sydney")
+    }
+
+    fn run_in(&self, now: &str, zone: &str) -> Output {
+        let path = std::env::join_paths(
+            std::iter::once(self.bin.path().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_team-watch"))
+            .arg("--once")
+            .env("PATH", path)
+            .env("TEAM_CONFIG_DIR", self.config.path())
+            .env("TEAM_STATE_DIR", self.state.path())
+            .env("TEAM_WATCH_NOW", now)
+            .env("TZ", zone)
+            .output()
+            .unwrap()
+    }
+}
+
+fn tree(root: &Path) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let text = fs::read_to_string(&path).unwrap();
+                out.push((path.strip_prefix(root).unwrap().to_path_buf(), text));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn model(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not the model ({e}): {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+#[test]
+fn healthy_sources_print_the_model_and_exit_zero() {
+    let f = Fixture::new();
+    let output = f.run(NOW);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    insta::assert_json_snapshot!("healthy", model(&output));
+}
+
+#[test]
+fn one_gh_call_per_owner_and_nothing_written() {
+    let f = Fixture::new();
+    let before = (tree(f.config.path()), tree(f.state.path()));
+    assert_eq!(f.run(NOW).status.code(), Some(0));
+    let log = f.gh_log();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log.iter().all(|l| l.starts_with("api graphql ")), "{log:?}");
+    assert_eq!(before, (tree(f.config.path()), tree(f.state.path())));
+}
+
+#[test]
+fn github_down_prints_unknowns_and_exits_one() {
+    let f = Fixture::new();
+    f.replace("gh", "echo 'HTTP 502' >&2\nexit 1");
+    let output = f.run(NOW);
+    assert_eq!(output.status.code(), Some(1));
+    insta::assert_json_snapshot!("github_down", model(&output));
+}
+
+#[test]
+fn one_owner_down_leaves_the_other_placed() {
+    let f = Fixture::new();
+    let dir = f.bin.path().display();
+    f.replace(
+        "gh",
+        &format!("case \"$*\" in *user:example-org*) echo 'HTTP 502' >&2; exit 1;; *) cat {dir}/owner.json;; esac"),
+    );
+    let output = f.run(NOW);
+    assert_eq!(output.status.code(), Some(1));
+    insta::assert_json_snapshot!("one_owner_down", model(&output));
+}
+
+#[test]
+fn only_the_schedule_failing_still_prints_everything_and_exits_one() {
+    let f = Fixture::new();
+    f.replace("team-schedule", "echo 'no timer installed' >&2\nexit 1");
+    let output = f.run(NOW);
+    assert_eq!(output.status.code(), Some(1));
+    let m = model(&output);
+    assert_eq!(m["header"]["next_tick"], Value::Null);
+    assert_eq!(m["sources"]["schedule"]["ok"], json!(false));
+    assert_eq!(m["sources"]["github"]["ok"], json!(true));
+    assert_eq!(m["stations"]["intake"]["jobs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_host_zone_decides_today() {
+    let f = Fixture::new();
+    let sydney = model(&f.run(NOW));
+    assert_eq!(
+        sydney["stations"]["shipped"]["jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(sydney["today"]["shipped"], json!(1));
+    let moscow = model(&f.run_in(NOW, "Europe/Moscow"));
+    assert_eq!(
+        moscow["stations"]["shipped"]["jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(moscow["today"]["shipped"], json!(0));
+}
+
+#[test]
+fn an_unreadable_clock_exits_two_without_a_model() {
+    let f = Fixture::new();
+    let output = f.run("yesterday");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("TEAM_WATCH_NOW"));
+}

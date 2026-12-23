@@ -1,7 +1,7 @@
 # TODO
 
 - [x] feat-1 group 2: sources (collectors, command runner)
-- [ ] feat-1 group 3: model
+- [x] feat-1 group 3: model
 - [ ] feat-1 group 4: server
 - [ ] feat-1 group 5: page, page tests, `--snapshot`
 - [ ] feat-1 group 6: installers, docs, proof
