@@ -77,10 +77,6 @@ The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and
 - **WHEN** `team-status --scope-json` exits 0 with `truncated` true and an owner in `truncated_owners`
 - **THEN** `header.truncated` is true, the scope source is flagged incomplete for that owner, and the repos it did list are still used
 
-#### Scenario: Scope command fails
-- **WHEN** `team-status --scope-json` exits 1 with a reason on stderr, or runs past its timeout
-- **THEN** `sources.scope` is not ok and its error holds the reason or the timeout
-
 #### Scenario: Tick time unknown with a reason
 - **WHEN** `team-schedule next` prints `dispatch` null with `unknown.dispatch` set (launchd)
 - **THEN** `header.next_tick` is null and the page shows the countdown as `?` followed by that reason

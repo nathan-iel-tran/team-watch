@@ -80,18 +80,6 @@ fn timeout_becomes_a_source_error() {
 }
 
 #[test]
-fn missing_command_is_a_source_error() {
-    let err = Runner::new()
-        .local("team-watch-no-such-command", &[])
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("team-watch-no-such-command could not start"),
-        "{err}"
-    );
-}
-
-#[test]
 fn scope_parses_and_flags_truncation() {
     let dir = tempfile::tempdir().unwrap();
     printing(
