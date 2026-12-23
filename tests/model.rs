@@ -1,0 +1,900 @@
+use std::collections::BTreeMap;
+
+use jiff::{Timestamp, Zoned};
+use serde_json::{json, Value};
+use team_watch::collect::{Source, Sources};
+use team_watch::model::{self, Clock, Model, State, Station};
+use team_watch::sources::{Board, BoardIssue, BoardPr, Config, MergedPr, NextTick, Record, Tick};
+use team_watch::sources::{Records, Scope};
+
+const SYDNEY_MORNING: &str = "2026-12-17T08:00:00+11:00[Australia/Sydney]";
+const OWNER: &str = "example-owner";
+
+fn clock(at: &str) -> Clock {
+    Clock::new(&at.parse::<Zoned>().unwrap()).unwrap()
+}
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+fn record(repo: &str, issue: u64, status: &str, extra: Value) -> Record {
+    let mut row = json!({"repo": format!("{OWNER}/{repo}"), "issue": issue, "status": status});
+    row.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    serde_json::from_value(row).unwrap()
+}
+
+fn issue(repo: &str, number: u64, labels: &[&str], created: &str) -> BoardIssue {
+    serde_json::from_value(json!({
+        "number": number, "title": format!("title {number}"),
+        "url": format!("https://github.com/{OWNER}/{repo}/issues/{number}"),
+        "createdAt": created, "repository": {"nameWithOwner": format!("{OWNER}/{repo}")},
+        "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
+    }))
+    .unwrap()
+}
+
+fn pr_url(repo: &str, number: u64) -> String {
+    format!("https://github.com/{OWNER}/{repo}/pull/{number}")
+}
+
+fn open_pr(repo: &str, number: u64, labels: &[&str], ci: Option<&str>) -> BoardPr {
+    let commits = ci.map_or(
+        json!([]),
+        |s| json!([{"commit": {"statusCheckRollup": {"state": s}}}]),
+    );
+    serde_json::from_value(json!({
+        "number": number, "url": pr_url(repo, number), "isDraft": false,
+        "repository": {"nameWithOwner": format!("{OWNER}/{repo}")},
+        "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
+        "commits": {"nodes": commits},
+    }))
+    .unwrap()
+}
+
+fn merged(repo: &str, number: u64, merged_at: &str) -> MergedPr {
+    serde_json::from_value(json!({
+        "number": number, "url": pr_url(repo, number), "mergedAt": merged_at,
+        "repository": {"nameWithOwner": format!("{OWNER}/{repo}")},
+    }))
+    .unwrap()
+}
+
+fn board(issues: Vec<BoardIssue>, open_prs: Vec<BoardPr>, merged: Vec<MergedPr>) -> Board {
+    Board {
+        issues,
+        open_prs,
+        merged,
+        truncated: false,
+    }
+}
+
+fn scope(repos: &[&str]) -> Scope {
+    serde_json::from_value(json!({
+        "topic": "example-topic", "owners": [OWNER],
+        "repos": repos.iter().map(|r| format!("{OWNER}/{r}")).collect::<Vec<_>>(),
+        "truncated": false, "truncated_owners": [],
+    }))
+    .unwrap()
+}
+
+fn config(concurrency: u32) -> Config {
+    serde_json::from_value(json!({"owners": [OWNER], "concurrency": concurrency})).unwrap()
+}
+
+fn world(records: Vec<Record>, board: Board) -> Sources {
+    let now = at("2026-12-16T21:00:00Z");
+    Sources {
+        records: Source::fetched(
+            Records {
+                records,
+                skipped: Vec::new(),
+            },
+            now,
+        ),
+        scope: Source::fetched(scope(&["app", "web", "worker"]), now),
+        next_tick: Source::fetched(
+            NextTick {
+                scheduler: "cron".into(),
+                dispatch: Tick::At(at("2026-12-16T21:06:00Z")),
+                librarian: Tick::At(at("2026-12-17T14:00:00Z")),
+                miner: Tick::Unknown("not scheduled".into()),
+            },
+            now,
+        ),
+        config: Source::fetched(config(2), now),
+        librarian: Source::fetched(Some("2026-12-16".into()), now),
+        miner: Source::fetched(None, now),
+        boards: BTreeMap::from([(OWNER.to_string(), Source::fetched(board, now))]),
+    }
+}
+
+fn build(sources: &Sources) -> Model {
+    model::build(sources, &clock(SYDNEY_MORNING))
+}
+
+fn refs(station: &Station) -> Vec<String> {
+    station
+        .jobs
+        .iter()
+        .map(|j| format!("{}#{}", j.repo.rsplit('/').next().unwrap(), j.issue))
+        .collect()
+}
+
+fn engineer_refs(model: &Model) -> Vec<String> {
+    model
+        .stations
+        .engineers
+        .slots
+        .iter()
+        .filter_map(|s| s.job.as_ref())
+        .map(|j| format!("{}#{}", j.repo.rsplit('/').next().unwrap(), j.issue))
+        .collect()
+}
+
+fn failed_github(sources: &mut Sources, reason: &str) {
+    sources
+        .boards
+        .insert(OWNER.to_string(), Source::failed(reason));
+}
+
+#[test]
+fn a_job_lands_at_each_station() {
+    let sources = world(
+        vec![
+            record(
+                "app",
+                1,
+                "running",
+                json!({"started": "2026-12-16T20:00:00Z", "alive": true}),
+            ),
+            record("app", 2, "answered", json!({})),
+            record("app", 3, "handoff", json!({})),
+            record("web", 4, "pr", json!({"pr": pr_url("web", 40)})),
+            record("web", 5, "pr", json!({"pr": pr_url("web", 50)})),
+        ],
+        board(
+            vec![
+                issue("app", 10, &["ready"], "2026-12-10T00:00:00Z"),
+                issue("app", 11, &["claimed:eng"], "2026-12-10T00:00:00Z"),
+                issue("web", 12, &["question"], "2026-12-10T00:00:00Z"),
+                issue("web", 13, &["needs-human"], "2026-12-10T00:00:00Z"),
+            ],
+            vec![open_pr("web", 40, &[], Some("PENDING"))],
+            vec![merged("web", 50, "2026-12-16T20:30:00Z")],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.intake), ["app#10"]);
+    assert_eq!(refs(&m.stations.dispatch), ["app#11"]);
+    assert_eq!(engineer_refs(&m), ["app#1"]);
+    assert_eq!(refs(&m.stations.chief_answer), ["app#2"]);
+    assert_eq!(refs(&m.stations.handoff), ["app#3"]);
+    assert_eq!(refs(&m.stations.review), ["web#4"]);
+    assert_eq!(refs(&m.stations.shipped), ["web#5"]);
+    assert_eq!(refs(&m.stations.needs_you), ["web#12", "web#13"]);
+    assert_eq!(
+        m.stations.dispatch.jobs[0].flag,
+        Some("claimed, no run here")
+    );
+}
+
+#[test]
+fn a_fresh_ready_label_beats_old_records() {
+    let old = ["question", "failed", "blocked", "handoff", "pr", "pr"];
+    let mut records = Vec::new();
+    let mut issues = Vec::new();
+    for (n, status) in old.iter().enumerate() {
+        let n = n as u64 + 1;
+        let extra = json!({"ended": "2026-12-16T20:00:00Z", "pr": pr_url("app", n)});
+        records.push(record("app", n, status, extra));
+        issues.push(issue("app", n, &["ready"], "2026-12-10T00:00:00Z"));
+    }
+    let sources = world(
+        records,
+        board(
+            issues,
+            vec![open_pr("app", 5, &[], None)],
+            vec![merged("app", 6, "2026-12-16T20:30:00Z")],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.intake).len(), 6);
+    assert!(m.stations.needs_you.jobs.is_empty());
+    assert!(m.stations.handoff.jobs.is_empty());
+    assert!(m.stations.review.jobs.is_empty());
+    assert!(m.stations.shipped.jobs.is_empty());
+}
+
+#[test]
+fn ready_does_not_beat_a_live_run_or_a_pending_chief_resume() {
+    let sources = world(
+        vec![
+            record("app", 1, "running", json!({})),
+            record("app", 2, "answered", json!({})),
+        ],
+        board(
+            vec![
+                issue("app", 1, &["ready"], "2026-12-10T00:00:00Z"),
+                issue("app", 2, &["ready"], "2026-12-10T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(engineer_refs(&m), ["app#1"]);
+    assert_eq!(refs(&m.stations.chief_answer), ["app#2"]);
+    assert!(m.stations.intake.jobs.is_empty());
+}
+
+#[test]
+fn ready_with_a_blocking_label_is_not_intake() {
+    for blocker in ["epic", "claimed:eng", "question", "needs-human"] {
+        let sources = world(
+            vec![],
+            board(
+                vec![issue("app", 1, &["ready", blocker], "2026-12-10T00:00:00Z")],
+                vec![],
+                vec![],
+            ),
+        );
+        let m = build(&sources);
+        assert!(m.stations.intake.jobs.is_empty(), "{blocker}");
+    }
+}
+
+#[test]
+fn failed_or_blocked_needs_you_only_when_ended_today() {
+    let sources = world(
+        vec![
+            record(
+                "app",
+                1,
+                "failed",
+                json!({"ended": "2026-12-16T19:00:00Z", "reason": "tests red"}),
+            ),
+            record(
+                "app",
+                2,
+                "blocked",
+                json!({"ended": "2026-12-16T20:00:00Z"}),
+            ),
+            record("app", 3, "failed", json!({"ended": "2026-12-16T12:59:59Z"})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.needs_you), ["app#1", "app#2"]);
+    assert_eq!(
+        m.stations.needs_you.jobs[0].reason.as_deref(),
+        Some("tests red")
+    );
+    assert_eq!(
+        m.stations.needs_you.jobs[1].reason.as_deref(),
+        Some("blocked")
+    );
+    assert_eq!(m.today.failed, Some(2));
+}
+
+#[test]
+fn needs_human_takes_its_reason_from_the_record() {
+    let sources = world(
+        vec![record(
+            "app",
+            1,
+            "failed",
+            json!({"ended": "2026-12-01T00:00:00Z", "reason": "needs a key"}),
+        )],
+        board(
+            vec![
+                issue("app", 1, &["needs-human"], "2026-12-10T00:00:00Z"),
+                issue("app", 2, &["needs-human"], "2026-12-11T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    let reasons: Vec<_> = m
+        .stations
+        .needs_you
+        .jobs
+        .iter()
+        .map(|j| j.reason.as_deref())
+        .collect();
+    assert_eq!(reasons, [Some("needs a key"), Some("needs-human")]);
+}
+
+#[test]
+fn merged_this_morning_east_of_utc_is_shipped_today() {
+    let sources = world(
+        vec![
+            record("web", 1, "pr", json!({"pr": pr_url("web", 10)})),
+            record("web", 2, "pr", json!({"pr": pr_url("web", 20)})),
+        ],
+        board(
+            vec![],
+            vec![],
+            vec![
+                merged("web", 10, "2026-12-16T20:30:00Z"),
+                merged("web", 20, "2026-12-16T12:59:59Z"),
+            ],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.shipped), ["web#1"]);
+    assert_eq!(m.today.shipped, Some(1));
+}
+
+#[test]
+fn local_midnight_follows_a_day_with_25_hours() {
+    let sources = world(
+        vec![
+            record("web", 1, "pr", json!({"pr": pr_url("web", 10)})),
+            record("web", 2, "pr", json!({"pr": pr_url("web", 20)})),
+        ],
+        board(
+            vec![],
+            vec![],
+            vec![
+                merged("web", 10, "2027-04-03T13:00:00Z"),
+                merged("web", 20, "2027-04-03T12:59:59Z"),
+            ],
+        ),
+    );
+    let m = model::build(
+        &sources,
+        &clock("2027-04-04T12:00:00+10:00[Australia/Sydney]"),
+    );
+    assert_eq!(refs(&m.stations.shipped), ["web#1"]);
+}
+
+#[test]
+fn local_midnight_when_the_clocks_skip_midnight() {
+    let sources = world(
+        vec![
+            record("web", 1, "pr", json!({"pr": pr_url("web", 10)})),
+            record("web", 2, "pr", json!({"pr": pr_url("web", 20)})),
+        ],
+        board(
+            vec![],
+            vec![],
+            vec![
+                merged("web", 10, "2026-03-08T05:00:00Z"),
+                merged("web", 20, "2026-03-08T04:59:59Z"),
+            ],
+        ),
+    );
+    let m = model::build(
+        &sources,
+        &clock("2026-03-08T12:00:00-04:00[America/Havana]"),
+    );
+    assert_eq!(refs(&m.stations.shipped), ["web#1"]);
+}
+
+#[test]
+fn today_counts_come_from_records_since_local_midnight() {
+    let sources = world(
+        vec![
+            record(
+                "web",
+                1,
+                "pr",
+                json!({"pr": pr_url("web", 10), "chief_log": [
+                    {"at": "2026-12-16T20:00:00Z", "outcome": "answered"},
+                    {"at": "2026-12-16T12:00:00Z", "outcome": "answered"},
+                    {"at": "2026-12-16T20:00:00Z", "outcome": "escalated"},
+                ]}),
+            ),
+            record("web", 2, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record("web", 3, "failed", json!({"ended": "2026-12-15T20:00:00Z"})),
+        ],
+        board(
+            vec![],
+            vec![],
+            vec![
+                merged("web", 10, "2026-12-16T20:30:00Z"),
+                merged("web", 99, "2026-12-16T21:00:00Z"),
+            ],
+        ),
+    );
+    let t = build(&sources).today;
+    assert_eq!(
+        (t.shipped, t.failed, t.answered),
+        (Some(1), Some(1), Some(1))
+    );
+}
+
+#[test]
+fn jobs_are_ordered_oldest_first_then_repo_and_issue() {
+    let sources = world(
+        vec![
+            record(
+                "web",
+                4,
+                "failed",
+                json!({"started": "2026-12-16T10:00:00Z", "ended": "2026-12-16T20:00:00Z"}),
+            ),
+            record(
+                "app",
+                9,
+                "failed",
+                json!({"started": "2026-12-16T09:00:00Z", "ended": "2026-12-16T20:00:00Z"}),
+            ),
+        ],
+        board(
+            vec![
+                issue("web", 3, &["needs-human"], "2026-12-16T10:00:00Z"),
+                issue("app", 8, &["question"], "2026-12-16T09:00:00Z"),
+                issue("app", 7, &["question"], "2026-12-16T09:00:00Z"),
+                issue("worker", 1, &["question"], "2026-12-01T09:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(
+        refs(&m.stations.needs_you),
+        ["worker#1", "app#7", "app#8", "app#9", "web#3", "web#4"]
+    );
+    let first = m.needs_you_first.unwrap();
+    assert_eq!(first.reference, "example-owner/worker#1");
+    assert_eq!(first.reason.as_deref(), Some("question"));
+}
+
+#[test]
+fn a_record_start_beats_the_issue_creation_time() {
+    let sources = world(
+        vec![record(
+            "app",
+            2,
+            "question",
+            json!({"started": "2026-12-01T00:00:00Z"}),
+        )],
+        board(
+            vec![
+                issue("app", 1, &["question"], "2026-12-10T00:00:00Z"),
+                issue("app", 2, &["question"], "2026-12-15T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    assert_eq!(
+        refs(&build(&sources).stations.needs_you),
+        ["app#2", "app#1"]
+    );
+}
+
+#[test]
+fn out_of_scope_repos_are_not_in_the_model() {
+    let mut sources = world(
+        vec![record("other", 1, "running", json!({}))],
+        board(
+            vec![
+                issue("other", 2, &["ready"], "2026-12-10T00:00:00Z"),
+                issue("app", 3, &["ready"], "2026-12-10T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.intake), ["app#3"]);
+    assert!(engineer_refs(&m).is_empty());
+    assert_eq!(m.header.engineers.busy, Some(0));
+    sources.scope = Source::failed("exited 1");
+    let m = build(&sources);
+    assert_eq!(engineer_refs(&m), ["other#1"]);
+}
+
+#[test]
+fn engineer_slots_hold_concurrency_and_the_overflow() {
+    let running = |repo: &str, n| {
+        record(
+            repo,
+            n,
+            "running",
+            json!({"started": "2026-12-16T20:56:00Z", "alive": true}),
+        )
+    };
+    let mut sources = world(
+        vec![
+            running("app", 1),
+            running("web", 2),
+            running("worker", 3),
+            running("app", 4),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    sources.config = Source::fetched(config(4), at("2026-12-16T21:00:00Z"));
+    let m = build(&sources);
+    assert_eq!(engineer_refs(&m), ["app#1", "app#4", "web#2", "worker#3"]);
+    assert_eq!(m.header.engineers.busy, Some(4));
+    assert_eq!(m.header.engineers.slots, Some(4));
+    assert_eq!(m.stations.engineers.slots[0].elapsed_s, Some(240));
+
+    sources.config = Source::fetched(config(2), at("2026-12-16T21:00:00Z"));
+    let m = build(&sources);
+    assert_eq!(m.stations.engineers.slots.len(), 4);
+    assert_eq!(m.header.engineers.busy, Some(4));
+    assert_eq!(m.header.engineers.slots, Some(2));
+}
+
+#[test]
+fn idle_slots_and_a_dead_process_are_explicit() {
+    let sources = world(
+        vec![record(
+            "app",
+            1,
+            "running",
+            json!({"started": "2026-12-16T20:00:00Z", "alive": false}),
+        )],
+        board(vec![], vec![], vec![]),
+    );
+    let slots = build(&sources).stations.engineers.slots;
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0].alive, Some(false));
+    assert!(slots[1].job.is_none() && slots[1].elapsed_s.is_none() && slots[1].alive.is_none());
+    assert!(slots[0].step.is_none());
+}
+
+#[test]
+fn colours_follow_sorted_names_and_wrap_at_six() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    let names = ["g", "b", "a", "c", "f", "e", "d"];
+    sources.scope = Source::fetched(scope(&names), at("2026-12-16T21:00:00Z"));
+    let repos = build(&sources).repos;
+    let got: Vec<_> = repos.iter().map(|r| (r.short.as_str(), r.colour)).collect();
+    assert_eq!(
+        got,
+        [
+            ("a", 0),
+            ("b", 1),
+            ("c", 2),
+            ("d", 3),
+            ("e", 4),
+            ("f", 5),
+            ("g", 0)
+        ]
+    );
+    assert_eq!(repos[0].name, "example-owner/a");
+}
+
+#[test]
+fn a_busy_station_keeps_every_job() {
+    let issues = (1..=9)
+        .map(|n| issue("app", n, &["ready"], "2026-12-10T00:00:00Z"))
+        .collect();
+    let m = build(&world(vec![], board(issues, vec![], vec![])));
+    assert_eq!(m.stations.intake.jobs.len(), 9);
+}
+
+#[test]
+fn review_jobs_carry_ci_and_reviewed() {
+    let sources = world(
+        vec![
+            record("web", 1, "pr", json!({"pr": pr_url("web", 10)})),
+            record("web", 2, "pr", json!({"pr": pr_url("web", 20)})),
+            record("web", 3, "pr", json!({"pr": pr_url("web", 30)})),
+        ],
+        board(
+            vec![],
+            vec![
+                open_pr("web", 10, &["REVIEWED"], Some("SUCCESS")),
+                open_pr("web", 20, &[], Some("FAILURE")),
+                open_pr("web", 30, &[], None),
+            ],
+            vec![],
+        ),
+    );
+    let jobs = build(&sources).stations.review.jobs;
+    let got: Vec<_> = jobs.iter().map(|j| (j.ci, j.reviewed)).collect();
+    assert_eq!(
+        got,
+        [("success", true), ("failure", false), ("none", false)]
+    );
+    assert_eq!(jobs[0].pr_url.as_deref(), Some(pr_url("web", 10).as_str()));
+}
+
+#[test]
+fn github_down_marks_its_stations_unknown_and_keeps_record_jobs() {
+    let mut sources = world(
+        vec![
+            record("app", 1, "running", json!({})),
+            record("app", 2, "answered", json!({})),
+            record("app", 3, "handoff", json!({})),
+            record(
+                "web",
+                4,
+                "question",
+                json!({"started": "2026-12-16T10:00:00Z"}),
+            ),
+            record("web", 5, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record("web", 6, "pr", json!({"pr": pr_url("web", 60)})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    failed_github(&mut sources, "gh exited 1: rate limited");
+    let m = build(&sources);
+    let s = &m.stations;
+    assert_eq!(engineer_refs(&m), ["app#1"]);
+    assert_eq!(refs(&s.chief_answer), ["app#2"]);
+    assert_eq!(refs(&s.handoff), ["app#3"]);
+    assert_eq!(s.handoff.state, State::Ok);
+    for station in [&s.intake, &s.dispatch, &s.review, &s.shipped, &s.needs_you] {
+        assert_eq!(station.state, State::Unknown);
+        assert!(station.error.as_deref().unwrap().contains("rate limited"));
+    }
+    assert_eq!(refs(&s.needs_you), ["web#4"]);
+    assert!(s.review.jobs.is_empty() && s.shipped.jobs.is_empty());
+    assert_eq!(m.needs_you_first.unwrap().reference, "example-owner/web#4");
+    assert_eq!(m.today.shipped, None);
+    assert_eq!(m.today.failed, Some(1));
+    assert!(!m.sources.github.ok);
+    assert!(m.sources.local.ok);
+    assert_eq!(m.header.github_at, None);
+}
+
+#[test]
+fn github_down_with_no_certain_job_has_no_first() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    failed_github(&mut sources, "boom");
+    let m = build(&sources);
+    assert_eq!(m.stations.needs_you.state, State::Unknown);
+    assert!(m.needs_you_first.is_none());
+}
+
+#[test]
+fn a_missing_board_is_unknown_not_empty() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.boards.clear();
+    let m = build(&sources);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert!(m.sources.github.error.unwrap().contains("no GitHub data"));
+}
+
+#[test]
+fn one_failed_owner_leaves_the_other_placed() {
+    let mut sources = world(
+        vec![
+            record("app", 1, "question", json!({})),
+            serde_json::from_value(
+                json!({"repo": "example-org/svc", "issue": 2, "status": "question"}),
+            )
+            .unwrap(),
+        ],
+        board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER, "example-org"],
+            "repos": [format!("{OWNER}/app"), "example-org/svc"],
+            "truncated": false, "truncated_owners": [],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources
+        .boards
+        .insert("example-org".into(), Source::failed("gh exited 1"));
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.intake), ["app#5"]);
+    assert_eq!(refs(&m.stations.needs_you), ["svc#2", "app#1"]);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    let error = m.stations.intake.error.unwrap();
+    assert!(error.contains("example-org: gh exited 1") && !error.contains("example-owner"));
+}
+
+#[test]
+fn only_the_failed_owners_jobs_lose_rule_three() {
+    let mut sources = world(
+        vec![serde_json::from_value(json!({"repo": "example-org/svc", "issue": 2, "status": "failed", "ended": "2026-12-16T20:00:00Z"})).unwrap()],
+        board(vec![], vec![], vec![]),
+    );
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER, "example-org"],
+            "repos": [format!("{OWNER}/app"), "example-org/svc"],
+            "truncated": false, "truncated_owners": [],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources
+        .boards
+        .insert("example-org".into(), Source::failed("gh exited 1"));
+    let m = build(&sources);
+    assert!(m.stations.needs_you.jobs.is_empty());
+    assert_eq!(m.stations.needs_you.state, State::Unknown);
+}
+
+#[test]
+fn a_failed_scope_makes_github_stations_unknown_and_keeps_records() {
+    let mut sources = world(
+        vec![record("app", 1, "running", json!({}))],
+        board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.scope = Source::failed("team-status exited 2");
+    let m = build(&sources);
+    assert_eq!(engineer_refs(&m), ["app#1"]);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert!(m.stations.intake.jobs.is_empty());
+    assert!(m.repos.is_empty());
+    assert!(!m.sources.scope.ok);
+}
+
+#[test]
+fn failed_records_make_every_station_unknown() {
+    let mut sources = world(
+        vec![],
+        board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.records = Source::failed("team-status exited 1");
+    let m = build(&sources);
+    let s = &m.stations;
+    for station in [
+        &s.intake,
+        &s.dispatch,
+        &s.review,
+        &s.shipped,
+        &s.handoff,
+        &s.chief_answer,
+        &s.needs_you,
+    ] {
+        assert_eq!(station.state, State::Unknown);
+        assert!(station.jobs.is_empty());
+    }
+    assert_eq!(s.engineers.state, State::Unknown);
+    assert_eq!(m.header.engineers.busy, None);
+    assert_eq!(
+        (m.today.failed, m.today.answered, m.today.shipped),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn a_failed_config_hides_the_slot_count() {
+    let mut sources = world(
+        vec![record("app", 1, "running", json!({}))],
+        board(vec![], vec![], vec![]),
+    );
+    sources.config = Source::failed("config.json: missing");
+    let m = build(&sources);
+    assert_eq!(m.header.engineers.slots, None);
+    assert_eq!(m.stations.engineers.state, State::Unknown);
+    assert_eq!(m.stations.engineers.slots.len(), 1);
+    assert!(!m.sources.local.ok);
+}
+
+#[test]
+fn tick_time_reason_and_failure() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    let m = build(&sources);
+    assert_eq!(m.header.next_tick.as_deref(), Some("2026-12-16T21:06:00Z"));
+    assert!(m.sources.schedule.ok);
+
+    let next = |dispatch| NextTick {
+        scheduler: "launchd".into(),
+        dispatch,
+        librarian: Tick::At(at("2026-12-17T14:00:00Z")),
+        miner: Tick::Unknown("not scheduled".into()),
+    };
+    sources.next_tick = Source::fetched(
+        next(Tick::Unknown("launchd has no next time".into())),
+        at("2026-12-16T21:00:00Z"),
+    );
+    let m = build(&sources);
+    assert_eq!(m.header.next_tick, None);
+    assert_eq!(
+        m.header.next_tick_reason.as_deref(),
+        Some("launchd has no next time")
+    );
+    assert!(m.sources.schedule.ok);
+
+    sources.next_tick = Source::failed("team-schedule could not start");
+    let m = build(&sources);
+    assert_eq!(m.header.next_tick, None);
+    assert!(!m.sources.schedule.ok);
+    assert_eq!(
+        m.sources.schedule.error.as_deref(),
+        Some("team-schedule could not start")
+    );
+}
+
+#[test]
+fn truncation_is_flagged_from_boards_and_scope() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    assert!(!build(&sources).header.truncated);
+
+    let mut full = board(vec![], vec![], vec![]);
+    full.truncated = true;
+    sources.boards.insert(
+        OWNER.into(),
+        Source::fetched(full, at("2026-12-16T21:00:00Z")),
+    );
+    assert!(build(&sources).header.truncated);
+
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER], "repos": [format!("{OWNER}/app")],
+            "truncated": true, "truncated_owners": [OWNER],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    let m = build(&sources);
+    assert!(m.header.truncated);
+    assert_eq!(m.sources.scope.incomplete_owners, [OWNER]);
+    assert_eq!(m.repos.len(), 1);
+}
+
+#[test]
+fn github_at_is_the_oldest_good_owner_fetch() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER, "example-org"], "repos": [],
+            "truncated": false, "truncated_owners": [],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources.boards.insert(
+        "example-org".into(),
+        Source::fetched(board(vec![], vec![], vec![]), at("2026-12-16T20:59:00Z")),
+    );
+    let m = build(&sources);
+    assert_eq!(m.header.github_at.as_deref(), Some("2026-12-16T20:59:00Z"));
+    assert_eq!(m.now, "2026-12-16T21:00:00Z");
+}
+
+#[test]
+fn unreadable_times_and_duplicate_records_are_reported() {
+    let mut sources = world(
+        vec![
+            record("app", 1, "failed", json!({"ended": "yesterday"})),
+            record("app", 2, "running", json!({})),
+            record("app", 2, "running", json!({})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    sources.records.value.as_mut().unwrap().skipped = vec!["record 4: missing field".into()];
+    let m = build(&sources);
+    let warnings = &m.sources.local.warnings;
+    assert!(warnings
+        .iter()
+        .any(|w| w.contains("bad time \"yesterday\"")));
+    assert!(warnings.iter().any(|w| w.contains("more than one record")));
+    assert!(warnings.iter().any(|w| w.contains("record 4")));
+    assert!(m.sources.local.ok);
+    assert_eq!(engineer_refs(&m), ["app#2"]);
+}
+
+#[test]
+fn reports_carry_last_and_errors() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.miner = Source::failed("unreadable");
+    let m = build(&sources);
+    assert_eq!(m.stations.librarian.last.as_deref(), Some("2026-12-16"));
+    assert_eq!(m.stations.librarian.state, State::Ok);
+    assert_eq!(m.stations.miner.state, State::Unknown);
+    assert!(!m.sources.local.ok);
+}
