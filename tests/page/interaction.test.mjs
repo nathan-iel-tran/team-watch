@@ -537,12 +537,26 @@ describe("live updates", () => {
     }
   }
 
-  const animated = (page) =>
-    page.evaluate(() =>
-      [...document.querySelectorAll("[data-job]")]
-        .filter((e) => e.getAnimations().length > 0)
-        .map((e) => e.dataset.job),
+  const recordAnimations = (page) =>
+    page.evaluate(() => {
+      const calls = [];
+      const original = Element.prototype.animate;
+      Element.prototype.animate = function animate(keyframes, options) {
+        calls.push({ job: this.dataset.job, duration: options.duration });
+        return original.call(this, keyframes, options);
+      };
+      window.__animateCalls = calls;
+    });
+
+  const animateCalls = (page) => page.evaluate(() => window.__animateCalls.splice(0));
+
+  async function push(page, fake, next, shipped) {
+    fake.send({ ...next, today: { ...next.today, shipped } });
+    await page.waitForFunction(
+      (n) => document.querySelector('[data-foot="today"]').textContent.includes(`Today ${n} shipped`),
+      shipped,
     );
+  }
 
   it("keeps selection, focus and the panel across updates", async () => {
     await session(async ({ page, fake }) => {
@@ -568,8 +582,8 @@ describe("live updates", () => {
       await page.click('[data-station="intake"] .more');
       await page.$eval("#panel", (p) => (p.scrollTop = 40));
       const before = await page.$eval("#panel", (p) => p.scrollTop);
-      fake.send({ ...busy, now: "2026-12-16T21:00:05Z" });
-      await page.waitForTimeout(300);
+      assert.ok(before > 0, `the list cannot scroll (${before})`);
+      await push(page, fake, busy, 7);
       assert.equal(await page.$$eval("#panel [data-list-job]", (e) => e.length), 9);
       assert.equal(await page.$eval("#panel", (p) => p.scrollTop), before);
     } finally {
@@ -602,18 +616,16 @@ describe("live updates", () => {
   it("animates only a job that changed station, even with reduced motion", async () => {
     await session(async ({ page, fake }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
+      await recordAnimations(page);
       const next = clone();
       const [job] = next.stations.intake.jobs.splice(0, 1);
       next.stations.dispatch.jobs.push(job);
-      next.now = "2026-12-16T21:00:05Z";
-      fake.send(next);
-      await page.waitForFunction(() => document.querySelector('[data-station="dispatch"] [data-job="example-owner/app#10"]'));
-      assert.deepEqual(await animated(page), ["example-owner/app#10"]);
-      await page.waitForTimeout(600);
-      assert.deepEqual(await animated(page), []);
-      fake.send({ ...next, now: "2026-12-16T21:00:10Z" });
-      await page.waitForTimeout(200);
-      assert.deepEqual(await animated(page), [], "an unchanged update animates nothing");
+      await push(page, fake, next, 7);
+      assert.equal(await page.$$eval('[data-station="dispatch"] [data-job="example-owner/app#10"]', (e) => e.length), 1);
+      assert.deepEqual(await animateCalls(page), [{ job: "example-owner/app#10", duration: 400 }]);
+      await page.waitForFunction(() => document.getAnimations().length === 0);
+      await push(page, fake, next, 8);
+      assert.deepEqual(await animateCalls(page), [], "an unchanged update animates nothing");
     });
   });
 
