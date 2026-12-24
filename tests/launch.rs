@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use team_watch::launch::{plan, Plan};
+use team_watch::launch::{plan, Opener, Plan};
 
 const SSH: &str = "198.51.100.7 51234 198.51.100.9 22";
 
@@ -61,6 +61,31 @@ fn a_desktop_opens_the_url_without_the_tunnel_line() {
     assert_eq!(plan.lines, [format!("team-watch on {URL}")]);
     let opener = plan.open.unwrap();
     assert_eq!(opener.args.last().map(String::as_str), Some(URL));
+}
+
+#[test]
+fn the_default_opener_is_the_platform_program_run_directly_with_the_url_as_its_own_argument() {
+    let expected = if cfg!(windows) {
+        Opener {
+            program: "rundll32".to_string(),
+            args: vec!["url.dll,FileProtocolHandler".to_string(), URL.to_string()],
+        }
+    } else if cfg!(target_os = "macos") {
+        Opener {
+            program: "open".to_string(),
+            args: vec![URL.to_string()],
+        }
+    } else {
+        Opener {
+            program: "xdg-open".to_string(),
+            args: vec![URL.to_string()],
+        }
+    };
+    let opener = plan_with(&[], false).open.unwrap();
+    assert_eq!(opener, expected);
+    for shell in ["sh", "bash", "cmd", "powershell"] {
+        assert_ne!(opener.program, shell);
+    }
 }
 
 #[test]

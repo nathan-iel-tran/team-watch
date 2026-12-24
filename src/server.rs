@@ -732,7 +732,7 @@ impl Server {
         self.context.streams.count()
     }
 
-    /// Blocks until the program stops; an error means the listener failed.
+    /// Blocks until the program stops; an error means the listener failed or the accept thread panicked.
     pub fn wait(&self) -> Result<(), String> {
         let shared = &self.context.shared;
         let mut seen = shared.generation();
