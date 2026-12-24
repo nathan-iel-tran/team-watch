@@ -974,6 +974,26 @@ fn github_is_not_ok_when_config_and_scope_both_fail() {
 }
 
 #[test]
+fn failed_sources_names_each_failed_source_in_a_fixed_order() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    assert!(build(&sources).failed_sources().is_empty());
+    sources.next_tick = Source::failed("no timer installed");
+    failed_github(&mut sources, "HTTP 502");
+    sources.records = Source::failed("cannot read run records");
+    let failed = build(&sources).failed_sources();
+    assert_eq!(failed.len(), 3, "{failed:?}");
+    assert!(
+        failed[0].starts_with("local: ") && failed[0].contains("cannot read run records"),
+        "{failed:?}"
+    );
+    assert!(
+        failed[1].starts_with("github: ") && failed[1].contains("HTTP 502"),
+        "{failed:?}"
+    );
+    assert_eq!(failed[2], "schedule: no timer installed");
+}
+
+#[test]
 fn the_last_good_github_time_survives_a_newer_error() {
     let mut sources = world(vec![], board(vec![], vec![], vec![]));
     sources.boards.insert(
