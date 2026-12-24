@@ -112,22 +112,27 @@ fn an_unreadable_ssh_connection_names_a_placeholder_host() {
 mod unix {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Child;
+    use std::sync::{Mutex, PoisonError};
 
     use team_watch::launch::{finish, open, Opener};
 
-    fn opener_script(dir: &std::path::Path, name: &str) -> Opener {
+    static FORKS: Mutex<()> = Mutex::new(());
+
+    /// Writing an executable and running it must not overlap another thread's fork: that child
+    /// inherits the open write descriptor until it execs, and the kernel answers ETXTBSY.
+    fn start(dir: &Path, name: &str, body: &str) -> (Opener, Child) {
+        let _forks = FORKS.lock().unwrap_or_else(PoisonError::into_inner);
         let path = dir.join(name);
-        let marker = dir.join("opened");
-        fs::write(
-            &path,
-            format!("#!/bin/bash\necho \"$1\" > '{}'\n", marker.display()),
-        )
-        .unwrap();
+        fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        Opener {
+        let opener = Opener {
             program: path.to_string_lossy().into_owned(),
             args: vec!["http://127.0.0.1:7341".into()],
-        }
+        };
+        let child = open(&opener).unwrap();
+        (opener, child)
     }
 
     #[test]
@@ -135,35 +140,29 @@ mod unix {
         let dir = tempfile::tempdir().unwrap();
         let odd = dir.path().join("my browser; touch pwned $(touch pwned)");
         fs::create_dir(&odd).unwrap();
-        let opener = opener_script(&odd, "open it");
-        assert!(open(&opener).unwrap().wait().unwrap().success());
+        let marker = odd.join("opened");
+        let (_, mut child) = start(
+            &odd,
+            "open it",
+            &format!("echo \"$1\" > '{}'", marker.display()),
+        );
+        assert!(child.wait().unwrap().success());
         assert_eq!(
-            fs::read_to_string(odd.join("opened")).unwrap(),
+            fs::read_to_string(&marker).unwrap(),
             "http://127.0.0.1:7341\n"
         );
         assert!(!odd.join("pwned").exists());
-    }
-
-    fn script_opener(dir: &std::path::Path, name: &str, body: &str) -> Opener {
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        Opener {
-            program: path.to_string_lossy().into_owned(),
-            args: vec!["http://127.0.0.1:7341".into()],
-        }
     }
 
     #[test]
     fn the_opener_runs_in_its_own_process_group() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("pgid");
-        let opener = script_opener(
+        let (_, mut child) = start(
             dir.path(),
             "record-group",
             &format!("ps -o pgid= -p $$ | tr -d ' ' > '{}'", marker.display()),
         );
-        let mut child = open(&opener).unwrap();
         let pid = child.id();
         assert!(child.wait().unwrap().success());
         let recorded: u32 = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
@@ -175,16 +174,14 @@ mod unix {
     #[test]
     fn an_opener_that_exits_zero_reports_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let opener = script_opener(dir.path(), "fine", "exit 0");
-        let child = open(&opener).unwrap();
+        let (opener, child) = start(dir.path(), "fine", "exit 0");
         assert_eq!(finish(&opener.program, child), None);
     }
 
     #[test]
     fn an_opener_that_exits_non_zero_is_reported_with_its_name_and_status() {
         let dir = tempfile::tempdir().unwrap();
-        let opener = script_opener(dir.path(), "broken-browser", "exit 3");
-        let child = open(&opener).unwrap();
+        let (opener, child) = start(dir.path(), "broken-browser", "exit 3");
         let report = finish(&opener.program, child).unwrap();
         assert!(report.contains("broken-browser"), "{report}");
         assert!(report.contains("exit status: 3"), "{report}");
@@ -194,8 +191,7 @@ mod unix {
     #[test]
     fn an_opener_killed_by_a_signal_is_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let opener = script_opener(dir.path(), "killed-browser", "kill -9 $$");
-        let child = open(&opener).unwrap();
+        let (opener, child) = start(dir.path(), "killed-browser", "kill -9 $$");
         let report = finish(&opener.program, child).unwrap();
         assert!(report.contains("killed-browser"), "{report}");
         assert!(report.contains("signal: 9"), "{report}");
@@ -207,6 +203,7 @@ mod unix {
             program: "/nonexistent/team-watch-browser".into(),
             args: vec![],
         };
+        let _forks = FORKS.lock().unwrap_or_else(PoisonError::into_inner);
         let error = open(&opener).unwrap_err().to_string();
         assert!(error.contains("/nonexistent/team-watch-browser"), "{error}");
     }
