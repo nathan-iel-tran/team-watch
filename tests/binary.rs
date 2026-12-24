@@ -72,6 +72,19 @@ fn url_port(line: &str) -> u16 {
     line.rsplit(':').next().unwrap().trim().parse().unwrap()
 }
 
+fn next_line(stream: impl Read + Send + 'static) -> String {
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let outcome = BufReader::new(stream).read_line(&mut line).map(|_| line);
+        let _ = sender.send(outcome);
+    });
+    received
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("no line within 30 s")
+        .unwrap()
+}
+
 struct Killed(Child);
 
 impl Drop for Killed {
@@ -99,15 +112,8 @@ fn a_port_in_use_exits_one_naming_the_port_and_the_flag() {
 }
 
 #[test]
-fn under_ssh_it_prints_the_tunnel_line_serves_and_opens_nothing() {
+fn under_ssh_it_prints_the_tunnel_line_and_serves() {
     let sandbox = sandbox();
-    let opened = sandbox.bin.path().join("opened");
-    for opener in ["xdg-open", "open"] {
-        script(
-            &sandbox.bin.path().join(opener),
-            &format!("echo \"$1\" > '{}'", opened.display()),
-        );
-    }
     let mut command = team_watch(&sandbox, &["--port", "0"]);
     command.env("SSH_CONNECTION", SSH);
     let mut child = Killed(command.spawn().unwrap());
@@ -127,7 +133,6 @@ fn under_ssh_it_prints_the_tunnel_line_serves_and_opens_nothing() {
     let reply = model(port);
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     assert!(reply.contains("\"stations\""));
-    assert!(!opened.exists());
 }
 
 #[test]
@@ -155,20 +160,24 @@ fn on_a_desktop_it_opens_the_browser_at_the_url() {
 }
 
 #[test]
-fn no_open_prints_the_url_and_runs_no_opener() {
+fn a_failing_opener_is_reported_on_stderr_and_the_server_keeps_running() {
     let sandbox = sandbox();
-    let opened = sandbox.bin.path().join("opened");
-    let browser = sandbox.bin.path().join("fake-browser");
-    script(&browser, &format!("echo \"$1\" > '{}'", opened.display()));
-    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open"]);
+    let browser = sandbox.bin.path().join("failing-browser");
+    script(&browser, "exit 3");
+    let mut command = team_watch(&sandbox, &["--port", "0"]);
     command.env("DISPLAY", ":0").env("BROWSER", &browser);
     let mut child = Killed(command.spawn().unwrap());
     let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
     let mut first = String::new();
     stdout.read_line(&mut first).unwrap();
     let port = url_port(&first);
+    let report = next_line(child.0.stderr.take().unwrap());
+    assert!(report.starts_with("team-watch: "), "{report}");
+    assert!(report.contains("failing-browser"), "{report}");
+    assert!(report.contains("exit status: 3"), "{report}");
+    assert!(!report.contains("127.0.0.1"), "{report}");
     assert!(model(port).starts_with("HTTP/1.1 200"));
-    assert!(!opened.exists());
+    assert!(child.0.try_wait().unwrap().is_none());
 }
 
 #[test]

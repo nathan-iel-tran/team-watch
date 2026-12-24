@@ -58,6 +58,10 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **WHEN** `--no-open` is given on a desktop
 - **THEN** no opener runs and the URL is printed
 
+#### Scenario: Opener fails
+- **WHEN** the opener cannot start, exits non-zero or cannot be waited for
+- **THEN** one line on stderr names the program and why (the exit status when it ran), never the URL, and the server keeps running with its exit code unchanged
+
 #### Scenario: No write routes
 - **WHEN** a `POST` is sent to any path
 - **THEN** the response is 405 and nothing runs

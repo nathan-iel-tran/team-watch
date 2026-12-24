@@ -21,7 +21,7 @@ The do-no-work software team runs unattended: a dispatcher on a timer, headless 
 - No desktop app wrapper (Tauri) in this change.
 
 ## Impact
-- Writes nothing, runs no `claude`, reads no logs. Processes it starts: `gh`, `team-status`, `team-schedule`, and the platform opener (`open`, `xdg-open`, `$BROWSER`, `cmd /c start`) once at launch unless `--no-open`.
+- Writes nothing, runs no `claude`, reads no logs. Processes it starts: `gh`, `team-status`, `team-schedule`, and the platform opener (`open`, `xdg-open`, `$BROWSER`, `rundll32 url.dll,FileProtocolHandler` on Windows) once at launch unless `--no-open`.
 - Network: listens on `127.0.0.1` only. It rejects requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding), serves a strict Content-Security-Policy, and exposes only `GET` routes.
 - GitHub cost per 60 s refresh: one scope search per owner (inside `team-status --scope-json`) and one GraphQL query per owner. Never one call per issue.
 - Needs `gh` logged in, do-no-work's team scripts on `PATH`, and the do-no-work companion change for scope and tick; without it those show `?`.

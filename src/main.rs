@@ -63,10 +63,11 @@ fn clock_source() -> Result<Now, String> {
 
 fn open_browser(opener: &launch::Opener) {
     match launch::open(opener) {
-        Ok(mut child) => {
+        Ok(child) => {
+            let program = opener.program.clone();
             thread::spawn(move || {
-                if let Err(e) = child.wait() {
-                    eprintln!("team-watch: browser opener: {e}");
+                if let Some(failure) = launch::finish(&program, child) {
+                    eprintln!("team-watch: {failure}");
                 }
             });
         }

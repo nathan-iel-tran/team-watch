@@ -113,7 +113,7 @@ mod unix {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    use team_watch::launch::{open, Opener};
+    use team_watch::launch::{finish, open, Opener};
 
     fn opener_script(dir: &std::path::Path, name: &str) -> Opener {
         let path = dir.join(name);
@@ -142,6 +142,63 @@ mod unix {
             "http://127.0.0.1:7341\n"
         );
         assert!(!odd.join("pwned").exists());
+    }
+
+    fn script_opener(dir: &std::path::Path, name: &str, body: &str) -> Opener {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        Opener {
+            program: path.to_string_lossy().into_owned(),
+            args: vec!["http://127.0.0.1:7341".into()],
+        }
+    }
+
+    #[test]
+    fn the_opener_runs_in_its_own_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("pgid");
+        let opener = script_opener(
+            dir.path(),
+            "record-group",
+            &format!("ps -o pgid= -p $$ | tr -d ' ' > '{}'", marker.display()),
+        );
+        let mut child = open(&opener).unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let recorded: u32 = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        let ours = unsafe { libc::getpgrp() } as u32;
+        assert_ne!(recorded, ours);
+        assert_eq!(recorded, pid);
+    }
+
+    #[test]
+    fn an_opener_that_exits_zero_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let opener = script_opener(dir.path(), "fine", "exit 0");
+        let child = open(&opener).unwrap();
+        assert_eq!(finish(&opener.program, child), None);
+    }
+
+    #[test]
+    fn an_opener_that_exits_non_zero_is_reported_with_its_name_and_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let opener = script_opener(dir.path(), "broken-browser", "exit 3");
+        let child = open(&opener).unwrap();
+        let report = finish(&opener.program, child).unwrap();
+        assert!(report.contains("broken-browser"), "{report}");
+        assert!(report.contains("exit status: 3"), "{report}");
+        assert!(!report.contains("127.0.0.1"), "{report}");
+    }
+
+    #[test]
+    fn an_opener_killed_by_a_signal_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let opener = script_opener(dir.path(), "killed-browser", "kill -9 $$");
+        let child = open(&opener).unwrap();
+        let report = finish(&opener.program, child).unwrap();
+        assert!(report.contains("killed-browser"), "{report}");
+        assert!(report.contains("signal: 9"), "{report}");
     }
 
     #[test]

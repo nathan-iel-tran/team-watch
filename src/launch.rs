@@ -64,13 +64,30 @@ pub fn plan(env: impl Fn(&str) -> Option<String>, port: u16, no_open: bool) -> P
     Plan { lines, open }
 }
 
-/// Starts the opener without waiting for it; the caller reaps the child.
+/// Starts the opener without waiting for it; the caller reaps the child with `finish`. On unix
+/// the opener gets its own process group, so a Ctrl-C or a closed terminal aimed at team-watch
+/// does not also kill a browser the opener runs in the foreground.
 pub fn open(opener: &Opener) -> io::Result<Child> {
-    Command::new(&opener.program)
+    let mut command = Command::new(&opener.program);
+    command
         .args(&opener.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", opener.program)))
+}
+
+/// Waits for the opener and describes how it failed: it exited non-zero, was killed, or could
+/// not be waited for. `None` when it exited 0. The text names the program and the status, never
+/// the URL.
+pub fn finish(program: &str, mut child: Child) -> Option<String> {
+    match child.wait() {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(format!("browser opener {program} failed: {status}")),
+        Err(e) => Some(format!("browser opener {program}: cannot wait for it: {e}")),
+    }
 }
