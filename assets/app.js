@@ -25,13 +25,18 @@
     handoff: "Handoff",
   };
   const KEYS = [
-    ["← → ↑ ↓", "move the selection along the loop"],
-    ["Enter", "focus this panel"],
-    ["o", "open the PR, else the issue, in a new tab"],
-    ["/", "filter by repo; Esc in the box clears the filter first"],
-    ["Esc", "clear the selection and panel, then the filter"],
-    ["?", "show or hide these keys"],
+    ["← → ↑ ↓", "move the selection along the loop", false],
+    ["Enter", "focus this panel", false],
+    ["o", "open the PR, else the issue, in a new tab", true],
+    ["/", "filter by repo; Esc in the box clears the filter first", true],
+    ["Esc", "clear the selection and panel, then the filter", false],
+    ["?", "show or hide these keys", true],
   ];
+  const CHARACTER_KEYS = new Set(["o", "/", "?"]);
+  const NON_TEXT_INPUT = new Set(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
+  const STORE_KEY = "team-watch.shortcuts";
+  const SHORTCUTS_HINT =
+    "o, / and ? work from anywhere on the page, but not while you type in a field. Turn them off if voice or speech input sends those characters to the page. Arrows, Enter and Esc stay on.";
   const NO_TITLE = "Title unavailable";
   const BOARD_CONTROL =".board [data-job], .board [data-more]";
   const LINK = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
@@ -51,6 +56,9 @@
     sel: null,
     view: "overview",
     helpFrom: "overview",
+    helpOpener: null,
+    shortcuts: true,
+    unsaved: null,
     list: null,
     filter: "",
     shown: null,
@@ -464,10 +472,31 @@
     return [el("h2", "panel-title", `${STATION_LABELS[name]} · ${jobs.length} job${jobs.length === 1 ? "" : "s"}`), list];
   }
 
+  function shortcutSetting() {
+    const box = el("input");
+    box.type = "checkbox";
+    box.id = "shortcuts";
+    box.checked = state.shortcuts;
+    box.setAttribute("aria-labelledby", "shortcuts-name");
+    box.setAttribute("aria-describedby", state.unsaved ? "shortcuts-hint shortcuts-fault" : "shortcuts-hint");
+    const name = el("span", "setting-name", "Single-key shortcuts");
+    name.id = "shortcuts-name";
+    const hint = el("span", "setting-hint", SHORTCUTS_HINT);
+    hint.id = "shortcuts-hint";
+    const label = el("label", "setting");
+    label.append(box, name, hint);
+    if (state.unsaved) {
+      const fault = el("span", "setting-fault", `Not saved (${state.unsaved}). The choice lasts until you reload.`);
+      fault.id = "shortcuts-fault";
+      label.append(fault);
+    }
+    return label;
+  }
+
   function panelHelp() {
     const list = el("dl", "facts keys");
-    for (const [key, what] of KEYS) fact(list, key, what);
-    return [el("h2", "panel-title", "Keys"), list];
+    for (const [key, what, character] of KEYS) fact(list, key, character && !state.shortcuts ? `${what} · off` : what);
+    return [el("h2", "panel-title", "Keys"), list, shortcutSetting()];
   }
 
   function panelOverview(model) {
@@ -483,7 +512,7 @@
       warn.append(...warnings.map((w) => el("li", "", w)));
       out.push(el("h3", "panel-sub", `${warnings.length} warning${warnings.length === 1 ? "" : "s"}`), warn);
     }
-    out.push(el("p", "empty", "Click a job, or use the arrow keys. ? lists the keys."));
+    out.push(el("p", "empty", "Click a job, or use the arrow keys. The Keys button lists the keys."));
     return out;
   }
 
@@ -499,6 +528,9 @@
     panel.replaceChildren(...(open ? [close] : []), ...views[state.view]());
     panel.dataset.open = String(open);
     panel.scrollTop = keep;
+    const keysButton = $("#keys-button");
+    keysButton.disabled = false;
+    keysButton.setAttribute("aria-expanded", String(state.view === "help"));
   }
 
   const quote = (v) => CSS.escape(v);
@@ -507,6 +539,7 @@
   function focusToken() {
     const a = document.activeElement;
     if (!a || resting(a) || a.id === "panel" || a.id === "filter") return null;
+    if (a.id === "shortcuts") return "#shortcuts";
     if (a.dataset.job) return jobSelector(a.dataset.job);
     if (a.dataset.listJob) return `[data-list-job="${quote(a.dataset.listJob)}"]`;
     if (a.dataset.more) return `[data-more="${quote(a.dataset.more)}"]`;
@@ -525,6 +558,7 @@
   }
 
   function anchorSelector() {
+    if (state.view === "help" && state.helpOpener) return state.helpOpener;
     const view = state.view === "help" ? state.helpFrom : state.view;
     if (view === "list") return `[data-more="${quote(state.list)}"]`;
     const entry = entries(state.model).find((e) => e.key === state.sel);
@@ -780,13 +814,44 @@
     if (url) window.open(url, "_blank", "noopener,noreferrer");
   }
 
-  function toggleHelp() {
+  function toggleHelp(opener = null) {
     if (state.view === "help") state.view = state.helpFrom;
     else {
       state.helpFrom = state.view;
+      state.helpOpener = opener;
       state.view = "help";
     }
     repaint();
+  }
+
+  function pressKeysButton() {
+    const opening = state.view !== "help";
+    toggleHelp("#keys-button");
+    if (opening) $("#panel").focus();
+  }
+
+  function readShortcuts() {
+    try {
+      return localStorage.getItem(STORE_KEY) !== "off";
+    } catch (error) {
+      state.unsaved = error.message;
+      return true;
+    }
+  }
+
+  function saveShortcuts(on) {
+    try {
+      localStorage.setItem(STORE_KEY, on ? "on" : "off");
+      state.unsaved = null;
+    } catch (error) {
+      state.unsaved = error.message;
+    }
+  }
+
+  function typing(node) {
+    if (node instanceof HTMLInputElement) return !NON_TEXT_INPUT.has(node.type);
+    if (node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) return true;
+    return node instanceof HTMLElement && node.isContentEditable;
   }
 
   function escape() {
@@ -810,7 +875,7 @@
   function onKey(event) {
     if (event.metaKey || event.ctrlKey || event.altKey || !state.model) return;
     if (event.target === filterBox) return onFilterKey(event);
-    if (event.target instanceof HTMLInputElement) return;
+    if (typing(event.target)) return;
     const keys = {
       ArrowRight: () => move(1),
       ArrowDown: () => move(1),
@@ -832,12 +897,20 @@
       return $("#panel").focus();
     }
     const run = keys[event.key];
-    if (!run) return;
+    if (!run || (CHARACTER_KEYS.has(event.key) && !state.shortcuts)) return;
     event.preventDefault();
     run();
   }
 
+  function onChange(event) {
+    if (event.target.id !== "shortcuts") return;
+    state.shortcuts = event.target.checked;
+    saveShortcuts(state.shortcuts);
+    repaint();
+  }
+
   function onClick(event) {
+    if (event.target.closest("#keys-button")) return pressKeysButton();
     const hit = event.target.closest("[data-job], [data-more], [data-list-job], .close");
     if (!hit) return;
     if (hit.dataset.job) select(hit.dataset.job);
@@ -859,11 +932,14 @@
 
   document.addEventListener("keydown", onKey);
   document.addEventListener("click", onClick);
+  document.addEventListener("change", onChange);
   document.addEventListener("focusin", onFocusIn);
   filterBox.addEventListener("input", () => {
     state.filter = filterBox.value.trim().toLowerCase();
     repaint();
   });
+
+  state.shortcuts = readShortcuts();
 
   const data = document.getElementById("model-data");
   if (data) startSnapshot(data);
