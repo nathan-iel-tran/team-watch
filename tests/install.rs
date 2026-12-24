@@ -7,6 +7,7 @@ const INSTALL_COMMAND: &str = "cargo install --locked --path .";
 const MISSING_CARGO: &str = "team-watch install: cargo not found. Install Rust from https://rustup.rs, open a new terminal, then run this installer again.";
 const LANDED: &str =
     "team-watch installed in $bin (cargo's default; an install.root in your cargo config moves it).";
+const LANDED_ROOT: &str = "team-watch installed in $bin (from CARGO_INSTALL_ROOT).";
 const NOT_ON_PATH: &str = "team-watch is not on your PATH. Add $bin to it.";
 const SHADOWED: &str = "team-watch on your PATH is $found, not the one just installed in $bin. Put $bin before it on your PATH.";
 const RUN_HINT: &str = "Run team-watch to start it, or team-watch --help for the flags.";
@@ -68,6 +69,15 @@ fn fill(template: &str, found: Option<&Path>, bin: &Path) -> String {
     template
         .replace("$found", &found)
         .replace("$bin", &bin.display().to_string())
+}
+
+fn assert_quiet_install(label: &str, output: &Output, bin: &Path) {
+    assert_eq!(output.status.code(), Some(0), "{label}: {}", stderr(output));
+    assert_eq!(
+        stdout(output).lines().collect::<Vec<_>>(),
+        [fill(LANDED, None, bin).as_str(), RUN_HINT],
+        "{label}: exactly where it landed and how to run it"
+    );
 }
 
 struct Sandbox {
@@ -180,7 +190,7 @@ fn both_installers_report_where_it_landed_and_how_to_run_it() {
         ("install.ps1", "Get-Command team-watch"),
     ] {
         let text = read(file);
-        for line in [LANDED, NOT_ON_PATH, SHADOWED, RUN_HINT, probe] {
+        for line in [LANDED, LANDED_ROOT, NOT_ON_PATH, SHADOWED, RUN_HINT, probe] {
             assert!(text.contains(line), "{file} does not hold {line:?}");
         }
         for var in ["CARGO_INSTALL_ROOT", "CARGO_HOME"] {
@@ -425,8 +435,7 @@ mod run {
             .command(&[sandbox.fake.path(), &sandbox.bin()])
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert!(!stdout(&output).contains("PATH"), "{}", stdout(&output));
+        assert_quiet_install("install.sh", &output, &sandbox.bin());
     }
 
     #[test]
@@ -441,7 +450,22 @@ mod run {
             .command(&[sandbox.fake.path(), &alias])
             .output()
             .unwrap();
-        assert!(!stdout(&output).contains("PATH"), "{}", stdout(&output));
+        assert_quiet_install("install.sh", &output, &sandbox.bin());
+    }
+
+    #[test]
+    fn it_does_not_nag_when_a_parent_of_the_bin_directory_is_a_symlink() {
+        let sandbox = Sandbox::new();
+        sandbox.fake_cargo(0);
+        put_tool(&sandbox.bin());
+        let links = tempfile::tempdir().unwrap();
+        let alias = links.path().join("dot-cargo");
+        symlink(sandbox.cargo_home.path(), &alias).unwrap();
+        let output = sandbox
+            .command(&[sandbox.fake.path(), &alias.join("bin")])
+            .output()
+            .unwrap();
+        assert_quiet_install("install.sh", &output, &sandbox.bin());
     }
 
     #[test]
@@ -472,7 +496,7 @@ mod run {
             .command(&[sandbox.fake.path(), other.path()])
             .output()
             .unwrap();
-        assert!(!stdout(&output).contains("PATH"), "{}", stdout(&output));
+        assert_quiet_install("install.sh", &output, &sandbox.bin());
     }
 
     #[test]
@@ -485,7 +509,14 @@ mod run {
             .output()
             .unwrap();
         let out = stdout(&output);
-        assert!(out.contains("/opt/tw-root/bin"), "{out}");
+        assert!(
+            out.contains(&fill(LANDED_ROOT, None, Path::new("/opt/tw-root/bin"))),
+            "{out}"
+        );
+        assert!(
+            !out.contains("install.root"),
+            "the env var wins over a cargo config install.root, so no hint about it: {out}"
+        );
         assert!(
             !out.contains(&sandbox.cargo_home.path().display().to_string()),
             "{out}"
@@ -567,23 +598,62 @@ mod powershell {
             .find(|file| file.is_file())
     }
 
+    fn pick_shells(
+        names: &[&str],
+        required: Option<&str>,
+        find: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Result<Vec<PathBuf>, String> {
+        let found: Vec<PathBuf> = names.iter().copied().filter_map(find).collect();
+        if required.is_some() && found.is_empty() {
+            return Err(format!(
+                "TEAM_WATCH_REQUIRE_PWSH=1 but none of {names:?} is on PATH"
+            ));
+        }
+        Ok(found)
+    }
+
     fn shells() -> Vec<PathBuf> {
         let names: &[&str] = if cfg!(windows) {
             &["pwsh.exe", "powershell.exe"]
         } else {
             &["pwsh"]
         };
-        let found: Vec<PathBuf> = names.iter().copied().filter_map(on_path).collect();
+        let must_run = if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "pwsh"
+        };
+        let required =
+            (std::env::var("TEAM_WATCH_REQUIRE_PWSH").as_deref() == Ok("1")).then_some(must_run);
+        let found = pick_shells(names, required, on_path).unwrap_or_else(|e| panic!("{e}"));
         if found.is_empty() {
-            assert!(
-                std::env::var("TEAM_WATCH_REQUIRE_PWSH").as_deref() != Ok("1"),
-                "TEAM_WATCH_REQUIRE_PWSH=1 but no PowerShell is on PATH"
-            );
             eprintln!(
                 "SKIPPED: no pwsh on PATH, so install.ps1 was not executed (CI requires it with TEAM_WATCH_REQUIRE_PWSH=1)"
             );
         }
         found
+    }
+
+    #[test]
+    fn a_required_windows_powershell_is_not_replaced_by_pwsh() {
+        let only_pwsh = |name: &str| (name == "pwsh.exe").then(|| PathBuf::from("C:/pwsh.exe"));
+        let windows = ["pwsh.exe", "powershell.exe"];
+        let err = pick_shells(&windows, Some("powershell.exe"), only_pwsh).unwrap_err();
+        assert!(err.contains("powershell.exe"), "{err}");
+        assert_eq!(
+            pick_shells(&windows, None, only_pwsh).unwrap(),
+            [PathBuf::from("C:/pwsh.exe")]
+        );
+    }
+
+    #[test]
+    fn a_missing_pwsh_fails_only_when_required() {
+        let none = |_: &str| None;
+        assert!(pick_shells(&["pwsh"], Some("pwsh"), none).is_err());
+        assert_eq!(
+            pick_shells(&["pwsh"], None, none).unwrap(),
+            Vec::<PathBuf>::new()
+        );
     }
 
     impl Sandbox {
@@ -684,17 +754,7 @@ mod powershell {
                 .pwsh(&shell, &[sandbox.fake.path(), &sandbox.bin()])
                 .output()
                 .unwrap();
-            assert_eq!(
-                output.status.code(),
-                Some(0),
-                "{shell:?}: {}",
-                stderr(&output)
-            );
-            assert!(
-                !stdout(&output).contains("PATH"),
-                "{shell:?}: {}",
-                stdout(&output)
-            );
+            assert_quiet_install(&format!("{shell:?}"), &output, &sandbox.bin());
         }
     }
 
@@ -729,11 +789,7 @@ mod powershell {
                 .pwsh(&shell, &[sandbox.fake.path(), other.path()])
                 .output()
                 .unwrap();
-            assert!(
-                !stdout(&output).contains("PATH"),
-                "{shell:?}: {}",
-                stdout(&output)
-            );
+            assert_quiet_install(&format!("{shell:?}"), &output, &sandbox.bin());
         }
     }
 
@@ -750,7 +806,14 @@ mod powershell {
                 .unwrap();
             let out = stdout(&output);
             let bin = install_root.path().join("bin");
-            assert!(out.contains(&fill(LANDED, None, &bin)), "{shell:?}: {out}");
+            assert!(
+                out.contains(&fill(LANDED_ROOT, None, &bin)),
+                "{shell:?}: {out}"
+            );
+            assert!(
+                !out.contains("install.root"),
+                "{shell:?}: the env var wins over a cargo config install.root, so no hint about it: {out}"
+            );
             assert!(
                 !out.contains(&sandbox.cargo_home.path().display().to_string()),
                 "{shell:?}: {out}"
@@ -901,11 +964,26 @@ mod powershell {
                 .pwsh(&shell, &[sandbox.fake.path(), &alias])
                 .output()
                 .unwrap();
-            assert!(
-                !stdout(&output).contains("PATH"),
-                "{shell:?}: {}",
-                stdout(&output)
-            );
+            assert_quiet_install(&format!("{shell:?}"), &output, &sandbox.bin());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_does_not_nag_when_a_parent_of_the_bin_directory_is_a_symlink() {
+        use std::os::unix::fs::symlink;
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            put_tool(&sandbox.bin());
+            let links = tempfile::tempdir().unwrap();
+            let alias = links.path().join("dot-cargo");
+            symlink(sandbox.cargo_home.path(), &alias).unwrap();
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path(), &alias.join("bin")])
+                .output()
+                .unwrap();
+            assert_quiet_install(&format!("{shell:?}"), &output, &sandbox.bin());
         }
     }
 

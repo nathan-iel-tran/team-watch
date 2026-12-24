@@ -56,6 +56,8 @@ fn the_readme_holds_no_statement_the_code_has_outgrown() {
         "planned v1",
         "Sources and model are built",
         "newest librarian and miner JSON",
+        "Groups 1 to 6",
+        "is a change in that repo",
     ] {
         assert!(!text.contains(stale), "README still says {stale:?}");
     }
