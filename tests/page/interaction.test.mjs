@@ -194,6 +194,113 @@ describe("phone width", () => {
   });
 });
 
+const active = (page) =>
+  page.evaluate(() => {
+    const a = document.activeElement;
+    if (a === document.body) return "body";
+    if (a.dataset.job) return `job ${a.dataset.job}`;
+    if (a.dataset.more) return `more ${a.dataset.more}`;
+    return a.id || `${a.tagName.toLowerCase()}.${a.className}`;
+  });
+
+describe("focus when the panel closes", () => {
+  const { url } = snapshot("healthy");
+
+  it("returns to the job after Enter moved focus into the panel and Escape closed it", async () => {
+    const { page, context } = await open(browser, url);
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    assert.equal(await active(page), "panel");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+    assert.equal(await active(page), "job example-owner/app#10");
+    await context.close();
+  });
+
+  it("returns to the job when Escape is pressed on a control inside the panel", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="review"] [data-job]');
+    await page.focus("#panel a.btn");
+    await page.keyboard.press("Escape");
+    assert.equal(await active(page), "job example-owner/web#4");
+    await context.close();
+  });
+
+  it("returns to the job when the Close button is pressed with the keyboard", async () => {
+    const { page, context } = await open(browser, url, { width: 390, height: 844 });
+    await page.click('[data-station="review"] [data-job]');
+    await page.focus("#panel .close");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+    assert.equal(await active(page), "job example-owner/web#4");
+    await context.close();
+  });
+
+  it("returns to the job when the Close button is clicked", async () => {
+    const { page, context } = await open(browser, url, { width: 390, height: 844 });
+    await page.click('[data-station="engineers"] [data-job]');
+    await page.click("#panel .close");
+    assert.equal(await active(page), "job example-owner/app#1");
+    await context.close();
+  });
+
+  it("leaves focus alone when the user has moved it to another job", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="review"] [data-job]');
+    await page.focus('[data-station="shipped"] [data-job]');
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+    assert.equal(await active(page), "job example-owner/web#5");
+    await context.close();
+  });
+
+  it("returns to the selected job when focus was nowhere, and not before it closes", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="review"] [data-job]');
+    await page.click("h1");
+    assert.equal(await active(page), "body");
+    await page.keyboard.press("Escape");
+    assert.equal(await active(page), "job example-owner/web#4");
+    await context.close();
+  });
+});
+
+describe("focus around the overflow list", () => {
+  const { url } = snapshot("busy");
+
+  it("returns to the +n button when the list is closed", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="intake"] .more');
+    await page.focus("#panel .close");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+    assert.equal(await active(page), "more intake");
+    await context.close();
+  });
+
+  it("parks focus on the panel after a pick, then returns to that job's pill when it is on the line", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="intake"] .more');
+    await page.click('#panel [data-list-job="example-owner/app#100"]');
+    assert.equal(await active(page), "panel");
+    await page.keyboard.press("Escape");
+    assert.equal(await active(page), "job example-owner/app#100");
+    await context.close();
+  });
+
+  it("returns to the +n button after a pick of a job that has no pill", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="intake"] .more');
+    await page.focus('#panel [data-list-job="example-owner/app#105"]');
+    await page.keyboard.press("Enter");
+    assert.equal(await active(page), "panel");
+    assert.match(await panelText(page), /example-owner\/app #105/);
+    await page.keyboard.press("Escape");
+    assert.equal(await active(page), "more intake");
+    await context.close();
+  });
+});
+
 describe("live updates", () => {
   const model = once("healthy");
   const clone = () => structuredClone(model);
@@ -267,6 +374,42 @@ describe("live updates", () => {
       fake.send({ ...next, now: "2026-12-16T21:00:10Z" });
       await page.waitForTimeout(200);
       assert.deepEqual(await animated(page), [], "an unchanged update animates nothing");
+    });
+  });
+
+  it("does not take focus on an update while the panel is open and focus is nowhere", async () => {
+    await session(async ({ page, fake }) => {
+      await page.click('[data-station="review"] [data-job]');
+      await page.click("h1");
+      const next = clone();
+      next.now = "2026-12-16T21:00:05Z";
+      fake.send(next);
+      await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+      assert.equal(await active(page), "body");
+    });
+  });
+
+  it("keeps focus on the PR link in the panel across an update", async () => {
+    await session(async ({ page, fake }) => {
+      await page.click('[data-station="review"] [data-job]');
+      await page.focus("#panel dd a");
+      const next = clone();
+      next.now = "2026-12-16T21:00:05Z";
+      fake.send(next);
+      await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+      assert.equal(await page.evaluate(() => document.activeElement.matches("#panel dd a")), true);
+    });
+  });
+
+  it("parks focus on the panel when the control it was on goes away", async () => {
+    await session(async ({ page, fake }) => {
+      await page.click('[data-station="review"] [data-job]');
+      await page.focus("#panel a.btn");
+      const next = clone();
+      next.stations.review.jobs = [];
+      fake.send(next);
+      await page.waitForFunction(() => !document.querySelector('[data-station="review"] [data-job]'));
+      assert.equal(await active(page), "panel");
     });
   });
 

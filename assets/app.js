@@ -49,6 +49,7 @@
     list: null,
     filter: "",
     placed: null,
+    anchor: null,
   };
 
   const safeUrl = (url) => (typeof url === "string" && LINK.test(url) ? url : null);
@@ -492,17 +493,46 @@
     panel.scrollTop = keep;
   }
 
+  const quote = (v) => v.replace(/["\\]/g, "\\$&");
+  const jobSelector = (key) => `[data-job="${quote(key)}"]`;
+
   function focusToken() {
     const a = document.activeElement;
     if (!a || a === document.body || a.id === "panel" || a.id === "filter") return null;
-    const quote = (v) => v.replace(/["\\]/g, "\\$&");
-    if (a.dataset.job) return `[data-job="${quote(a.dataset.job)}"]`;
+    if (a.dataset.job) return jobSelector(a.dataset.job);
     if (a.dataset.listJob) return `[data-list-job="${quote(a.dataset.listJob)}"]`;
     if (a.dataset.more) return `[data-more="${quote(a.dataset.more)}"]`;
     if (a.classList.contains("close")) return "#panel .close";
     if (a.classList.contains("btn")) return "#panel a.btn";
+    if (a.tagName === "A" && a.closest("#panel dd")) return "#panel dd a";
     return null;
   }
+
+  function focusPlace() {
+    const panel = $("#panel");
+    const a = document.activeElement;
+    if (a === panel) return "panel";
+    if (panel.contains(a)) return "inside";
+    return a === document.body ? "nowhere" : "elsewhere";
+  }
+
+  function anchorSelector() {
+    if (state.view === "list") return `[data-more="${quote(state.list)}"]`;
+    const entry = entries(state.model).find((e) => e.key === state.sel);
+    if (!entry) return null;
+    const pill = jobSelector(entry.key);
+    return $(pill) ? pill : `[data-more="${quote(entry.station)}"]`;
+  }
+
+  function settleFocus(place, wasOpen) {
+    const open = state.view !== "overview";
+    if (open && place === "inside" && document.activeElement === document.body) {
+      $("#panel").focus({ preventScroll: true });
+    }
+    if (!open && wasOpen && place !== "elsewhere" && state.anchor) $(state.anchor)?.focus();
+    state.anchor = open ? anchorSelector() : null;
+  }
+
 
   function placements(model) {
     const map = new Map();
@@ -535,6 +565,8 @@
   function paintAll() {
     const model = state.model;
     const token = focusToken();
+    const place = focusPlace();
+    const wasOpen = $("#panel").dataset.open === "true";
     const before = state.placed ? rectsOfJobs() : null;
     root.dataset.conn = state.conn;
     const { stations } = model;
@@ -557,6 +589,7 @@
     const busy = stations.engineers.slots.some((s) => s.job);
     root.dataset.active = chosen ? chosen.station : busy ? "engineers" : "";
     if (token) $(token)?.focus({ preventScroll: true });
+    settleFocus(place, wasOpen);
     const placed = placements(model);
     if (before && state.conn !== "snapshot") animateChanges(before, state.placed, placed);
     state.placed = placed;
@@ -693,7 +726,7 @@
     const active = document.activeElement;
     const follow = active === document.body || active.dataset.job !== undefined;
     select(visible[to].key);
-    const target = follow && $(`[data-job="${visible[to].key}"]`);
+    const target = follow && $(jobSelector(visible[to].key));
     if (target) target.focus();
   }
 
