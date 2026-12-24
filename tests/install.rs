@@ -263,7 +263,11 @@ fn install_ps1_is_strict_and_finds_its_own_directory() {
     let text = read("install.ps1");
     assert!(text.contains("Set-StrictMode -Version Latest"));
     assert!(text.contains("$ErrorActionPreference = 'Stop'"));
-    assert!(text.contains("$PSScriptRoot"));
+    assert!(text.contains("$PSCommandPath"));
+    assert!(
+        text.contains("ResolveLinkTarget"),
+        "a symlinked script finds its target"
+    );
     assert!(
         text.contains("Pop-Location"),
         "the caller's directory is restored"
