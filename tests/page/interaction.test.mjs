@@ -109,6 +109,16 @@ describe("selection and the detail panel", () => {
     await context.close();
   });
 
+  it("Enter focuses the panel when the board background holds focus", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="review"] [data-job]');
+    await page.click('[data-station="miner"] .note');
+    assert.equal(await active(page), "main.board");
+    await page.keyboard.press("Enter");
+    assert.equal(await active(page), "panel");
+    await context.close();
+  });
+
   it("o opens the PR, else the issue, in a new tab", async () => {
     const { page, context } = await open(browser, url);
     await page.click('[data-station="review"] [data-job]');
@@ -538,6 +548,21 @@ describe("focus when the control that had it disappears", () => {
       next.stations.review.jobs = [];
       await applied(page, fake, next);
       assert.equal(await active(page), "main.board");
+    });
+  });
+
+  it("lets the arrow keys take focus to a job and Enter reach the panel after focus parked on the board", async () => {
+    await serving(clone(), async ({ page, fake }) => {
+      await page.focus('[data-station="review"] [data-job]');
+      const next = clone();
+      next.stations.review.jobs = [];
+      await applied(page, fake, next);
+      assert.equal(await active(page), "main.board");
+      await page.keyboard.press("ArrowRight");
+      assert.deepEqual(await selected(page), ["example-owner/app#10"]);
+      assert.equal(await active(page), "job example-owner/app#10");
+      await page.keyboard.press("Enter");
+      assert.equal(await active(page), "panel");
     });
   });
 

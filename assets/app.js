@@ -37,6 +37,7 @@
   const root = document.querySelector(".app");
   const $ = (selector, scope = document) => scope.querySelector(selector);
   const station = (name) => $(`[data-station="${name}"]`);
+  const resting = (node) => node === document.body || node === $(".board");
 
   const state = {
     model: null,
@@ -502,7 +503,7 @@
 
   function focusToken() {
     const a = document.activeElement;
-    if (!a || a === document.body || a.id === "panel" || a.id === "filter") return null;
+    if (!a || resting(a) || a.id === "panel" || a.id === "filter") return null;
     if (a.dataset.job) return jobSelector(a.dataset.job);
     if (a.dataset.listJob) return `[data-list-job="${quote(a.dataset.listJob)}"]`;
     if (a.dataset.more) return `[data-more="${quote(a.dataset.more)}"]`;
@@ -517,7 +518,7 @@
     const a = document.activeElement;
     if (a === panel) return "panel";
     if (panel.contains(a)) return "inside";
-    return a === document.body || a === $(".board") ? "nowhere" : "elsewhere";
+    return resting(a) ? "nowhere" : "elsewhere";
   }
 
   function anchorSelector() {
@@ -760,7 +761,7 @@
     const at = visible.findIndex((e) => e.key === state.sel);
     const to = at < 0 ? (step > 0 ? 0 : visible.length - 1) : Math.min(visible.length - 1, Math.max(0, at + step));
     const active = document.activeElement;
-    const follow = active === document.body || active.dataset.job !== undefined;
+    const follow = resting(active) || active.dataset.job !== undefined;
     select(visible[to].key);
     const target = follow && $(jobSelector(visible[to].key));
     if (!target) return;
@@ -818,7 +819,7 @@
       },
     };
     const onPill = event.target.dataset && event.target.dataset.job === state.sel;
-    if (event.key === "Enter" && state.sel && (onPill || event.target === document.body)) {
+    if (event.key === "Enter" && state.sel && (onPill || resting(event.target))) {
       event.preventDefault();
       return $("#panel").focus();
     }
