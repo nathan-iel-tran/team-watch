@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>team-watch: planned v1 architecture</title>
+<title>team-watch: v1 architecture</title>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 :root { --color-paper: #1C1B19; --color-ink: #E8E5E1; --color-muted: #C4BFB8; }
@@ -18,15 +18,15 @@ svg { width: 100%; min-width: 1000px; display: block; }
 </head>
 <body>
 <div class="frame">
-<p class="eyebrow">architecture · team-watch · planned v1, only the scaffold is merged</p>
-<h1>team-watch: planned v1 architecture</h1>
+<p class="eyebrow">architecture · team-watch · v1</p>
+<h1>team-watch: v1 architecture</h1>
 <div class="diagram-container">
 <svg viewBox="0 0 1000 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-dark-title architecture-dark-desc">
-<title id="architecture-dark-title">team-watch: planned v1 architecture</title>
+<title id="architecture-dark-title">team-watch: v1 architecture</title>
 <desc id="architecture-dark-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a std-only HTTP/1.1 server on 127.0.0.1:7341 serves GET-only routes behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
 <defs><marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#C4BFB8"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#D06A4C"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#6B8B9E"/></marker></defs>
 <rect width="100%" height="100%" fill="#1C1B19"/>
-<text x="20" y="24" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.14em">PLANNED V1 · ONLY THE SCAFFOLD IS MERGED · FROM OPENSPEC FEAT-1-FACTORY-VIEW</text>
+<text x="20" y="24" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.14em">V1 · FROM OPENSPEC FEAT-1-FACTORY-VIEW</text>
 <rect x="20" y="48" width="960" height="368" rx="8" fill="rgba(232,229,225,0.02)" stroke="rgba(232,229,225,0.10)" stroke-width="0.8"/>
 <rect x="36" y="52" width="268" height="12" rx="2" fill="#1C1B19"/><text x="170" y="61" fill="#9A9590" font-size="7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle" letter-spacing="0.14em">TEAM-WATCH · ONE RUST BINARY · READS, NEVER ACTS</text>
 <path d="M236,124 H256 Q264,124 264,132 V195 Q264,203 272,203 H292" fill="none" stroke="#C4BFB8" stroke-width="1.2" marker-end="url(#arrow)"/>

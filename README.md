@@ -1,13 +1,13 @@
 # team-watch
-Live terminal view of the do-no-work software team: every job from every repo moving through the team loop.
+Live local web view of the do-no-work software team: every job from every repo moving through the team loop. One Rust binary serves a read-only page on `127.0.0.1` and opens your browser.
 
 ## Status
-Sources and model are built. `team-watch --once` runs each collector once, prints the model as JSON and exits 0, or 1 when a source failed (the JSON is still printed), or 2 with a message on stderr when it cannot run at all (a bad `TEAM_WATCH_NOW`, no host time zone, stdout unwritable). `TEAM_WATCH_NOW` (RFC 3339) fixes the clock for tests. `team-watch --snapshot <file>` does the same and writes one self-contained HTML page of the model (no server, no network) instead of printing JSON. The file is overwritten if it exists, and it holds your repo names, issue titles and PR links, so treat it as private when your repos are. It exits 1 when a source failed and names each failed source on stderr, or 2 with a message on stderr when it cannot write the file. The page is the flow line. Keys: arrows move the selection, `Enter` focuses the detail panel, `o` opens the PR (else the issue), `/` filters by repo, `Esc` clears the selection and panel and, pressed again, the filter (inside the filter box it clears the filter first), `?` shows or hides the keys. `o`, `/` and `?` do nothing while you type in a text field, and the `Single-key shortcuts` checkbox in the keys view turns all three off (it is on by default and kept in the browser's `localStorage`); the `Keys` and `Filter` buttons in the footer open that view and the repo filter without a character key. Arrows, `Enter` and `Esc` are not affected. See `openspec/changes/feat-1-factory-view/`.
+Groups 1 to 6 of `openspec/changes/feat-1-factory-view/` are built: the sources, the model, the server, the flow-line page, `--once`, `--snapshot` and the installers. Group 7, the do-no-work commands it reads, is a change in that repo.
 
 ## Install
 From a checkout, with Rust installed ([rustup.rs](https://rustup.rs)):
 - Linux, macOS: `./install.sh`
-- Windows, PowerShell: `.\install.ps1`
+- Windows, PowerShell: `powershell -ExecutionPolicy Bypass -File .\install.ps1`, or `pwsh -File .\install.ps1`. A plain `.\install.ps1` is refused on a stock Windows client, where the default execution policy blocks scripts.
 
 Both run `cargo install --locked --path .` from the repo root, whatever your current directory, then say where the binary landed and whether that directory is on your `PATH`. With no `cargo` on `PATH` they print where to get Rust (https://rustup.rs) and exit 1. They make no network call of their own, never use `sudo` and never pipe a download into a shell; cargo itself fetches the crates pinned in `Cargo.lock`.
 
@@ -29,7 +29,7 @@ Run that on your own machine and open `http://127.0.0.1:<port>` there. `<host>` 
 - `--port <n>`: port to serve on, default 7341. A port in use exits 1 and names it; `--port 0` picks a free one.
 - `--no-open`: print the URL and open nothing.
 - `--once`: run each collector once, print the model as JSON, exit 0, or 1 when any source failed (the JSON is still printed), or 2 with a message on stderr and no JSON when it cannot run at all (a bad `TEAM_WATCH_NOW`, no host time zone, stdout unwritable). Cannot be combined with `--snapshot`.
-- `--snapshot <file>`: the same collection, written as one self-contained HTML page (no server, no network). Overwrites the file; exits like `--once` and names each failed source on stderr. The file holds your repo names, issue titles and PR links, so treat it as private when your repos are.
+- `--snapshot <file>`: the same collection, written as one self-contained HTML page (no server, no network). Overwrites the file; exits like `--once` and names each failed source on stderr, and exits 2 with a message on stderr when it cannot write the file. The file holds your repo names, issue titles and PR links, so treat it as private when your repos are.
 - `--help`, `--version`.
 
 Environment: `BROWSER` names the program that opens the page (the program only, run directly with the URL as its one argument, never through a shell; otherwise `open` on macOS, `xdg-open` on Linux and `rundll32 url.dll,FileProtocolHandler` on Windows; an opener that fails to start or exits non-zero is reported on one stderr line with the program and why, and the server keeps running); `TEAM_CONFIG_DIR` and `TEAM_STATE_DIR` move the do-no-work directories (below); `TEAM_WATCH_NOW` (RFC 3339) fixes the clock, which is how the tests and the screenshots are made; `TZ` sets the host zone used for "today".
@@ -39,7 +39,8 @@ Environment: `BROWSER` names the program that opens the page (the program only, 
 - `Enter`: focus the detail panel.
 - `o`: open the PR, else the issue, in a new tab (only `https://github.com/<owner>/<repo>/(issues|pull)/<n>` is ever opened or linked).
 - `/`: filter by repo.
-- `Esc`: clear the selection, the filter and the panel; `?` shows or hides the key list.
+- `Esc`: clear the selection and close the panel; with nothing selected it clears the repo filter (inside the filter box it does at once).
+- `?`: show or hide the key list.
 
 ## Data sources
 Four sources, each with its own fetch time and last error. A failed source keeps its last good data and shows the stations that depend on it as `?` with the reason in the panel; nothing is drawn as empty because of an error.
@@ -71,7 +72,7 @@ Both are a `--snapshot` of the fake `team-status`, `team-schedule` and `gh` the 
 ## Architecture
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
-  <img alt="team-watch planned v1 architecture (only the scaffold is merged): inside one Rust binary that reads and never acts, a local collector every 5 seconds runs team-status --json and reads the newest librarian and miner JSON in TEAM_STATE_DIR and config.json, a github collector every 60 seconds runs team-status --scope-json then one gh api graphql per owner, and a schedule collector runs team-schedule next, each with a per-command timeout. They write a shared Sources that keeps the last good value, fetch time and last error per source plus a generation counter. A pure model::build of Sources and now returns the Model, which a std-only HTTP/1.1 server on 127.0.0.1:7341 serves over GET-only routes (/, assets, /model, /events server-sent events) behind a Host check that returns 421, a strict CSP and no CORS, to the embedded flow-line page in the browser. --once prints the same Model as JSON and --snapshot writes one self-contained HTML file without a server. Over SSH with no display it opens no browser and prints the ssh -L tunnel line." src="docs/diagrams/architecture.svg">
+  <img alt="team-watch v1 architecture: inside one Rust binary that reads and never acts, a local collector every 5 seconds runs team-status --json, reads config.json and lists the file names of the newest librarian and miner reports in TEAM_STATE_DIR, a github collector every 60 seconds runs team-status --scope-json then one gh api graphql per owner, and a schedule collector runs team-schedule next, each with a per-command timeout. They write a shared Sources that keeps the last good value, fetch time and last error per source plus a generation counter. A pure model::build of Sources and now returns the Model, which a std-only HTTP/1.1 server on 127.0.0.1:7341 serves over GET-only routes (/, assets, /model, /events server-sent events) behind a Host check that returns 421, a strict CSP and no CORS, to the embedded flow-line page in the browser. --once prints the same Model as JSON and --snapshot writes one self-contained HTML file without a server. Over SSH with no display it opens no browser and prints the ssh -L tunnel line." src="docs/diagrams/architecture.svg">
 </picture>
 
 The `.html` files next to the SVGs are the editable sources, drawn with the diagram-design plugin (`.diagram-design` names the profile); re-export with its `scripts/export_svg.py --system-fonts`.
