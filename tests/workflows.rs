@@ -1,0 +1,108 @@
+use std::fs;
+use std::path::Path;
+
+struct Job {
+    name: String,
+    has_timeout: bool,
+}
+
+fn code(line: &str) -> &str {
+    line.split(" #").next().unwrap_or(line).trim_end()
+}
+
+fn jobs(workflow: &str) -> Result<Vec<Job>, String> {
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut in_jobs = false;
+    let mut job_indent: Option<usize> = None;
+    let mut key_indent: Option<usize> = None;
+    for line in workflow.lines() {
+        let text = line.trim_start();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - text.len();
+        if indent == 0 {
+            in_jobs = code(line) == "jobs:";
+            job_indent = None;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        let header_indent = *job_indent.get_or_insert(indent);
+        if indent == header_indent {
+            let name = code(line).trim_start().strip_suffix(':').unwrap_or("");
+            let valid = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !valid {
+                return Err(format!("not a job header: {line:?}"));
+            }
+            jobs.push(Job {
+                name: name.to_string(),
+                has_timeout: false,
+            });
+            key_indent = None;
+        } else if indent == *key_indent.get_or_insert(indent)
+            && text.starts_with("timeout-minutes:")
+        {
+            if let Some(job) = jobs.last_mut() {
+                job.has_timeout = true;
+            }
+        }
+    }
+    Ok(jobs)
+}
+
+fn without_a_timeout(workflow: &str) -> Vec<String> {
+    jobs(workflow)
+        .unwrap()
+        .into_iter()
+        .filter(|job| !job.has_timeout)
+        .map(|job| job.name)
+        .collect()
+}
+
+#[test]
+fn a_job_without_timeout_minutes_is_found() {
+    let workflow = "name: ci\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n  fast:\n    runs-on: ubuntu-latest\n    timeout-minutes: 3\n    steps:\n      - run: true\n  last:\n    runs-on: ubuntu-latest\n";
+    assert_eq!(without_a_timeout(workflow), ["test", "last"]);
+}
+
+#[test]
+fn a_timeout_inside_a_step_does_not_count() {
+    let workflow = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n        timeout-minutes: 3\n";
+    assert_eq!(without_a_timeout(workflow), ["test"]);
+}
+
+#[test]
+fn comments_and_other_indentation_do_not_hide_a_job() {
+    let workflow = "jobs: # all jobs\n    # a note\n    lint: # fast\n        runs-on: ubuntu-latest\n    test:\n        runs-on: ubuntu-latest\n        timeout-minutes: 3 # ok\n";
+    assert_eq!(without_a_timeout(workflow), ["lint"]);
+}
+
+#[test]
+fn a_job_written_in_any_other_shape_is_an_error() {
+    let workflow = "jobs:\n  lint: {runs-on: ubuntu-latest}\n";
+    assert!(jobs(workflow).is_err());
+}
+
+#[test]
+fn every_job_in_every_workflow_has_timeout_minutes() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
+    let mut seen = 0;
+    let mut missing = Vec::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        let found = jobs(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(!found.is_empty(), "{}: no jobs found", path.display());
+        seen += found.len();
+        for job in found.iter().filter(|job| !job.has_timeout) {
+            missing.push(format!("{}: {}", path.display(), job.name));
+        }
+    }
+    assert!(seen > 0, "no workflow found in {}", dir.display());
+    assert!(missing.is_empty(), "no timeout-minutes: {missing:#?}");
+}

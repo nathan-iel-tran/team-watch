@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod common;
+
 use std::collections::BTreeMap;
 
 use team_watch::launch::{plan, Opener, Plan};
@@ -136,24 +139,17 @@ fn an_unreadable_ssh_connection_names_a_placeholder_host() {
 #[cfg(unix)]
 mod unix {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::Child;
-    use std::sync::{Mutex, PoisonError};
 
     use team_watch::launch::{finish, open, Opener};
 
-    static FORKS: Mutex<()> = Mutex::new(());
+    use crate::common::fake;
 
-    /// Writing an executable and running it must not overlap another thread's fork: that child
-    /// inherits the open write descriptor until it execs, and the kernel answers ETXTBSY.
     fn start(dir: &Path, name: &str, body: &str) -> (Opener, Child) {
-        let _forks = FORKS.lock().unwrap_or_else(PoisonError::into_inner);
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        fake(dir, name, body);
         let opener = Opener {
-            program: path.to_string_lossy().into_owned(),
+            program: dir.join(name).to_string_lossy().into_owned(),
             args: vec!["http://127.0.0.1:7341".into()],
         };
         let child = open(&opener).unwrap();
@@ -228,7 +224,6 @@ mod unix {
             program: "/nonexistent/team-watch-browser".into(),
             args: vec![],
         };
-        let _forks = FORKS.lock().unwrap_or_else(PoisonError::into_inner);
         let error = open(&opener).unwrap_err().to_string();
         assert!(error.contains("/nonexistent/team-watch-browser"), "{error}");
     }

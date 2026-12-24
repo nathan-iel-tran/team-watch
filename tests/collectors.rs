@@ -1,12 +1,13 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
+use common::fake;
 use jiff::Timestamp;
 use team_watch::collect::{fetch_github, fetch_local, read_owners, Sources};
 use team_watch::live::{Collectors, Now, Shared, Wake};
@@ -28,11 +29,6 @@ struct World {
     _state: tempfile::TempDir,
 }
 
-fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/bash\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 fn world(team_status: &str) -> World {
     let (bin, config, state) = (
         tempfile::tempdir().unwrap(),
@@ -44,14 +40,14 @@ fn world(team_status: &str) -> World {
         r#"{"owners": ["example-owner"], "concurrency": 2}"#,
     )
     .unwrap();
-    script(&bin.path().join("team-status"), team_status);
-    script(&bin.path().join("team-schedule"), &format!("echo '{TICK}'"));
+    fake(bin.path(), "team-status", team_status);
+    fake(bin.path(), "team-schedule", &format!("echo '{TICK}'"));
     let gh = format!(
         "echo x >> '{calls}'\nif [ -e '{fail}' ]; then echo 'rate limited' >&2; exit 1; fi\necho '{BOARD}'",
         calls = bin.path().join("gh-calls").display(),
         fail = bin.path().join("gh-fail").display(),
     );
-    script(&bin.path().join("gh"), &gh);
+    fake(bin.path(), "gh", &gh);
     let dirs = Dirs {
         config: config.path().to_path_buf(),
         state: state.path().to_path_buf(),
