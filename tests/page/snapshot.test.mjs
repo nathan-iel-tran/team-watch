@@ -9,7 +9,10 @@ const exits = {
   hostile: 0,
   truncated: 0,
   "tick-unknown": 0,
+  "ready-6": 0,
+  "needs-7": 0,
   "github-down": 1,
+  "github-down-quiet": 1,
   "records-down": 1,
   "schedule-down": 1,
 };

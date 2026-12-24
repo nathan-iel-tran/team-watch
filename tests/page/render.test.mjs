@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { launch, open } from "./browser.mjs";
 import { snapshot } from "./fixtures.mjs";
-import { contrasts, opacities } from "./paint.mjs";
+import { contrasts, opacities, textContrasts } from "./paint.mjs";
 
 const STROKES = { handoff: ".u", question: ".drop", escalated: ".stroke" };
 const WORDS = { handoff: [".label", ".count"], question: [".note"], escalated: [".note"] };
@@ -138,6 +138,34 @@ describe("return path words meet AA contrast", () => {
           const words = await contrasts(page, "[data-return] .label, [data-return] .count, [data-return] .note");
           assert.ok(words.length >= least, `only ${words.length} words drawn`);
           for (const { text, ratio } of words) assert.ok(ratio >= 4.5, `${text} is ${ratio.toFixed(2)}:1`);
+          await context.close();
+        });
+      }
+    }
+  }
+});
+
+describe("Needs you card text meets AA contrast on its own background", () => {
+  const sizes = [
+    { width: 1280, height: 800 },
+    { width: 390, height: 844 },
+  ];
+  const cases = {
+    healthy: "three jobs",
+    empty: "nothing waiting",
+    "github-down": "unknown with one job",
+    "github-down-quiet": "unknown with no job",
+    "needs-7": "overflow",
+  };
+  for (const [name, what] of Object.entries(cases)) {
+    const { url } = snapshot(name);
+    for (const scheme of ["dark", "light"]) {
+      for (const { width, height } of sizes) {
+        it(`${name} (${what}), ${scheme}, ${width}px`, async () => {
+          const { page, context } = await open(browser, url, { scheme, width, height });
+          const words = await textContrasts(page, '[data-station="needs_you"]');
+          assert.ok(words.length >= 2, `only ${words.length} words drawn`);
+          for (const { text, ratio } of words) assert.ok(ratio >= 4.5, `"${text}" is ${ratio.toFixed(2)}:1`);
           await context.close();
         });
       }

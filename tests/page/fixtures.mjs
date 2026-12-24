@@ -98,6 +98,14 @@ function mergedPr() {
   };
 }
 
+function crowded(kind, count, base) {
+  const label = kind === "ready" ? "ready" : "needs-human";
+  const issues = Array.from({ length: count }, (_, i) =>
+    issue("example-owner/app", 300 + i, [label], `2026-12-${String(1 + i).padStart(2, "0")}T00:00:00Z`),
+  );
+  return { ...base, records: [], issues, openPrs: [], merged: [] };
+}
+
 function scenario(name) {
   const base = {
     records: healthyRecords(),
@@ -108,6 +116,8 @@ function scenario(name) {
     scope: { topic: "example-topic", owners: ["example-owner", "example-org"], repos: REPOS, truncated: false, truncated_owners: [] },
     ghFails: false,
   };
+  const counted = /^(ready|needs)-(\d+)$/.exec(name);
+  if (counted) return crowded(counted[1], Number(counted[2]), base);
   switch (name) {
     case "healthy":
       return base;
@@ -129,6 +139,8 @@ function scenario(name) {
       };
     case "github-down":
       return { ...base, ghFails: true };
+    case "github-down-quiet":
+      return { ...base, ghFails: true, records: base.records.filter((r) => r.status !== "question") };
     case "records-down":
       return { ...base, recordsFail: true };
     case "truncated":

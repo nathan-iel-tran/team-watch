@@ -200,6 +200,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .needs[data-hot="true"] { border-color: var(--shu); background: var(--shu-tint); }
 .needs .head { justify-content: flex-start; }
 .needs[data-hot="true"] .label, .needs[data-hot="true"] .count { color: var(--shu-text); }
+.needs[data-hot="true"] :is(.empty-mark, .more) { color: var(--ink); }
 .needs .jobs { align-items: flex-start; padding-bottom: 0; gap: 10px; }
 .need { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
 .need .reason { font-size: 12px; color: var(--ink); }
