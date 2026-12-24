@@ -15,6 +15,15 @@ after(async () => {
 const selected = (page) => page.$$eval('[data-job][data-selected="true"]', (e) => [...new Set(e.map((x) => x.dataset.job))]);
 const panelText = (page) => page.textContent("#panel");
 
+async function push(page, fake, next, shipped) {
+  fake.send({ ...next, today: { ...next.today, shipped } });
+  await page.waitForFunction(
+    (n) => document.querySelector('[data-foot="today"]').textContent.includes(`Today ${n} shipped`),
+    shipped,
+    { timeout: 10000 },
+  );
+}
+
 async function opens(context, page, action) {
   await context.route("https://github.com/**", (route) => route.fulfill({ body: "ok", contentType: "text/html" }));
   const opened = context.waitForEvent("page");
@@ -494,10 +503,7 @@ describe("focus when the control that had it disappears", () => {
     }
   }
 
-  const applied = async (page, fake, next) => {
-    fake.send({ ...next, now: "2026-12-16T21:00:05Z" });
-    await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
-  };
+  const applied = (page, fake, next) => push(page, fake, next, 7);
 
   it("parks focus on the panel when a board control leaves while the panel is open", async () => {
     await serving(clone(), async ({ page, fake }) => {
@@ -582,22 +588,11 @@ describe("live updates", () => {
 
   const animateCalls = (page) => page.evaluate(() => window.__animateCalls.splice(0));
 
-  async function push(page, fake, next, shipped) {
-    fake.send({ ...next, today: { ...next.today, shipped } });
-    await page.waitForFunction(
-      (n) => document.querySelector('[data-foot="today"]').textContent.includes(`Today ${n} shipped`),
-      shipped,
-    );
-  }
-
   it("keeps selection, focus and the panel across updates", async () => {
     await session(async ({ page, fake }) => {
       await page.click('[data-station="review"] [data-job]');
       await page.focus('[data-station="shipped"] [data-job]');
-      const next = clone();
-      next.now = "2026-12-16T21:00:05Z";
-      fake.send(next);
-      await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+      await push(page, fake, clone(), 7);
       assert.deepEqual(await selected(page), ["example-owner/web#4"]);
       assert.equal(await page.evaluate(() => document.activeElement.dataset.job), "example-owner/web#5");
       assert.match(await panelText(page), /example-owner\/web #4/);
@@ -632,10 +627,7 @@ describe("live updates", () => {
         await page.$eval("#panel", (p) => (p.scrollTop = 40));
         const before = await page.$eval("#panel", (p) => p.scrollTop);
         assert.ok(before > 0, `the panel cannot scroll (${before})`);
-        const next = clone();
-        next.now = "2026-12-16T21:00:05Z";
-        fake.send(next);
-        await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+        await push(page, fake, clone(), 7);
         assert.equal(await page.$eval("#panel", (p) => p.scrollTop), before);
         await page.keyboard.press("ArrowRight");
         assert.deepEqual(await selected(page), ["example-owner/web#5"]);
@@ -666,10 +658,7 @@ describe("live updates", () => {
     await session(async ({ page, fake }) => {
       await page.click('[data-station="review"] [data-job]');
       await page.click("h1");
-      const next = clone();
-      next.now = "2026-12-16T21:00:05Z";
-      fake.send(next);
-      await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+      await push(page, fake, clone(), 7);
       assert.equal(await active(page), "body");
     });
   });
@@ -682,10 +671,7 @@ describe("live updates", () => {
         await page.focus('[data-station="shipped"] [data-job]');
         await page.evaluate(() => window.scrollTo(0, 0));
         const before = await page.evaluate(() => window.scrollY);
-        const next = clone();
-        next.now = "2026-12-16T21:00:05Z";
-        fake.send(next);
-        await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+        await push(page, fake, clone(), 7);
         assert.equal(await active(page), "job example-owner/web#5");
         assert.equal(await page.evaluate(() => window.scrollY), before);
       },
@@ -697,10 +683,7 @@ describe("live updates", () => {
     await session(async ({ page, fake }) => {
       await page.click('[data-station="review"] [data-job]');
       await page.focus("#panel dd a");
-      const next = clone();
-      next.now = "2026-12-16T21:00:05Z";
-      fake.send(next);
-      await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+      await push(page, fake, clone(), 7);
       assert.equal(await page.evaluate(() => document.activeElement.matches("#panel dd a")), true);
     });
   });
