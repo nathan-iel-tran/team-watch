@@ -418,6 +418,8 @@ fn the_run_limit_comes_from_the_config() {
     );
     let m = build(&sources);
     assert_eq!(stuck_kinds(&m)[0].1, "overrun");
+    let job = m.stations.engineers.slots[0].job.as_ref().unwrap();
+    assert_eq!(job.stuck.as_ref().unwrap().limit_minutes, Some(10));
 }
 
 #[test]

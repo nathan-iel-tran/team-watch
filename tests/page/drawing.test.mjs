@@ -71,32 +71,32 @@ describe("durations and days", () => {
 });
 
 describe("overflow boundary", () => {
-  const stations = { ready: "intake", needs: "needs_you" };
-  for (const [kind, station] of Object.entries(stations)) {
-    const pills = (page) => page.$$eval(`[data-station="${station}"] [data-job]`, (els) => els.length);
-    const more = (page) => page.$$eval(`[data-station="${station}"] .more`, (els) => els.map((e) => e.textContent));
+  const pills = (page, station) => page.$$eval(`[data-station="${station}"] [data-job]`, (els) => els.length);
+  const more = (page, station) =>
+    page.$$eval(`[data-station="${station}"] .more`, (els) => els.map((e) => e.textContent));
 
-    it(`${station} shows all five jobs and no +n`, async () => {
-      const { page, context } = await open(browser, snapshot(`${kind}-5`).url);
-      assert.equal(await pills(page), 5);
-      assert.deepEqual(await more(page), []);
-      await context.close();
-    });
+  it("intake shows all five jobs and no +n", async () => {
+    const { page, context } = await open(browser, snapshot("ready-5").url);
+    assert.equal(await pills(page, "intake"), 5);
+    assert.deepEqual(await more(page, "intake"), []);
+    await context.close();
+  });
 
-    it(`${station} shows four of six jobs and +2`, async () => {
-      const { page, context } = await open(browser, snapshot(`${kind}-6`).url);
-      assert.equal(await pills(page), 4);
-      assert.deepEqual(await more(page), ["+2"]);
+  it("intake shows four of six jobs and +2", async () => {
+    const { page, context } = await open(browser, snapshot("ready-6").url);
+    assert.equal(await pills(page, "intake"), 4);
+    assert.deepEqual(await more(page, "intake"), ["+2"]);
+    await context.close();
+  });
+
+  for (const count of [5, 6, 7]) {
+    it(`needs_you shows all ${count} jobs and no +n`, async () => {
+      const { page, context } = await open(browser, snapshot(`needs-${count}`).url);
+      assert.equal(await pills(page, "needs_you"), count);
+      assert.deepEqual(await more(page, "needs_you"), []);
       await context.close();
     });
   }
-
-  it("needs_you shows four of seven jobs and +3", async () => {
-    const { page, context } = await open(browser, snapshot("needs-7").url);
-    assert.equal(await page.$$eval('[data-station="needs_you"] [data-job]', (els) => els.length), 4);
-    assert.equal(await text(page, '[data-station="needs_you"] .more'), "+3");
-    await context.close();
-  });
 });
 
 describe("review captions in words", () => {

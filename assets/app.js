@@ -38,6 +38,7 @@
   const SHORTCUTS_HINT =
     "o, / and ? work from anywhere on the page, but not while you type in a field. Turn them off if voice or speech input sends those characters to the page; the Filter and Keys buttons in the footer do the same jobs. Arrows, Enter and Esc stay on.";
   const NO_TITLE = "Title unavailable";
+  const TITLE = "team-watch";
   const BOARD_CONTROL =".board [data-job], .board [data-more]";
   const LINK = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
 
@@ -62,6 +63,7 @@
     list: null,
     filter: "",
     shown: null,
+    filterReturn: null,
     placed: null,
     anchor: null,
   };
@@ -146,9 +148,22 @@
     return button;
   }
 
+  function agoSpan(since) {
+    const age = el("span");
+    age.dataset.ago = since;
+    return age;
+  }
+
+  const stuckTag = () => el("span", "stuck-tag", "Stuck");
+
   function reviewCaption(job) {
     const review = job.reviewed === true ? "REVIEWED" : job.reviewed === false ? "not reviewed" : "review ?";
-    return el("span", "caption", `${CI_TEXT[job.ci] ?? CI_TEXT.unknown} · ${review}`);
+    const words = `${CI_TEXT[job.ci] ?? CI_TEXT.unknown} · ${review}`;
+    if (!job.stuck) return el("span", "caption", words);
+    const caption = el("span", "caption stuck");
+    caption.append(stuckTag(), ` ${words}`);
+    if (job.stuck.since) caption.append(" · ", agoSpan(job.stuck.since));
+    return caption;
   }
 
   function elapsedOf(slot) {
@@ -164,12 +179,21 @@
     const who = el("span", "who");
     who.append(dot(job.repo), el("span", "ref", `#${job.issue} ${shortName(job.repo)}`));
     const run = el("span", "run");
-    if (slot.alive === false) {
-      run.append(el("span", "gone", "process gone"));
-    } else {
-      if (typeof slot.step === "string") run.append(el("span", "step", `${slot.step} · `));
-      run.append(elapsedOf(slot));
+    const stuck = job.stuck;
+    if (stuck) {
+      card.dataset.stuck = stuck.kind;
+      run.append(stuckTag(), " ");
     }
+    const words = el("span", stuck ? "stuck-text" : "");
+    if (slot.alive === false) {
+      words.append(el("span", "gone", "process gone"));
+      if (stuck?.since) words.append(" · started ", agoSpan(stuck.since));
+    } else {
+      if (typeof slot.step === "string") words.append(el("span", "step", `${slot.step} · `));
+      words.append(elapsedOf(slot));
+      if (stuck?.kind === "overrun") words.append(` · over ${stuck.limit_minutes}m limit`);
+    }
+    run.append(words);
     card.append(who, run);
     return card;
   }
@@ -264,14 +288,14 @@
     const list = st.jobs;
     markUnknown(head, st, list.length);
     if (st.state === "ok") head.append(el("span", "count", String(list.length)));
-    const shown = list.length > OVERFLOW_OVER ? list.slice(0, SHOWN) : list;
-    const nodes = shown.map((job) => {
+    const nodes = list.map((job) => {
       const item = el("div", "need");
       item.append(pill(job));
-      if (job.reason) item.append(el("span", "reason", job.reason));
+      if (job.title) item.append(el("span", "need-title", job.title));
+      const why = job.question ?? job.reason;
+      if (why) item.append(el("span", "reason", why));
       return item;
     });
-    if (list.length > OVERFLOW_OVER) nodes.push(moreButton("needs_you", list.length - SHOWN));
     if (st.state !== "ok" && list.length === 0) nodes.push(el("span", "empty-mark", "?"));
     if (st.state === "ok" && list.length === 0) nodes.push(el("span", "empty", "Nothing waiting"));
     $(".jobs", section).replaceChildren(...nodes);
@@ -293,8 +317,27 @@
     node.dataset.occupied = String(occupied);
   }
 
+  function needsCount(needs) {
+    const unknown = needs.state !== "ok";
+    return `${unknown ? "≥" : ""}${needs.jobs.length}${unknown ? " ?" : ""}`;
+  }
+
+  function paintNeedsCount(needs) {
+    const waiting = needs.jobs.length;
+    const unknown = needs.state !== "ok";
+    const bar = $('[data-meta="needs"]');
+    bar.dataset.hot = String(unknown || waiting > 0);
+    bar.textContent = `Needs you ${needsCount(needs)}`;
+    if (unknown) document.title = waiting > 0 ? `(≥${waiting}) ${TITLE}` : `(?) ${TITLE}`;
+    else document.title = waiting > 0 ? `(${waiting}) ${TITLE}` : TITLE;
+  }
+
   function paintHeader(model) {
     const { header, sources } = model;
+    paintNeedsCount(model.stations.needs_you);
+    const stuck = $('[data-meta="stuck"]');
+    stuck.hidden = !(header.stuck > 0);
+    stuck.textContent = stuck.hidden ? "" : `Stuck ${header.stuck}`;
     const value = (v) => (v === null || v === undefined ? "?" : String(v));
     const engineers = $('[data-meta="engineers"]');
     engineers.replaceChildren("engineers ", el("span", "v", `${value(header.engineers.busy)} of ${value(header.engineers.slots)}`));
@@ -341,9 +384,8 @@
   function paintFooter(model) {
     const needs = model.stations.needs_you;
     const unknown = needs.state !== "ok";
-    const count = `${unknown ? "≥" : ""}${needs.jobs.length}${unknown ? " ?" : ""}`;
     const left = $('[data-foot="needs"]');
-    const lead = el("span", "lead", `Needs you ${count}`);
+    const lead = el("span", "lead", `Needs you ${needsCount(needs)}`);
     left.replaceChildren(lead);
     left.dataset.hot = String(unknown || needs.jobs.length > 0);
     const first = model.needs_you_first;
@@ -352,7 +394,8 @@
       const failed = job && (job.status === "failed" || job.status === "blocked");
       const [repo, issue] = first.ref.split("#");
       const what = failed ? ` ${job.status}` : "";
-      const why = first.reason ? `${failed ? ": " : " · "}${first.reason}` : "";
+      const detail = failed ? first.reason : (first.title ?? first.reason);
+      const why = detail ? `${failed ? ": " : " · "}${detail}` : "";
       left.append(el("span", "why", ` · ${shortName(repo)} #${issue}${what}${why}`));
     }
     const value = (v) => el("b", "", v === null ? "?" : String(v));
@@ -414,10 +457,23 @@
     return a;
   }
 
+  function stuckFact(stuck) {
+    const what = {
+      process_gone: "process gone",
+      overrun: `over the ${stuck.limit_minutes}m limit`,
+      ci_failed: "CI failed",
+    }[stuck.kind];
+    const out = el("span");
+    out.append(what ?? stuck.kind);
+    if (stuck.since) out.append(stuck.kind === "ci_failed" ? ", " : ", started ", agoSpan(stuck.since));
+    return out;
+  }
+
   function jobFacts(entry) {
     const { job, slot, station: where } = entry;
     const list = el("dl", "facts");
     fact(list, "Station", slot ? `Engineer ${slot.slot}` : STATION_LABELS[where]);
+    if (job.stuck) fact(list, "Stuck", stuckFact(job.stuck));
     if (slot) {
       const step = el("span");
       if (slot.alive === false) step.textContent = "process gone";
@@ -433,6 +489,7 @@
       fact(list, "CI", CI_TEXT[job.ci] ?? CI_TEXT.unknown);
       fact(list, "Reviewed", job.reviewed === true ? "REVIEWED" : job.reviewed === false ? "not reviewed" : "?");
     }
+    if (job.question) fact(list, "Question", job.question);
     if (job.reason) fact(list, "Reason", job.reason);
     if (job.flag) fact(list, "Flag", job.flag);
     return list;
@@ -838,8 +895,20 @@
   }
 
   function openFilter() {
+    if (document.activeElement !== filterBox) state.filterReturn = filterOpener();
     filterBox.hidden = false;
     filterBox.focus();
+  }
+
+  function filterOpener() {
+    const active = document.activeElement;
+    if (active?.classList.contains("foot-button")) return `#${active.id}`;
+    return focusToken();
+  }
+
+  function leaveFilter() {
+    const back = state.filterReturn && $(state.filterReturn);
+    (back || $(".board")).focus({ preventScroll: true });
   }
 
   function readShortcuts() {
@@ -876,11 +945,13 @@
 
   function onFilterKey(event) {
     if (event.key === "Escape") {
+      event.preventDefault();
       closeFilter();
-      filterBox.blur();
+      leaveFilter();
       repaint();
     } else if (event.key === "Enter") {
-      filterBox.blur();
+      event.preventDefault();
+      leaveFilter();
     }
   }
 

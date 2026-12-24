@@ -192,7 +192,7 @@ describe("GitHub down snapshot", () => {
     }
     assert.equal((await jobs(page, "engineers")).length, 1);
     assert.equal(await page.textContent('[data-station="needs_you"] .count'), "≥1");
-    assert.equal(await page.textContent('[data-foot="needs"]'), "Needs you ≥1 ? · app #7 · question");
+    assert.equal(await page.textContent('[data-foot="needs"]'), "Needs you ≥1 ? · app #7");
     assert.equal(await page.textContent('[data-foot="today"]'), "Today ? shipped · 1 failed · 1 answered");
     assert.match(await page.textContent('[data-meta="github"]'), /^GitHub \?/);
     assert.match(await page.textContent("#notes"), /GitHub.*HTTP 502/);
@@ -375,7 +375,7 @@ describe("theme and vermillion", () => {
             return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`;
           }),
         );
-        const allowed = '[data-station="needs_you"], [data-return="escalated"], [data-foot="needs"]';
+        const allowed = '[data-station="needs_you"], [data-return="escalated"], [data-foot="needs"], [data-meta="needs"]';
         return [...document.body.querySelectorAll("*")]
           .filter((e) => {
             const s = getComputedStyle(e);

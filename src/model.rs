@@ -173,6 +173,8 @@ pub struct NeedsFirst {
 pub struct Stuck {
     pub kind: &'static str,
     pub since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_minutes: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -451,30 +453,27 @@ struct Timing {
     ended: Option<Timestamp>,
     elapsed: Option<i64>,
     alive: bool,
-    max_run_s: Option<i64>,
+    max_run_minutes: Option<u32>,
 }
 
 fn stuck_of(at: Where, job: &Job, timing: &Timing) -> Option<Stuck> {
-    let since = |t: Option<Timestamp>| t.map(iso);
+    let stuck = |kind, since: Option<Timestamp>, limit_minutes| Stuck {
+        kind,
+        since: since.map(iso),
+        limit_minutes,
+    };
     match at {
-        Where::Engineers if !timing.alive => Some(Stuck {
-            kind: "process_gone",
-            since: since(timing.started),
-        }),
+        Where::Engineers if !timing.alive => Some(stuck("process_gone", timing.started, None)),
         Where::Engineers => {
+            let limit = timing.max_run_minutes?;
             let over = timing
                 .elapsed
-                .zip(timing.max_run_s)
-                .is_some_and(|(e, max)| e > max);
-            over.then(|| Stuck {
-                kind: "overrun",
-                since: since(timing.started),
-            })
+                .is_some_and(|elapsed| elapsed > i64::from(limit) * 60);
+            over.then(|| stuck("overrun", timing.started, Some(limit)))
         }
-        Where::Review if job.ci == "failure" => Some(Stuck {
-            kind: "ci_failed",
-            since: since(timing.ended.or(timing.started)),
-        }),
+        Where::Review if job.ci == "failure" => {
+            Some(stuck("ci_failed", timing.ended.or(timing.started), None))
+        }
         _ => None,
     }
 }
@@ -598,10 +597,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
 
     let mut keys: BTreeSet<(String, u64)> = latest.keys().cloned().collect();
     keys.extend(view.issues.keys().cloned());
-    let max_run_s = config
-        .as_ref()
-        .ok()
-        .map(|c| i64::from(c.max_run_minutes) * 60);
+    let max_run_minutes = config.as_ref().ok().map(|c| c.max_run_minutes);
     let mut buckets: [Vec<Entry>; PLACES] = Default::default();
     if records_gap.is_none() {
         for (key, number) in keys {
@@ -655,7 +651,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
                     ended,
                     elapsed,
                     alive,
-                    max_run_s,
+                    max_run_minutes,
                 },
             );
             buckets[at as usize].push(Entry {

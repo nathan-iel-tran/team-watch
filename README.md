@@ -34,19 +34,24 @@ Run that on your own machine and open `http://127.0.0.1:<port>` there. `<host>` 
 
 Environment: `BROWSER` names the program that opens the page (the program only, run directly with the URL as its one argument, never through a shell; otherwise `open` on macOS, `xdg-open` on Linux and `rundll32 url.dll,FileProtocolHandler` on Windows; an opener that fails to start or exits non-zero is reported on one stderr line with the program and why, and the server keeps running); `TEAM_CONFIG_DIR` and `TEAM_STATE_DIR` move the do-no-work directories (below); `TEAM_WATCH_NOW` (RFC 3339) fixes the clock, which is how the tests and the screenshots are made; `TZ` sets the host zone used for "today".
 
+## Needs you and stuck work
+The top bar leads with `Needs you <n>` (`≥n ?` when GitHub is down), the tab title reads `(<n>) team-watch` while anything waits, and each Needs you row shows the issue title and the engineer's own question from its run record (else the record's reason). Needs you never hides a row behind `+n`.
+
+A job is marked `Stuck`, in full ink and never vermillion, with its age, when its engineer process is gone, when a run is older than `max_run_minutes` from `config.json` (default 90), or when its PR at review has failed checks. The bar shows `Stuck <n>` while any job is.
+
 ## Keys
 - `←` `→` `↑` `↓`: move the selection along the loop, jobs in loop order; a click selects too.
 - `Enter`: focus the detail panel.
 - `o`: open the PR, else the issue, in a new tab (only `https://github.com/<owner>/<repo>/(issues|pull)/<n>` is ever opened or linked).
 - `/`: filter by repo.
-- `Esc`: clear the selection and close the panel; with nothing selected it clears the repo filter (inside the filter box it does at once).
+- `Esc`: clear the selection and close the panel; with nothing selected it clears the repo filter (inside the filter box it does at once, and focus goes back to what had it when the box opened).
 - `?`: show or hide the key list.
 
 `o`, `/` and `?` do nothing while you type in a text field, and the `Single-key shortcuts` checkbox in the keys view turns all three off (on by default, kept in the browser's `localStorage`). The footer `Keys` and `Filter` buttons open the key list and the repo filter without a character key. Arrows, `Enter` and `Esc` are not affected.
 
 ## Data sources
 Four sources, each with its own fetch time and last error. A failed source keeps its last good data and shows the stations that depend on it as `?` with the reason in the panel; nothing is drawn as empty because of an error.
-- local, every 5 s: `team-status --json` (the run records), `config.json` for `owners`, `concurrency` and `dispatch_every_minutes` only, and the file names (not the contents) of the newest `librarian/*.json` and `miner/*.json`. `config.json` is in `$TEAM_CONFIG_DIR`, default `${XDG_CONFIG_HOME:-~/.config}/do-no-work/team`; the report directories are in `$TEAM_STATE_DIR`, default `${XDG_STATE_HOME:-~/.local/state}/do-no-work/team`.
+- local, every 5 s: `team-status --json` (the run records), `config.json` for `owners`, `concurrency`, `dispatch_every_minutes` and `max_run_minutes` only, and the file names (not the contents) of the newest `librarian/*.json` and `miner/*.json`. `config.json` is in `$TEAM_CONFIG_DIR`, default `${XDG_CONFIG_HOME:-~/.config}/do-no-work/team`; the report directories are in `$TEAM_STATE_DIR`, default `${XDG_STATE_HOME:-~/.local/state}/do-no-work/team`.
 - GitHub, every 60 s: issue labels, open PRs with their last check state, and PRs merged since yesterday (UTC), read with `gh` for each owner in `config.json`. Needs `gh` logged in.
 - scope, every 60 s with the GitHub refresh: `team-status --scope-json`, the repos the team covers. Only jobs in those repos are shown; a truncated search sets the header's "may be cut off" note.
 - schedule, every 60 s: `team-schedule next`, the next dispatcher tick and the librarian and miner times. A time the scheduler cannot tell (launchd, the miner) shows as `?` with its reason.
