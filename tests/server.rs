@@ -1127,6 +1127,8 @@ fn running_out_of_descriptors_is_survived() {
     server.stop();
 }
 
+const ABORTS: usize = 20;
+
 struct Aborting {
     inner: TcpListener,
     errors: Vec<io::Error>,
@@ -1150,23 +1152,26 @@ fn a_client_that_aborted_while_queued_is_skipped_at_once() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let aborting = Aborting {
         inner: listener,
-        errors: vec![
-            io::ErrorKind::ConnectionReset.into(),
-            io::ErrorKind::ConnectionAborted.into(),
-        ],
+        errors: (0..ABORTS)
+            .map(|n| match n % 2 {
+                0 => io::ErrorKind::ConnectionReset.into(),
+                _ => io::ErrorKind::ConnectionAborted.into(),
+            })
+            .collect(),
         calls: calls.clone(),
     };
     let shared = Shared::new();
     let server = Server::start_with(aborting, port, &shared, config());
     assert_eq!(get(port, "/model").status, 200);
-    let gaps: Vec<Duration> = {
+    let skipping = {
         let calls = calls.lock().unwrap();
-        calls.windows(2).take(2).map(|w| w[1] - w[0]).collect()
+        assert!(calls.len() > ABORTS, "{} accept calls", calls.len());
+        calls[ABORTS] - calls[0]
     };
-    assert_eq!(gaps.len(), 2);
+    let with_a_pause_each = server::ACCEPT_BACKOFF * ABORTS as u32;
     assert!(
-        gaps.iter().all(|gap| *gap < Duration::from_millis(90)),
-        "{gaps:?}"
+        skipping < with_a_pause_each / 2,
+        "{ABORTS} aborts took {skipping:?}, a pause each would take {with_a_pause_each:?}"
     );
     assert!(!shared.is_stopped());
     server.stop();
@@ -1296,4 +1301,10 @@ fn the_departures_a_client_can_cause_are_not_reported_and_misuse_is() {
     for kind in [InvalidInput, TimedOut] {
         assert!(!server::client_left(&kind.into()), "{kind:?}");
     }
+    let eprototype = io::Error::from_raw_os_error(41);
+    assert_eq!(
+        server::client_left(&eprototype),
+        cfg!(target_vendor = "apple"),
+        "{eprototype}"
+    );
 }

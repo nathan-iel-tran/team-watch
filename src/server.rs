@@ -20,7 +20,7 @@ pub const MAX_HEAD: usize = 8 * 1024;
 pub const MAX_TARGET: usize = 2 * 1024;
 pub const MAX_HEADERS: usize = 64;
 
-const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const REFUSAL_DEADLINE: Duration = Duration::from_secs(1);
 const WRITE_CHUNK: usize = 64 * 1024;
 const MAX_REFUSALS: usize = 16;
@@ -256,15 +256,18 @@ pub fn write_within<W: Wire + Write>(
 /// Whether `error` only says the client has gone, which is not worth reporting.
 pub fn client_left(error: &io::Error) -> bool {
     use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected};
-    matches!(
-        error.kind(),
-        BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected
-    )
+    // macOS fails a write that races the peer closing with EPROTOTYPE (41), which libuv reads as a reset: https://github.com/libuv/libuv/blob/v1.x/src/unix/stream.c (uv__try_write)
+    let lost_a_race = cfg!(target_vendor = "apple") && error.raw_os_error() == Some(41);
+    lost_a_race
+        || matches!(
+            error.kind(),
+            BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected
+        )
 }
 
 fn close(stream: &TcpStream) {
     if let Err(e) = stream.shutdown(Shutdown::Both) {
-        if e.kind() != io::ErrorKind::NotConnected {
+        if !client_left(&e) {
             eprintln!("team-watch: closing a connection: {e}");
         }
     }
