@@ -62,6 +62,38 @@ fn the_readme_holds_no_statement_the_code_has_outgrown() {
 }
 
 #[test]
+fn the_diagrams_hold_no_statement_the_code_has_outgrown() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/diagrams");
+    let mut checked = 0;
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for stale in [
+            "TEAM_STATE_DIR JSON",
+            "planned v1",
+            "PLANNED V1",
+            "only the scaffold",
+            "ONLY THE SCAFFOLD",
+        ] {
+            assert!(!text.contains(stale), "{path:?} still says {stale:?}");
+        }
+        checked += 1;
+    }
+    assert!(checked >= 4, "two svg and two html sources");
+}
+
+#[test]
+fn the_development_section_says_how_the_powershell_tests_run() {
+    let development = section("Development");
+    for needle in ["pwsh", "TEAM_WATCH_REQUIRE_PWSH", "--nocapture"] {
+        assert!(
+            development.contains(needle),
+            "{needle:?} missing from Development"
+        );
+    }
+}
+
+#[test]
 fn the_readme_has_every_documented_section() {
     for name in SECTIONS {
         assert!(!section(name).trim().is_empty(), "`## {name}` is empty");

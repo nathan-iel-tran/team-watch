@@ -10,6 +10,8 @@ const LANDED: &str =
 const NOT_ON_PATH: &str = "team-watch is not on your PATH. Add $bin to it.";
 const SHADOWED: &str = "team-watch on your PATH is $found, not the one just installed in $bin. Put $bin before it on your PATH.";
 const RUN_HINT: &str = "Run team-watch to start it, or team-watch --help for the flags.";
+#[cfg_attr(not(unix), allow(dead_code))]
+const NO_BIN_DIR: &str = "team-watch installed. CARGO_INSTALL_ROOT, CARGO_HOME and HOME are all unset, so where cargo put it is unknown here.";
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -91,8 +93,16 @@ impl Sandbox {
         self.fake.path().join("cargo.log")
     }
 
-    #[cfg(unix)]
     fn fake_cargo(&self, status: i32) {
+        if cfg!(windows) {
+            self.fake_cargo_cmd(status);
+        } else {
+            self.fake_cargo_bash(status);
+        }
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    fn fake_cargo_bash(&self, status: i32) {
         let cargo = self.fake.path().join("cargo");
         fs::write(
             &cargo,
@@ -105,12 +115,12 @@ impl Sandbox {
         make_executable(&cargo);
     }
 
-    #[cfg(windows)]
-    fn fake_cargo(&self, status: i32) {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn fake_cargo_cmd(&self, status: i32) {
         fs::write(
-            self.fake.path().join("cargo.ps1"),
+            self.fake.path().join("cargo.cmd"),
             format!(
-                "[Console]::Error.WriteLine('   Compiling team-watch')\r\nAdd-Content -LiteralPath '{}' -Value ((Get-Location).ProviderPath + '|' + ($args -join ' '))\r\nexit {status}\r\n",
+                "@echo off\r\necho    Compiling team-watch 1>&2\r\necho %CD%^|%*>>\"{}\"\r\nexit /b {status}\r\n",
                 self.log().display()
             ),
         )
@@ -505,6 +515,28 @@ mod run {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let out = stdout(&output);
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            [NO_BIN_DIR, RUN_HINT],
+            "no invented directory, no PATH advice"
+        );
+    }
+
+    #[test]
+    fn an_empty_cargo_home_and_install_root_count_as_unset() {
+        let sandbox = Sandbox::new();
+        sandbox.fake_cargo(0);
+        let output = sandbox
+            .command(&[sandbox.fake.path()])
+            .env("CARGO_HOME", "")
+            .env("CARGO_INSTALL_ROOT", "")
+            .output()
+            .unwrap();
+        assert_eq!(
+            stdout(&output).lines().collect::<Vec<_>>(),
+            [NO_BIN_DIR, RUN_HINT]
+        );
     }
 
     #[test]
@@ -552,6 +584,10 @@ mod powershell {
 
     impl Sandbox {
         fn pwsh(&self, shell: &Path, path: &[&Path]) -> Command {
+            self.pwsh_file(shell, &root().join("install.ps1"), path)
+        }
+
+        fn pwsh_file(&self, shell: &Path, script: &Path, path: &[&Path]) -> Command {
             let mut command = Command::new(shell);
             command.args(["-NoProfile", "-NonInteractive"]);
             if cfg!(windows) {
@@ -559,11 +595,12 @@ mod powershell {
             }
             command
                 .arg("-File")
-                .arg(root().join("install.ps1"))
+                .arg(script)
                 .current_dir(self.cwd.path())
                 .env("PATH", std::env::join_paths(path).unwrap())
                 .env("CARGO_HOME", self.cargo_home.path())
                 .env_remove("CARGO_INSTALL_ROOT")
+                .env_remove("PSModulePath")
                 .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
                 .env("POWERSHELL_UPDATECHECK", "Off")
                 .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
@@ -760,6 +797,133 @@ mod powershell {
                 stdout(&output)
             );
             assert_eq!(sandbox.invocations().len(), 1, "{shell:?}");
+        }
+    }
+
+    #[test]
+    fn cargo_progress_on_stderr_does_not_stop_the_script_when_streams_are_merged() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            let wrapper = sandbox.cwd.path().join("merged.ps1");
+            fs::write(
+                &wrapper,
+                format!(
+                    "$text = & '{}' *>&1 | Out-String\n[Console]::Out.Write($text)\nexit $LASTEXITCODE\n",
+                    root().join("install.ps1").display()
+                ),
+            )
+            .unwrap();
+            sandbox.fake_cargo(0);
+            let output = sandbox
+                .pwsh_file(&shell, &wrapper, &[sandbox.fake.path()])
+                .output()
+                .unwrap();
+            let out = stdout(&output);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{shell:?}: {}",
+                stderr(&output)
+            );
+            assert!(
+                out.contains(&fill(LANDED, None, &sandbox.bin())),
+                "{shell:?}: {out}"
+            );
+            assert!(out.trim_end().ends_with(RUN_HINT), "{shell:?}: {out}");
+
+            sandbox.fake_cargo(3);
+            let output = sandbox
+                .pwsh_file(&shell, &wrapper, &[sandbox.fake.path()])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(3),
+                "{shell:?}: {}",
+                stderr(&output)
+            );
+            assert!(
+                !stdout(&output).contains("installed in"),
+                "{shell:?}: {}",
+                stdout(&output)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_the_installer_installs_from_the_repo_root_not_from_the_link() {
+        use std::os::unix::fs::symlink;
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            let links = tempfile::tempdir().unwrap();
+            fs::create_dir(links.path().join("inner")).unwrap();
+            symlink(
+                root().join("install.ps1"),
+                links.path().join("inner/hop.ps1"),
+            )
+            .unwrap();
+            symlink("inner/hop.ps1", links.path().join("chain.ps1")).unwrap();
+            for entry in ["inner/hop.ps1", "chain.ps1"] {
+                let output = sandbox
+                    .pwsh_file(&shell, &links.path().join(entry), &[sandbox.fake.path()])
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    output.status.code(),
+                    Some(0),
+                    "{shell:?} {entry}: {}",
+                    stderr(&output)
+                );
+            }
+            let ran = (repo_root(), "install --locked --path .".to_string());
+            assert_eq!(sandbox.invocations(), vec![ran.clone(), ran], "{shell:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_does_not_nag_when_the_path_reaches_the_bin_directory_through_a_symlink() {
+        use std::os::unix::fs::symlink;
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            put_tool(&sandbox.bin());
+            let links = tempfile::tempdir().unwrap();
+            let alias = links.path().join("alias");
+            symlink(sandbox.bin(), &alias).unwrap();
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path(), &alias])
+                .output()
+                .unwrap();
+            assert!(
+                !stdout(&output).contains("PATH"),
+                "{shell:?}: {}",
+                stdout(&output)
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn it_falls_back_to_the_user_profile_cargo_directory() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            let profile = tempfile::tempdir().unwrap();
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path()])
+                .env_remove("CARGO_HOME")
+                .env("USERPROFILE", profile.path())
+                .output()
+                .unwrap();
+            let bin = profile.path().join(".cargo").join("bin");
+            assert!(
+                stdout(&output).contains(&fill(LANDED, None, &bin)),
+                "{shell:?}: {}",
+                stdout(&output)
+            );
         }
     }
 }
