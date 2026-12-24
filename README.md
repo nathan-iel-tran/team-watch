@@ -88,4 +88,6 @@ The `.html` files next to the SVGs are the editable sources, drawn with the diag
 
 The page tests (`tests/page/*.test.mjs`, Node 22 with `node:test` and `playwright-core`) build the binary, write `--snapshot` files, serve the page and drive it in a real browser. They need Chrome installed locally, which `playwright-core` finds as the `chrome` channel; with no Chrome, or to pick another, set `TEAM_WATCH_CHROME` to the executable.
 
+The `install.ps1` tests (`cargo test --test install`) run the script under every PowerShell on `PATH` (`pwsh` everywhere, plus `powershell.exe` on Windows) with a fake `cargo`. With no `pwsh` on `PATH` they skip and print `SKIPPED`, which `cargo test` hides unless you pass `-- --nocapture`. Set `TEAM_WATCH_REQUIRE_PWSH=1` to fail instead of skip; CI sets it on the ubuntu and windows jobs.
+
 CI runs these on ubuntu and macOS (GitHub's Intel runner, because its Apple silicon pool often has no free machine), builds and tests on windows, runs gitleaks, the page-test job and a public-safety scan that fails on any owner or org name in any tracked file outside `src/` (and in any snapshot directory) other than `example-owner` / `example-org`.
