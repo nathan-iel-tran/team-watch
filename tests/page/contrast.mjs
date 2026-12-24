@@ -80,5 +80,19 @@ export function measureText() {
       need: large ? 3 : 4.5,
     });
   }
+  for (const input of document.querySelectorAll("input[placeholder]")) {
+    if (input.value || getComputedStyle(input).visibility !== "visible" || input.getClientRects().length === 0) continue;
+    const holder = getComputedStyle(input, "::placeholder");
+    const chain = [];
+    for (let up = input; up; up = up.parentElement) chain.unshift(up);
+    const ink = parse(holder.color);
+    const size = parseFloat(holder.fontSize);
+    found.push({
+      text: input.placeholder.slice(0, 40),
+      where: "input::placeholder",
+      ratio: ratio(flatten(chain, { ...ink, a: ink.a * Number(holder.opacity) }), flatten(chain)),
+      need: size >= 24 ? 3 : 4.5,
+    });
+  }
   return found;
 }

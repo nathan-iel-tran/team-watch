@@ -34,6 +34,23 @@ describe("the contrast measure", () => {
   });
 });
 
+describe("the filter box", () => {
+  for (const scheme of ["dark", "light"]) {
+    for (const width of [1280, 390]) {
+      it(`keeps its placeholder at AA contrast (${scheme}, ${width}px)`, async () => {
+        const { page, context } = await open(browser, snapshot("healthy").url, { width, height: 844, scheme });
+        await page.keyboard.press("/");
+        await settled(page);
+        const measured = await page.evaluate(measureText);
+        await context.close();
+        const holder = measured.find((m) => m.where === "input::placeholder");
+        assert.ok(holder, "the placeholder was not measured");
+        assert.ok(holder.ratio >= holder.need, `${holder.ratio.toFixed(2)}:1, needs ${holder.need}:1`);
+      });
+    }
+  }
+});
+
 describe("the filtered state", () => {
   const viewports = [
     { width: 1280, height: 800 },

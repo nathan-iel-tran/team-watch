@@ -29,7 +29,7 @@
     ["Enter", "focus this panel"],
     ["o", "open the PR, else the issue, in a new tab"],
     ["/", "filter by repo"],
-    ["Esc", "clear selection, filter and panel"],
+    ["Esc", "clear the selection and panel, then the filter"],
     ["?", "show or hide these keys"],
   ];
   const LINK = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
@@ -459,7 +459,7 @@
     });
     const list = el("div", "rows");
     list.append(...rows);
-    return [el("h2", "panel-title", `${STATION_LABELS[name]} · ${jobs.length} jobs`), list];
+    return [el("h2", "panel-title", `${STATION_LABELS[name]} · ${jobs.length} job${jobs.length === 1 ? "" : "s"}`), list];
   }
 
   function panelHelp() {

@@ -15,6 +15,19 @@ after(async () => {
 const selected = (page) => page.$$eval('[data-job][data-selected="true"]', (e) => [...new Set(e.map((x) => x.dataset.job))]);
 const panelText = (page) => page.textContent("#panel");
 
+async function serving(start, body) {
+  const fake = new Fake("manual", start);
+  const port = await fake.listen();
+  const { page, context } = await open(browser, `http://127.0.0.1:${port}/`);
+  try {
+    await page.waitForSelector('[data-conn="live"]');
+    await body({ page, fake });
+  } finally {
+    await context.close();
+    await fake.stop();
+  }
+}
+
 async function push(page, fake, next, shipped) {
   fake.send({ ...next, today: { ...next.today, shipped } });
   await page.waitForFunction(
@@ -104,6 +117,7 @@ describe("selection and the detail panel", () => {
     await page.keyboard.press("?");
     const text = await panelText(page);
     for (const needle of ["Enter", "Esc", "o", "/", "?"]) assert.ok(text.includes(needle), needle);
+    assert.ok(text.includes("clear the selection and panel, then the filter"), text);
     await page.keyboard.press("?");
     assert.match(await panelText(page), /Sources/);
     await context.close();
@@ -116,6 +130,22 @@ describe("selection and the detail panel", () => {
     assert.equal(await active(page), "main.board");
     await page.keyboard.press("Enter");
     assert.equal(await active(page), "panel");
+    await context.close();
+  });
+
+  it("Esc clears the selection and panel first and the filter on a second press", async () => {
+    const { page, context } = await open(browser, url);
+    await page.keyboard.press("/");
+    await page.keyboard.type("web");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "true");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+    assert.equal(await page.inputValue("#filter"), "web");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.inputValue("#filter"), "");
+    assert.equal(await page.$$eval('[data-dim="true"]', (e) => e.length), 0);
     await context.close();
   });
 
@@ -551,19 +581,6 @@ describe("focus when the control that had it disappears", () => {
   const model = once("healthy");
   const clone = () => structuredClone(model);
 
-  async function serving(start, body) {
-    const fake = new Fake("manual", start);
-    const port = await fake.listen();
-    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`);
-    try {
-      await page.waitForSelector('[data-conn="live"]');
-      await body({ page, fake });
-    } finally {
-      await context.close();
-      await fake.stop();
-    }
-  }
-
   const applied = (page, fake, next) => push(page, fake, next, 7);
 
   it("parks focus on the panel when a board control leaves while the panel is open", async () => {
@@ -693,6 +710,18 @@ describe("live updates", () => {
       await context.close();
       await fake.stop();
     }
+  });
+
+  it("titles an open list that shrinks to one job in the singular", async () => {
+    const busy = once("busy");
+    await serving(busy, async ({ page, fake }) => {
+      await page.click('[data-station="intake"] .more');
+      assert.match(await page.textContent("#panel .panel-title"), /· 9 jobs$/);
+      const next = structuredClone(busy);
+      next.stations.intake.jobs = next.stations.intake.jobs.slice(0, 1);
+      await push(page, fake, next, 7);
+      assert.match(await page.textContent("#panel .panel-title"), /· 1 job$/);
+    });
   });
 
   it("keeps the panel scroll for the same job across an update and starts at the top for another", async () => {

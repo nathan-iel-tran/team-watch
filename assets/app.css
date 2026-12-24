@@ -139,6 +139,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 [data-job][data-dim="true"] .dot { opacity: 0.35; }
 .pill[data-selected="true"], .card[data-selected="true"] { border-color: var(--tetsu); }
 #filter { flex: 0 1 220px; min-width: 0; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+#filter::placeholder { color: var(--sec); opacity: 1; }
 #filter:focus-visible { outline-offset: 0; border-color: var(--tetsu); }
 
 .foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 22px; padding: 12px 22px; border-top: 1px solid var(--rule); color: var(--sec); }
