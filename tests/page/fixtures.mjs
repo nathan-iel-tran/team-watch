@@ -137,6 +137,20 @@ function scenario(name) {
         openPrs: [],
         merged: [],
       };
+    case "durations":
+      return {
+        ...base,
+        concurrency: 3,
+        librarianDay: "2026-01-03",
+        records: [
+          record("example-owner/app", 41, "running", { started: "2026-12-16T20:59:15Z", alive: true }),
+          record("example-owner/web", 42, "running", { started: "2026-12-16T20:56:00Z", alive: true }),
+          record("example-owner/worker", 43, "running", { started: "2026-12-16T17:53:00Z", alive: true }),
+        ],
+        issues: [],
+        openPrs: [],
+        merged: [],
+      };
     case "github-down":
       return { ...base, ghFails: true };
     case "github-down-quiet":
@@ -218,7 +232,7 @@ export function sources(name) {
       dispatch_every_minutes: 10,
     }),
   );
-  writeFileSync(join(state, "librarian/2026-12-16.json"), "{}");
+  writeFileSync(join(state, `librarian/${s.librarianDay ?? "2026-12-16"}.json`), "{}");
   return {
     dir,
     expectedStatus: s.ghFails || s.recordsFail || s.scheduleFails ? 1 : 0,

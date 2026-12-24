@@ -16,6 +16,7 @@ export class Fake {
   constructor(mode, model) {
     this.mode = mode;
     this.model = JSON.stringify(model);
+    this.eventRequests = 0;
     this.streams = new Set();
     this.timers = new Set();
     this.sockets = new Set();
@@ -25,6 +26,7 @@ export class Fake {
 
   handle(req, res) {
     const path = req.url.split("?")[0];
+    if (path === "/events") this.eventRequests += 1;
     if (path === "/model") {
       res.writeHead(this.modelStatus ?? 200, { "content-type": "application/json" }).end(this.model);
     } else if (path === "/events" && this.mode === "refuse") {

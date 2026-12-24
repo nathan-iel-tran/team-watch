@@ -198,6 +198,13 @@ describe("GitHub down snapshot", () => {
     assert.match(await page.textContent("#notes"), /GitHub.*HTTP 502/);
     await context.close();
   });
+
+  it("gives each unknown mark an accessible name carrying the reason", async () => {
+    const { page, context } = await open(browser, url);
+    const marks = page.getByRole("img", { name: /^unknown: .*HTTP 502/ });
+    assert.equal(await marks.count(), 5);
+    await context.close();
+  });
 });
 
 describe("run records down snapshot", () => {

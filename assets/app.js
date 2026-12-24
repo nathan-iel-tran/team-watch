@@ -131,6 +131,7 @@
     if (st.state === "ok") return;
     const mark = el("span", "unknown-mark", "?");
     mark.title = st.error ?? "unknown";
+    mark.setAttribute("role", "img");
     mark.setAttribute("aria-label", `unknown: ${st.error ?? "no reason given"}`);
     head.append(mark);
     if (count > 0) head.append(el("span", "count", `≥${count}`));

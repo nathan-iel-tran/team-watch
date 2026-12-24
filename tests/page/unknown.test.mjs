@@ -122,7 +122,10 @@ describe("unknown values are never drawn as known ones", () => {
       await live(page);
       await page.$eval("#notes .source", (n) => (n.dataset.mark = "same node"));
       fake.send(model);
-      await page.waitForTimeout(300);
+      const later = structuredClone(model);
+      later.today.answered = 7;
+      fake.send(later);
+      await page.waitForFunction(() => document.querySelector('[data-foot="today"]').textContent.includes("7 answered"));
       assert.equal(await page.$eval("#notes .source", (n) => n.dataset.mark), "same node");
     });
   });
@@ -153,7 +156,11 @@ describe("a stream that never speaks", () => {
         fake.mode = "refuse";
         await page.clock.fastForward(32000);
         await page.waitForSelector('[data-conn="disconnected"]');
-        await page.waitForTimeout(500);
+        for (let step = 0; fake.eventRequests < 3; step++) {
+          assert.ok(step < 15, `the refusal never led to a retry (${fake.eventRequests} stream requests)`);
+          await page.clock.fastForward(1000);
+          await new Promise((done) => setTimeout(done, 50));
+        }
         assert.match(await text(page, "#notes"), /event stream went silent/);
       },
       { fakeClock: true },
