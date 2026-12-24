@@ -80,7 +80,7 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 
 #### Scenario: Disconnected text stays readable
 - **WHEN** the page is disconnected, in the dark or the light theme, at desktop width or 390 px
-- **THEN** every text element measures at least 4.5:1 (3:1 for text of 24 px and up) once its opacity and its real background are applied, and the frozen look comes from dimmed lines, nodes and dots and quieter text colours, not from fading the text
+- **THEN** every text element measures at least 4.5:1 (3:1 for text of 24 px and up) once its opacity and its real background are applied, and the frozen look comes from dimmed lines, nodes and dots and text inks chosen to keep 4.5:1, not from fading the text
 
 ### Requirement: Refresh and honest unknowns
 The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and schedule every 60 seconds. The model SHALL carry the time of the last good GitHub data and each source's error. When a source fails, the stations that depend on it SHALL have state `unknown` with the error and the page SHALL show them as `?`; no station SHALL be shown empty because of an error.
@@ -198,7 +198,7 @@ A station with more than 5 jobs SHALL show 4 pills and `+<n>`, and activating `+
 - **THEN** intake shows 4 pills and `+5`, and activating it lists 9 jobs
 
 ### Requirement: Interaction and layout
-Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the open panel, whether it shows a job, a list or the keys, from the page, the board or the control the panel is anchored to; `o` SHALL open the PR, else the issue, in a new tab once per key press (a held key does not repeat it); `/` SHALL filter by repo; `Esc` SHALL clear the selection and panel, and a second press the filter; `?` SHALL show or hide the keys. Opening a `+<n>` list SHALL clear the selection, and an arrow key that selects a job with no pill SHALL move focus to its `+<n>`. Every control SHALL be a button, link or input with visible focus. Below 960 px the panel SHALL become a bottom sheet; picking a job or `+<n>`, and while the sheet is open moving keyboard focus onto one, SHALL scroll that control above the sheet, and a live update SHALL NOT move the page. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is. When the control that has focus disappears in an update, focus SHALL move to the panel while it is open, to the `+<n>` of the station a focused job moved behind, or else to the board, and SHALL never be dropped to the document body.
+Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the open panel, whether it shows a job, a list or the keys, from the page, the board or the control the panel is anchored to; `o` SHALL open the PR, else the issue, in a new tab once per key press (a held key does not repeat it); `/` SHALL filter by repo; `Esc` SHALL clear the selection and panel, and a second press the filter, except that inside the filter box `Esc` SHALL clear the filter first and leave the selection and panel; `?` SHALL show or hide the keys. Opening a `+<n>` list SHALL clear the selection, and an arrow key that selects a job with no pill SHALL move focus to its `+<n>`. Every control SHALL be a button, link or input with visible focus. Below 960 px the panel SHALL become a bottom sheet; picking a job or `+<n>`, and while the sheet is open moving keyboard focus onto one, SHALL scroll that control above the sheet, and a live update SHALL NOT move the page. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is. When the control that has focus disappears in an update, focus SHALL move to the panel while it is open, to the `+<n>` of the station a focused job moved behind, or else to the board, and SHALL never be dropped to the document body.
 
 #### Scenario: Detail panel
 - **WHEN** a review job is selected
@@ -218,7 +218,7 @@ Clicking a job SHALL select it; arrow keys SHALL move the selection in loop orde
 
 #### Scenario: Filtered text stays readable
 - **WHEN** a repo filter dims the jobs of other repos, in the dark or the light theme, at desktop width or 390 px
-- **THEN** every text element still measures at least 4.5:1, because a dimmed job loses its fill, takes the quiet rule colour for its border, shows a fainter dot and uses a quieter text colour, instead of fading with opacity
+- **THEN** every text element still measures at least 4.5:1, because a dimmed job loses its fill, takes the quiet rule colour for its border, shows a fainter dot and uses a text colour chosen to keep 4.5:1, instead of fading with opacity
 
 #### Scenario: Filter placeholder stays readable
 - **WHEN** the filter box is open and empty, in the dark or the light theme
