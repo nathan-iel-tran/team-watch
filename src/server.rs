@@ -190,7 +190,41 @@ fn event_head() -> Vec<u8> {
     head.into_bytes()
 }
 
-fn write_within(stream: &mut TcpStream, data: &[u8], total: Duration) -> io::Result<()> {
+/// The socket calls `write_within` makes besides writing; a `TcpStream`, or a stand-in in tests.
+pub trait Wire {
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    fn take_error(&self) -> io::Result<Option<io::Error>>;
+}
+
+impl Wire for TcpStream {
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_write_timeout(self, timeout)
+    }
+
+    fn take_error(&self) -> io::Result<Option<io::Error>> {
+        TcpStream::take_error(self)
+    }
+}
+
+fn pending_or<W: Wire + ?Sized>(wire: &W, refused: io::Error) -> io::Error {
+    // XNU refuses setsockopt with EINVAL on a socket shut both ways, as a reset leaves it, and keeps the reset pending: https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/uipc_socket.c (sosetoptlock)
+    match wire.take_error() {
+        Ok(Some(pending)) => pending,
+        Ok(None) => refused,
+        Err(e) => io::Error::new(
+            refused.kind(),
+            format!("{refused}; reading the pending socket error: {e}"),
+        ),
+    }
+}
+
+/// Writes all of `data` within `total` in all, in chunks, each under what is left of the deadline.
+/// A socket that refuses its timeout because the peer already reset it reports the reset.
+pub fn write_within<W: Wire + Write>(
+    stream: &mut W,
+    data: &[u8],
+    total: Duration,
+) -> io::Result<()> {
     let deadline = Instant::now() + total;
     let mut sent = 0;
     while sent < data.len() {
@@ -198,7 +232,9 @@ fn write_within(stream: &mut TcpStream, data: &[u8], total: Duration) -> io::Res
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        stream.set_write_timeout(Some(left))?;
+        stream
+            .set_write_timeout(Some(left))
+            .map_err(|refused| pending_or(stream, refused))?;
         let end = data.len().min(sent + WRITE_CHUNK);
         match stream.write(&data[sent..end]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -210,7 +246,8 @@ fn write_within(stream: &mut TcpStream, data: &[u8], total: Duration) -> io::Res
     Ok(())
 }
 
-fn routine(error: &io::Error) -> bool {
+/// Whether `error` only says the client has gone, which is not worth reporting.
+pub fn client_left(error: &io::Error) -> bool {
     use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected};
     matches!(
         error.kind(),
@@ -228,12 +265,12 @@ fn close(stream: &TcpStream) {
 
 fn send(stream: &mut TcpStream, reply: &Reply, within: Duration, linger: bool) {
     if let Err(e) = write_within(stream, &reply.bytes(), within) {
-        if !routine(&e) {
+        if !client_left(&e) {
             eprintln!("team-watch: response not delivered: {e}");
         }
     } else if linger {
         if let Err(e) = stream.shutdown(Shutdown::Write) {
-            if !routine(&e) {
+            if !client_left(&e) {
                 eprintln!("team-watch: closing a connection: {e}");
             }
         }
@@ -302,7 +339,9 @@ fn read_head(stream: &mut TcpStream, within: Duration) -> Result<Vec<u8>, Early>
         if left.is_zero() {
             return Err(timed_out());
         }
-        stream.set_read_timeout(Some(left)).map_err(Early::Failed)?;
+        stream
+            .set_read_timeout(Some(left))
+            .map_err(|refused| Early::Failed(pending_or(stream, refused)))?;
         match stream.read(&mut chunk) {
             Ok(0) if head.is_empty() => return Err(Early::Nothing),
             Ok(0) => return Err(Early::Refuse(bad_reply("incomplete request head"))),
@@ -472,7 +511,7 @@ impl Context {
             Err(Early::Refuse(reply)) => return send(&mut stream, &reply, self.config.stall, true),
             Err(Early::Nothing) => return close(&stream),
             Err(Early::Failed(e)) => {
-                if !routine(&e) {
+                if !client_left(&e) {
                     eprintln!("team-watch: reading a request: {e}");
                 }
                 return close(&stream);
@@ -495,7 +534,7 @@ impl Context {
         };
         match self.stream_events(&mut stream) {
             Ok(()) => {}
-            Err(Gone::Client(e)) if routine(&e) => {}
+            Err(Gone::Client(e)) if client_left(&e) => {}
             Err(Gone::Client(e)) => eprintln!("team-watch: event stream ended: {e}"),
             Err(Gone::Model(e)) => eprintln!("team-watch: event stream ended: {e}"),
         }

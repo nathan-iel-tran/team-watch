@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -1125,4 +1125,73 @@ fn running_out_of_descriptors_is_survived() {
     assert_eq!(get(port, "/model").status, 200);
     assert!(!shared.is_stopped());
     server.stop();
+}
+
+struct Refusing {
+    pending: fn() -> io::Result<Option<io::Error>>,
+}
+
+impl server::Wire for Refusing {
+    fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid argument (os error 22)",
+        ))
+    }
+
+    fn take_error(&self) -> io::Result<Option<io::Error>> {
+        (self.pending)()
+    }
+}
+
+impl Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        panic!("wrote to a socket that refused its timeout")
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn write_to_refusing(pending: fn() -> io::Result<Option<io::Error>>) -> io::Error {
+    server::write_within(&mut Refusing { pending }, b"data", Duration::from_secs(1)).unwrap_err()
+}
+
+#[test]
+fn a_socket_that_refuses_its_timeout_after_a_reset_reports_the_reset_as_a_client_gone() {
+    let error = write_to_refusing(|| Ok(Some(io::ErrorKind::ConnectionReset.into())));
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    assert!(server::client_left(&error), "{error}");
+}
+
+#[test]
+fn a_socket_that_refuses_its_timeout_with_nothing_pending_reports_the_refusal() {
+    let error = write_to_refusing(|| Ok(None));
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!server::client_left(&error), "{error}");
+    assert!(error.to_string().contains("Invalid argument"), "{error}");
+}
+
+#[test]
+fn a_pending_error_that_cannot_be_read_is_reported_with_the_refusal() {
+    let error = write_to_refusing(|| Err(io::Error::other("getsockopt failed")));
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!server::client_left(&error), "{error}");
+    let text = error.to_string();
+    assert!(text.contains("Invalid argument"), "{text}");
+    assert!(text.contains("getsockopt failed"), "{text}");
+}
+
+#[test]
+fn the_departures_a_client_can_cause_are_not_reported_and_misuse_is() {
+    use io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionReset, InvalidInput, NotConnected, TimedOut,
+    };
+    for kind in [BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected] {
+        assert!(server::client_left(&kind.into()), "{kind:?}");
+    }
+    for kind in [InvalidInput, TimedOut] {
+        assert!(!server::client_left(&kind.into()), "{kind:?}");
+    }
 }

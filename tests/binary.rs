@@ -261,6 +261,134 @@ fn running_out_of_descriptors_is_survived_and_recovered_from() {
     assert!(child.0.try_wait().unwrap().is_none());
 }
 
+fn serving(sandbox: &Sandbox) -> (Killed, u16) {
+    let mut child = Killed(
+        team_watch(sandbox, &["--port", "0", "--no-open"])
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    (child, url_port(&first))
+}
+
+fn reset(stream: TcpStream) {
+    use std::os::fd::AsRawFd;
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    let set = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            std::ptr::addr_of!(linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+fn open_events(port: u16) -> BufReader<TcpStream> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+    stream
+        .write_all(format!("GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+        .unwrap();
+    BufReader::new(stream)
+}
+
+fn next_model_event(events: &mut BufReader<TcpStream>) {
+    loop {
+        let mut line = String::new();
+        assert_ne!(events.read_line(&mut line).unwrap(), 0, "the stream ended");
+        if line == "event: model\n" {
+            return;
+        }
+    }
+}
+
+fn drain_until_quiet(events: &mut BufReader<TcpStream>) {
+    let quiet = std::time::Duration::from_secs(1);
+    events.get_ref().set_read_timeout(Some(quiet)).unwrap();
+    loop {
+        let mut line = String::new();
+        match events.read_line(&mut line) {
+            Ok(0) => panic!("the stream ended"),
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    events
+        .get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+}
+
+fn stderr_after_kill(mut child: Killed) -> String {
+    assert!(child.0.try_wait().unwrap().is_none(), "the program exited");
+    let mut stderr = child.0.stderr.take().unwrap();
+    child.0.kill().unwrap();
+    within_30_s("the program's stderr to end", move || {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).map(|_| text)
+    })
+    .unwrap()
+}
+
+fn assert_no_departure_noise(stderr: &str) {
+    for noise in [
+        "event stream ended",
+        "response not delivered",
+        "reading a request",
+    ] {
+        assert!(!stderr.contains(noise), "{stderr}");
+    }
+}
+
+#[test]
+fn an_event_stream_whose_client_resets_is_not_reported() {
+    let sandbox = sandbox();
+    let (child, port) = serving(&sandbox);
+    let mut leaving = open_events(port);
+    let mut staying = open_events(port);
+    next_model_event(&mut leaving);
+    drain_until_quiet(&mut staying);
+    reset(leaving.into_inner());
+    next_model_event(&mut staying);
+    next_model_event(&mut staying);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_no_departure_noise(&stderr_after_kill(child));
+}
+
+#[test]
+fn a_client_that_resets_before_it_reads_its_answer_is_not_reported() {
+    let sandbox = sandbox();
+    let (child, port) = serving(&sandbox);
+    for _ in 0..40 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+            .unwrap();
+        reset(stream);
+    }
+    assert!(model(port).starts_with("HTTP/1.1 200"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_no_departure_noise(&stderr_after_kill(child));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn http2_prefaces_do_not_leak_threads_or_descriptors() {
