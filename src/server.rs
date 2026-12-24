@@ -22,6 +22,7 @@ pub const MAX_HEADERS: usize = 64;
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const REFUSAL_DEADLINE: Duration = Duration::from_secs(1);
 const WRITE_CHUNK: usize = 64 * 1024;
+const MAX_REFUSALS: usize = 16;
 const LINGER: Duration = Duration::from_millis(100);
 const LINGER_BYTES: usize = 64 * 1024;
 
@@ -414,6 +415,7 @@ struct Context {
     port: u16,
     connections: Arc<Gate>,
     streams: Arc<Gate>,
+    refusals: Arc<Gate>,
     failure: Mutex<Option<String>>,
 }
 
@@ -547,10 +549,26 @@ fn out_of_resources(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(10024 | 10055))
 }
 
-fn admit(context: &Arc<Context>, mut stream: TcpStream) {
-    let Some(permit) = context.connections.acquire() else {
-        let refusal = Reply::text(503, "too many connections");
+/// Answers 503 off the accept thread, with the same lingering discard as every other
+/// response so the client sees the answer and not a reset (Windows drops the answer on a
+/// reset). Beyond `MAX_REFUSALS` in flight the connection is only closed.
+fn refuse(context: &Arc<Context>, mut stream: TcpStream) {
+    let refusal = Reply::text(503, "too many connections");
+    let Some(permit) = context.refusals.acquire() else {
         return send(&mut stream, &refusal, REFUSAL_DEADLINE, false);
+    };
+    let spawned = thread::Builder::new().spawn(move || {
+        send(&mut stream, &refusal, REFUSAL_DEADLINE, true);
+        drop(permit);
+    });
+    if let Err(e) = spawned {
+        eprintln!("team-watch: could not start a refusal thread: {e}");
+    }
+}
+
+fn admit(context: &Arc<Context>, stream: TcpStream) {
+    let Some(permit) = context.connections.acquire() else {
+        return refuse(context, stream);
     };
     let context = Arc::clone(context);
     let spawned = thread::Builder::new().spawn(move || {
@@ -608,6 +626,7 @@ impl Server {
             shared: Arc::clone(shared),
             connections: Gate::new(config.max_connections),
             streams: Gate::new(config.max_streams),
+            refusals: Gate::new(MAX_REFUSALS),
             config,
             port,
             failure: Mutex::new(None),
