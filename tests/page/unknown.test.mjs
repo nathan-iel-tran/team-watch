@@ -106,6 +106,24 @@ describe("unknown values are never drawn as known ones", () => {
     );
   });
 
+  it("shows an unknown engineer run time as ? in the panel too and never ticks it", async () => {
+    const model = once("healthy");
+    model.stations.engineers.slots[0].elapsed_s = null;
+    await served(
+      model,
+      "manual",
+      async (page) => {
+        await live(page);
+        await page.click(".card");
+        assert.equal(await text(page, "#panel .elapsed"), "?");
+        assert.equal(await page.$$eval("#panel [data-elapsed]", (e) => e.length), 0);
+        await page.clock.fastForward(20000);
+        assert.equal(await text(page, "#panel .elapsed"), "?");
+      },
+      { fakeClock: true },
+    );
+  });
+
   it("wraps source errors in full instead of cutting them off", async () => {
     const model = once("github-down");
     model.sources.github.error = "x".repeat(400);

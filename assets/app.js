@@ -138,6 +138,13 @@
     return el("span", "caption", `${CI_TEXT[job.ci] ?? CI_TEXT.unknown} · ${review}`);
   }
 
+  function elapsedOf(slot) {
+    const elapsed = el("span", "elapsed");
+    if (typeof slot.elapsed_s === "number") elapsed.dataset.elapsed = String(slot.elapsed_s);
+    else elapsed.textContent = "?";
+    return elapsed;
+  }
+
   function engineerCard(slot) {
     const job = slot.job;
     const card = jobButton("card", job);
@@ -148,10 +155,7 @@
       run.append(el("span", "gone", "process gone"));
     } else {
       if (typeof slot.step === "string") run.append(el("span", "step", `${slot.step} · `));
-      const elapsed = el("span", "elapsed");
-      if (typeof slot.elapsed_s === "number") elapsed.dataset.elapsed = String(slot.elapsed_s);
-      else elapsed.textContent = "?";
-      run.append(elapsed);
+      run.append(elapsedOf(slot));
     }
     card.append(who, run);
     return card;
@@ -404,11 +408,7 @@
     if (slot) {
       const step = el("span");
       if (slot.alive === false) step.textContent = "process gone";
-      else {
-        const elapsed = el("span", "elapsed");
-        elapsed.dataset.elapsed = String(slot.elapsed_s ?? 0);
-        step.append(typeof slot.step === "string" ? `${slot.step} · ` : "", elapsed);
-      }
+      else step.append(typeof slot.step === "string" ? `${slot.step} · ` : "", elapsedOf(slot));
       fact(list, "Step", step);
     }
     fact(list, "Labels", job.labels === null ? "?" : job.labels.length ? job.labels.join(", ") : "none");
