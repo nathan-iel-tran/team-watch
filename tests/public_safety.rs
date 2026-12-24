@@ -227,6 +227,16 @@ fn src_code_is_not_scanned() {
 }
 
 #[test]
+fn image_bytes_are_not_scanned_as_text() {
+    let c = corp();
+    let (ok, out) = scan_repo(
+        "git-png",
+        &[("docs/screenshots/a.png", &format!(r#""{c}/widgets""#))],
+    );
+    assert!(ok, "{out}");
+}
+
+#[test]
 fn repo_design_refs_and_tracked_files_are_clean() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = Command::new("bash")
