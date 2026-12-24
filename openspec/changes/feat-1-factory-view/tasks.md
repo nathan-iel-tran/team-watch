@@ -21,6 +21,7 @@ Each group below is one issue and one PR, built by the do-no-work team in this o
 - [x] 5.1 Page tests (`node:test` + headless browser on a snapshot): a job at each station; four engineers in four repos; each return path occupied, and empty with a faint stroke and words at AA contrast; API error shows `?`; overflow `+<n>`; hostile title stays text (live and snapshot); a `javascript:` PR URL is never linked; served page and snapshot load with zero CSP violations; keys and click selection; 390 px vertical layout with no sideways scroll
 - [x] 5.2 Implement `index.html`, `app.css`, `app.js` and the embedded fonts to match direction B; light theme from the design language under `prefers-color-scheme: light`
 - [x] 5.3 `--snapshot` writes the self-contained file
+- [ ] 5.4 Character key shortcuts (WCAG 2.1.4, #29): tests that `o`, `/` and `?` do nothing while typing in a field or with the setting off and work with it on; the `Single-key shortcuts` checkbox in the keys view, kept in `localStorage`; the footer `Keys` button; 390 px and desktop screenshots in the PR
 
 ## 6. Install, docs and proof
 - [ ] 6.1 Test: both installers hold `cargo install --locked --path .` and a missing-cargo message

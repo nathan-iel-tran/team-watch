@@ -198,7 +198,7 @@ A station with more than 5 jobs SHALL show 4 pills and `+<n>`, and activating `+
 - **THEN** intake shows 4 pills and `+5`, and activating it lists 9 jobs
 
 ### Requirement: Interaction and layout
-Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the open panel, whether it shows a job, a list or the keys, from the page, the board or the control the panel is anchored to; `o` SHALL open the PR, else the issue, in a new tab once per key press (a held key does not repeat it); `/` SHALL filter by repo; `Esc` SHALL clear the selection and panel, and a second press the filter, except that inside the filter box `Esc` SHALL clear the filter first and leave the selection and panel; `?` SHALL show or hide the keys. Opening a `+<n>` list SHALL clear the selection, and an arrow key that selects a job with no pill SHALL move focus to its `+<n>`. Every control SHALL be a button, link or input with visible focus. Below 960 px the panel SHALL become a bottom sheet; picking a job or `+<n>`, and while the sheet is open moving keyboard focus onto one, SHALL scroll that control above the sheet, and a live update SHALL NOT move the page. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is. When the control that has focus disappears in an update, focus SHALL move to the panel while it is open, to the `+<n>` of the station a focused job moved behind, or else to the board, and SHALL never be dropped to the document body.
+Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the open panel, whether it shows a job, a list or the keys, from the page, the board or the control the panel is anchored to; `o` SHALL open the PR, else the issue, in a new tab once per key press (a held key does not repeat it); `/` SHALL filter by repo; `Esc` SHALL clear the selection and panel, and a second press the filter, except that inside the filter box `Esc` SHALL clear the filter first and leave the selection and panel; `?` SHALL show or hide the keys (`o`, `/` and `?` also follow the next requirement). Opening a `+<n>` list SHALL clear the selection, and an arrow key that selects a job with no pill SHALL move focus to its `+<n>`. Every control SHALL be a button, link or input with visible focus. Below 960 px the panel SHALL become a bottom sheet; picking a job or `+<n>`, and while the sheet is open moving keyboard focus onto one, SHALL scroll that control above the sheet, and a live update SHALL NOT move the page. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is. When the control that has focus disappears in an update, focus SHALL move to the panel while it is open, to the `+<n>` of the station a focused job moved behind, or else to the board, and SHALL never be dropped to the document body.
 
 #### Scenario: Detail panel
 - **WHEN** a review job is selected
@@ -231,6 +231,37 @@ Clicking a job SHALL select it; arrow keys SHALL move the selection in loop orde
 #### Scenario: Focused job disappears
 - **WHEN** a job has keyboard focus and an update moves it behind a station's `+<n>`, or removes it, with the panel closed
 - **THEN** focus is on that station's `+<n>` in the first case and on the board in the second, and with the panel open it is on the panel
+
+### Requirement: Character key shortcuts
+The single-character shortcuts (`o`, `/` and `?`) SHALL do nothing while keyboard focus is in a text field, a text area, a select or editable content, so typing there is never taken as a command (WCAG 2.1.4). They SHALL also do nothing, leaving the key press to the browser, while the `Single-key shortcuts` setting is off. The setting SHALL be a checkbox in the keys view, on by default, saved in the browser's `localStorage` and read again on load. The keys view SHALL be reachable without a character key, through a visible `Keys` button in the footer that shows and hides it and moves focus into it, so turning the shortcuts off never hides the way back to the setting, and the keys view SHALL mark `o`, `/` and `?` as off while the setting is off. Arrow keys, `Enter` and `Esc` are not character keys and SHALL work whatever the setting is, except in a text field, which keeps its own keys. When the browser refuses to store the setting, the checkbox SHALL still take effect until the page is reloaded and the keys view SHALL say the setting is not saved.
+
+#### Scenario: Typing in the filter box
+- **WHEN** focus is in the repo filter box and `o`, `/` or `?` is typed
+- **THEN** the characters land in the box, no tab opens, no second filter opens and the panel does not change
+
+#### Scenario: Typing in any other field
+- **WHEN** focus is in a text area, a select or editable content and `o`, `/` or `?` is pressed
+- **THEN** no tab opens, the filter box does not open and the panel does not change
+
+#### Scenario: Shortcuts off
+- **WHEN** the setting is off and focus is on the page, the board or a job
+- **THEN** `o` opens no tab, `/` does not open the filter box and `?` does not show the keys, and the arrow keys, `Enter` and `Esc` still work
+
+#### Scenario: Shortcuts on by default
+- **WHEN** the page loads with nothing saved
+- **THEN** `o`, `/` and `?` work from the page, the board or a job
+
+#### Scenario: The setting is kept
+- **WHEN** the setting is turned off and the page is reloaded
+- **THEN** it is still off, and after it is turned on and the page reloaded it is on
+
+#### Scenario: The way back stays open
+- **WHEN** the setting is off and a keyboard user presses `Tab` to the footer's `Keys` button, `Enter`, `Tab` to the checkbox and `Space`
+- **THEN** the keys view is open, the checkbox is checked and `o`, `/` and `?` work again
+
+#### Scenario: Storage refused
+- **WHEN** the browser refuses to store the setting
+- **THEN** the checkbox still changes what the keys do until the page is reloaded, and the keys view says the setting is not saved
 
 ### Requirement: One-shot modes
 `--once` SHALL run each collector once, print the model as JSON and exit 0, or 1 when any source failed. `--snapshot <file>` SHALL write one self-contained HTML file holding the page, its assets and the model, needing no server and no network, and exit.
