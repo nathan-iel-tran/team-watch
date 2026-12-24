@@ -48,6 +48,7 @@
     why: "",
     sel: null,
     view: "overview",
+    helpFrom: "overview",
     list: null,
     filter: "",
     shown: null,
@@ -522,7 +523,8 @@
   }
 
   function anchorSelector() {
-    if (state.view === "list") return `[data-more="${quote(state.list)}"]`;
+    const view = state.view === "help" ? state.helpFrom : state.view;
+    if (view === "list") return `[data-more="${quote(state.list)}"]`;
     const entry = entries(state.model).find((e) => e.key === state.sel);
     if (!entry) return null;
     const pill = jobSelector(entry.key);
@@ -777,7 +779,11 @@
   }
 
   function toggleHelp() {
-    state.view = state.view === "help" ? (state.sel ? "job" : "overview") : "help";
+    if (state.view === "help") state.view = state.helpFrom;
+    else {
+      state.helpFrom = state.view;
+      state.view = "help";
+    }
     repaint();
   }
 

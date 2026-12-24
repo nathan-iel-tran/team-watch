@@ -207,6 +207,36 @@ describe("overflow", () => {
   });
 });
 
+describe("hiding the keys", () => {
+  const { url } = snapshot("busy");
+
+  it("brings back the open overflow list and the +n that focus returns to", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="intake"] .more');
+    await page.keyboard.press("?");
+    assert.match(await panelText(page), /Keys/);
+    await page.keyboard.press("?");
+    assert.equal(await page.$$eval("#panel [data-list-job]", (e) => e.length), 9);
+    assert.match(await panelText(page), /You \+ chief · 9 jobs/);
+    await page.keyboard.press("?");
+    await page.click("h1");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+    assert.equal(await active(page), "more intake");
+    await context.close();
+  });
+
+  it("brings back the selected job", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="engineers"] [data-job]');
+    const before = await panelText(page);
+    await page.keyboard.press("?");
+    await page.keyboard.press("?");
+    assert.equal(await panelText(page), before);
+    await context.close();
+  });
+});
+
 describe("phone width", () => {
   const { url } = snapshot("busy");
 
