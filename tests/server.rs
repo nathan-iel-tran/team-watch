@@ -1011,17 +1011,19 @@ fn a_listener_failure_stops_the_program_and_is_reported() {
 
 #[test]
 fn a_listener_that_failed_is_stopped_quietly() {
-    let closed = server::bind(0).unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
-    let shared = Shared::new();
-    let broken = Broken(Some(std::io::Error::new(
-        std::io::ErrorKind::InvalidInput,
-        "listener is gone",
-    )));
-    let server = Server::start_with(broken, port, &shared, config());
-    assert!(server.wait().is_err());
-    server.stop();
+    for _ in 0..300 {
+        let closed = server::bind(0).unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let shared = Shared::new();
+        let broken = Broken(Some(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "listener is gone",
+        )));
+        let server = Server::start_with(broken, port, &shared, config());
+        assert!(server.wait().is_err());
+        server.stop();
+    }
 }
 
 #[test]

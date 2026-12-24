@@ -600,7 +600,10 @@ fn accept_until_stopped(incoming: &mut impl Incoming, context: &Arc<Context>) {
                 eprintln!("team-watch: accept: {e}");
                 thread::sleep(ACCEPT_BACKOFF);
             }
-            Err(e) => return context.fail(format!("server stopped: accepting connections: {e}")),
+            Err(e) => {
+                context.accept_ended.store(true, Ordering::SeqCst);
+                return context.fail(format!("server stopped: accepting connections: {e}"));
+            }
         }
     }
 }

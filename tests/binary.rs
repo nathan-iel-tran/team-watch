@@ -238,11 +238,10 @@ fn answers_eventually(port: u16) {
 
 #[test]
 fn many_idle_clients_under_a_256_descriptor_limit_do_not_lock_the_server_up() {
-    let (child, port) = spawn_limited(&sandbox(), 256);
+    let (_child, port) = spawn_limited(&sandbox(), 256);
     let idle: Vec<TcpStream> = (0..130)
         .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
         .collect();
-    assert!(child.0.id() > 0);
     drop(idle);
     answers_eventually(port);
 }
