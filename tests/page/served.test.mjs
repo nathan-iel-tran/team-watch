@@ -84,7 +84,11 @@ describe("served page", () => {
       await server.stop();
       await page.waitForSelector('[data-conn="disconnected"]', { timeout: 15000 });
       assert.match(await page.textContent("#notes"), /Disconnected/);
-      assert.equal(await page.$eval(".board", (e) => getComputedStyle(e).opacity), "0.5");
+      const opacity = (selector) => page.$eval(selector, (e) => getComputedStyle(e).opacity);
+      assert.equal(await opacity(".board"), "1");
+      for (const graphic of [".board .node", ".board .rail", ".board .dot"]) {
+        assert.equal(await opacity(graphic), "0.5", graphic);
+      }
       await context.close();
     }));
 });
