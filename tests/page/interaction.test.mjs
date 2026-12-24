@@ -724,7 +724,7 @@ describe("live updates", () => {
       const calls = [];
       const original = Element.prototype.animate;
       Element.prototype.animate = function animate(keyframes, options) {
-        calls.push({ job: this.dataset.job, duration: options.duration });
+        calls.push({ job: this.dataset.job, duration: options.duration, keyframes: JSON.parse(JSON.stringify(keyframes)) });
         return original.call(this, keyframes, options);
       };
       window.__animateCalls = calls;
@@ -803,10 +803,32 @@ describe("live updates", () => {
       next.stations.dispatch.jobs.push(job);
       await push(page, fake, next, 7);
       assert.equal(await page.$$eval('[data-station="dispatch"] [data-job="example-owner/app#10"]', (e) => e.length), 1);
-      assert.deepEqual(await animateCalls(page), [{ job: "example-owner/app#10", duration: 400 }]);
+      const [move, ...rest] = await animateCalls(page);
+      assert.deepEqual(rest, []);
+      assert.equal(move.job, "example-owner/app#10");
+      assert.equal(move.duration, 400);
+      assert.equal(move.keyframes.length, 2);
+      const offset = String(move.keyframes[0].transform).match(/^translate\((-?[\d.]+)px, (-?[\d.]+)px\)$/);
+      assert.ok(offset, `the job starts from its old place: ${JSON.stringify(move.keyframes)}`);
+      assert.ok(Number(offset[1]) !== 0 || Number(offset[2]) !== 0, `the job starts where it already is: ${offset[0]}`);
+      assert.deepEqual(move.keyframes[1], { transform: "none" });
       await page.waitForFunction(() => document.getAnimations().length === 0);
       await push(page, fake, next, 8);
       assert.deepEqual(await animateCalls(page), [], "an unchanged update animates nothing");
+    });
+  });
+
+  it("fades a new job in once and animates nothing else", async () => {
+    await session(async ({ page, fake }) => {
+      await recordAnimations(page);
+      const next = clone();
+      const arrival = { ...structuredClone(next.stations.intake.jobs[0]), issue: 77 };
+      next.stations.intake.jobs.push(arrival);
+      await push(page, fake, next, 7);
+      assert.equal(await page.$$eval('[data-job="example-owner/app#77"]', (e) => e.length), 1);
+      assert.deepEqual(await animateCalls(page), [
+        { job: "example-owner/app#77", duration: 400, keyframes: [{ opacity: 0 }, { opacity: 1 }] },
+      ]);
     });
   });
 
