@@ -104,7 +104,28 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .body { display: flex; flex: 1; min-height: 0; }
 .board { flex: 1; min-width: 0; padding: 0 24px 24px; }
 .app[data-conn="disconnected"] .board { opacity: 0.5; }
-.panel { width: 290px; flex: none; padding: 20px; border-left: 1px solid var(--rule); display: flex; flex-direction: column; gap: 14px; overflow-wrap: anywhere; }
+.panel { width: 290px; flex: none; align-self: flex-start; position: sticky; top: 0; max-height: 100vh; overflow-y: auto; padding: 20px; border-left: 1px solid var(--rule); display: flex; flex-direction: column; gap: 14px; overflow-wrap: anywhere; }
+.panel:focus-visible { outline-offset: -2px; }
+@media (min-width: 960px) {
+  .board { border-right: 1px solid var(--rule); }
+  .panel { border-left: 0; }
+}
+.panel .close { display: none; }
+.ref-line { font-size: 12px; color: var(--sec); }
+.job-title { font-size: 16px; font-weight: 500; line-height: 1.35; }
+.job-title.unknown { color: var(--faint); }
+.panel a { color: var(--tetsu-hi); overflow-wrap: anywhere; }
+.btn { display: flex; align-items: center; justify-content: center; min-height: 44px; margin-top: 6px; border: 1px solid var(--tetsu); border-radius: 8px; color: var(--ink) !important; text-decoration: none; font-size: 13px; }
+.btn:hover { background: var(--surface); }
+.rows { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; }
+.row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; border-radius: 6px; }
+.row:hover { background: var(--surface); }
+.row .row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sec); }
+.keys dt { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+.pill[data-selected="true"], .card[data-selected="true"] { border-color: var(--tetsu); }
+[data-job][data-dim="true"] { opacity: 0.35; }
+#filter { flex: 0 1 220px; min-width: 0; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+#filter:focus-visible { outline-offset: 0; border-color: var(--tetsu); }
 
 .foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 22px; padding: 12px 22px; border-top: 1px solid var(--rule); color: var(--sec); }
 .foot b { font-weight: 400; color: var(--ink); }
@@ -136,7 +157,14 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .station .jobs { grid-row: 1; align-self: end; }
 .jobs { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-bottom: 22px; max-width: 100%; min-width: 0; }
 .node { grid-row: 2; position: relative; z-index: 1; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--node); background: var(--ground); }
-.app[data-active="engineers"] [data-station="engineers"] .node { background: var(--tetsu); border-color: var(--tetsu); }
+.app[data-active="intake"] [data-station="intake"] .node,
+.app[data-active="dispatch"] [data-station="dispatch"] .node,
+.app[data-active="engineers"] [data-station="engineers"] .node,
+.app[data-active="review"] [data-station="review"] .node,
+.app[data-active="shipped"] [data-station="shipped"] .node,
+.app[data-active="chief_answer"] .chief .ring,
+.app[data-active="handoff"] .ret-handoff .u { background: var(--tetsu); border-color: var(--tetsu); }
+.app[data-active="handoff"] .ret-handoff .u { background: none; }
 .station .head { grid-row: 3; padding-top: 10px; }
 
 .head { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 0 6px; }
@@ -222,7 +250,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 @media (max-width: 959.98px) {
   .body { flex-direction: column; }
-  .panel { width: auto; border-left: 0; border-top: 1px solid var(--rule); }
+  .panel { width: auto; align-self: stretch; position: static; max-height: none; border-left: 0; border-top: 1px solid var(--rule); }
+  .panel[data-open="true"] { position: fixed; z-index: 5; top: auto; left: 0; right: 0; bottom: 0; max-height: 70vh; background: var(--ground); border-top: 1px solid var(--border); box-shadow: 0 -8px 24px rgb(0 0 0 / 0.3); }
+  .panel[data-open="true"] .close { display: flex; align-items: center; justify-content: center; align-self: flex-end; min-height: 44px; padding: 0 16px; border: 1px solid var(--border); border-radius: 8px; }
+  .row { min-height: 44px; }
 }
 
 @media (max-width: 599.98px) {

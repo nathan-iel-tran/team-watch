@@ -63,6 +63,20 @@ describe("served page", () => {
       await context.close();
     }));
 
+  it("renders a hostile title and a javascript: PR as text when served live", () =>
+    withServer("hostile", async ({ url }) => {
+      const { page, context, problems, violations } = await open(browser, url);
+      await page.waitForSelector('[data-conn="live"]');
+      await page.click('[data-station="engineers"] [data-job]');
+      const text = await page.textContent("#panel");
+      assert.ok(text.includes("javascript:alert(1)"));
+      assert.equal(await page.$$eval("img, [href^='javascript' i]", (e) => e.length), 0);
+      assert.equal(await page.$eval('[data-station="engineers"] [data-job]', (e) => e.title.includes("<img src=x")), true);
+      assert.deepEqual(await violations(), []);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
   it("looks disconnected, not live, when the event stream is lost", () =>
     withServer("healthy", async (server) => {
       const { page, context } = await open(browser, server.url);
