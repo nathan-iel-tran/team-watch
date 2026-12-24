@@ -104,6 +104,12 @@ describe("selection and the detail panel", () => {
     assert.deepEqual(await selected(page), [needs.at(-1)]);
     await page.keyboard.press("ArrowUp");
     assert.deepEqual(await selected(page), [needs.at(-2)]);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ArrowRight");
+    assert.deepEqual(await selected(page), ["example-owner/app#10"]);
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowUp");
+    assert.deepEqual(await selected(page), ["example-owner/app#10"], "the first job is the left edge and the walk stops there");
     await context.close();
   });
 
