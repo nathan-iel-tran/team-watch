@@ -12,7 +12,7 @@ context: |
   any tracked file. Fixtures use example-owner/app style names.
 
   Stack (do NOT introduce alternatives without asking):
-    Rust stable, edition 2021: tiny_http (sync server, 127.0.0.1 only), serde/serde_json, clap, jiff,
+    Rust stable, edition 2021: a std-only GET server (127.0.0.1 only, no HTTP crate), serde/serde_json, clap, jiff,
     wait-timeout. No async runtime: collectors run on std threads. External commands run with a timeout.
     Page: plain HTML, CSS and JavaScript, no framework, no build step, embedded with include_str!.
     Page tests: node:test with a headless browser, pinned in package-lock.json, test-only.
