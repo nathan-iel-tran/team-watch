@@ -40,7 +40,7 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 
 #### Scenario: Clients that hold a connection
 - **WHEN** more clients than the connection limit connect and send nothing, a partial head, or a request they never read the answer to
-- **THEN** each is closed within the head or write deadline, the surplus gets 503, and `/model` answers throughout
+- **THEN** each is closed within the head or write deadline, the surplus gets 503, and the server answers again once they are gone
 
 #### Scenario: Stalled stream
 - **WHEN** a client stops reading an `/events` stream

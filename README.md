@@ -11,7 +11,7 @@ Sources and model are built. `team-watch --once` runs each collector once, print
 - Under SSH with neither `DISPLAY` nor `BROWSER` set no browser opens; the `ssh -L <port>:127.0.0.1:<port> <host>` line is printed under any SSH session (`<host>` is the server address from `SSH_CONNECTION`).
 - `BROWSER` names the program to open (just the program, run directly with the URL as its one argument, never through a shell).
 
-Routes, GET only (any other method is 405): `/` page, `/app.js`, `/app.css`, `/model` the model as JSON, `/events` the model as server-sent events (one on connect, one per refresh, a comment every 15 s; at most 4 at once, a fifth gets 503). A request whose `Host` is missing, repeated, or not `127.0.0.1:<port>` / `localhost:<port>` gets 421. Every response carries the CSP, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, and none carries an `Access-Control-*` header.
+Routes, GET only (any other method is 405): `/` page, `/app.js`, `/app.css`, `/model` the model as JSON, `/events` the model as server-sent events (one on connect, one per refresh, a comment every 15 s; at most 4 at once, a fifth gets 503). A request whose `Host` is missing, repeated, or not `127.0.0.1:<port>` / `localhost:<port>` gets 421. The server is a small std-only HTTP/1.1 implementation: a malformed request gets 400, a head that is slow or over 8 KiB is closed (408), a client that does not take its response within 10 s is closed, at most 64 connections (the surplus gets 503), request bodies are never read, and every response is `Connection: close`. Every response carries the CSP, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, and none carries an `Access-Control-*` header.
 
 ## Architecture
 <picture>

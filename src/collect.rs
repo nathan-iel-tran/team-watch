@@ -165,7 +165,9 @@ impl Sources {
     pub fn apply_github(&mut self, fetch: GithubFetch, at: Timestamp) {
         self.scope.update(fetch.scope, at);
         if let Some(e) = fetch.config_error {
-            self.config.fail(e.to_string());
+            for board in self.boards.values_mut() {
+                board.fail(format!("owner list unreadable: {e}"));
+            }
         }
         for (owner, board) in fetch.boards {
             self.boards

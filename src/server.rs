@@ -1,20 +1,29 @@
-use std::io::{self, Write};
-use std::net::TcpListener;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
-use tiny_http::{Header, Method, Request, Response};
 
 use crate::live::{Now, Shared, Wake};
 use crate::model::{self, Clock};
 
-const WORKERS: usize = 8;
-const MAX_STREAMS: usize = 4;
-const HEARTBEAT: Duration = Duration::from_secs(15);
-const STALL: Duration = Duration::from_secs(10);
+pub const DEFAULT_PORT: u16 = 7341;
+pub const HEARTBEAT: Duration = Duration::from_secs(15);
+pub const STALL: Duration = Duration::from_secs(10);
+pub const HEAD_DEADLINE: Duration = Duration::from_secs(10);
+pub const MAX_CONNECTIONS: usize = 64;
+pub const MAX_STREAMS: usize = 4;
+pub const MAX_HEAD: usize = 8 * 1024;
+pub const MAX_TARGET: usize = 2 * 1024;
+pub const MAX_HEADERS: usize = 64;
+
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+const REFUSAL_DEADLINE: Duration = Duration::from_secs(1);
+const WRITE_CHUNK: usize = 64 * 1024;
+const LINGER: Duration = Duration::from_millis(100);
+const LINGER_BYTES: usize = 64 * 1024;
 
 const CSP: &str = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'";
 const SECURITY: [(&str, &str); 3] = [
@@ -27,15 +36,18 @@ const INDEX: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 
-/// How the server builds models and treats event streams.
+/// How the server builds models and bounds its clients.
 #[derive(Clone)]
 pub struct Config {
     pub now: Now,
     pub zone: TimeZone,
     /// A comment goes out when a stream has been quiet this long.
     pub heartbeat: Duration,
-    /// A stream whose client has not taken a write for this long is dropped and its slot freed.
+    /// A client must take each response, or each event, within this time in total.
     pub stall: Duration,
+    /// A request head must arrive within this time in total.
+    pub head_deadline: Duration,
+    pub max_connections: usize,
     pub max_streams: usize,
 }
 
@@ -46,71 +58,154 @@ impl Config {
             zone,
             heartbeat: HEARTBEAT,
             stall: STALL,
+            head_deadline: HEAD_DEADLINE,
+            max_connections: MAX_CONNECTIONS,
             max_streams: MAX_STREAMS,
         }
     }
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name, value).expect("static ASCII header")
+/// Binds `127.0.0.1:port`, the only address the server ever listens on.
+pub fn bind(port: u16) -> Result<TcpListener, String> {
+    TcpListener::bind(("127.0.0.1", port)).map_err(|e| match e.kind() {
+        io::ErrorKind::AddrInUse => format!("port {port} is in use; pick another with --port"),
+        _ => format!("cannot listen on 127.0.0.1:{port}: {e}"),
+    })
 }
 
-fn reply(status: u16, kind: &str, body: impl Into<Vec<u8>>) -> Response<io::Cursor<Vec<u8>>> {
-    let mut response = Response::from_data(body)
-        .with_status_code(status)
-        .with_header(header("Content-Type", kind));
-    for (name, value) in SECURITY {
-        response = response.with_header(header(name, value));
+/// Where connections come from; a `TcpListener`, or a stand-in in tests.
+pub trait Incoming: Send + 'static {
+    fn accept(&mut self) -> io::Result<TcpStream>;
+}
+
+impl Incoming for TcpListener {
+    fn accept(&mut self) -> io::Result<TcpStream> {
+        TcpListener::accept(self).map(|(stream, _)| stream)
     }
-    response
 }
 
-fn plain(status: u16, text: &str) -> Response<io::Cursor<Vec<u8>>> {
-    reply(status, "text/plain; charset=utf-8", format!("{text}\n"))
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn host_is_ours(request: &Request, port: u16) -> bool {
-    let mut hosts = request
-        .headers()
-        .iter()
-        .filter(|h| h.field.equiv("Host"))
-        .map(|h| h.value.as_str());
-    let (Some(host), None) = (hosts.next(), hosts.next()) else {
-        return false;
-    };
-    [format!("127.0.0.1:{port}"), format!("localhost:{port}")]
-        .iter()
-        .any(|ours| host.eq_ignore_ascii_case(ours))
-}
-
-fn model_json(shared: &Shared, config: &Config) -> Result<String, String> {
-    let now = (config.now)().to_zoned(config.zone.clone());
-    let clock = Clock::new(&now).map_err(|e| format!("clock: {e}"))?;
-    let model = model::build(&shared.read(), &clock);
-    serde_json::to_string(&model).map_err(|e| format!("model: {e}"))
-}
-
-struct Slots {
+struct Gate {
     open: Mutex<usize>,
     max: usize,
 }
 
-struct Slot(Arc<Slots>);
+struct Permit(Arc<Gate>);
 
-impl Slots {
-    fn acquire(self: &Arc<Self>) -> Option<Slot> {
-        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+impl Gate {
+    fn new(max: usize) -> Arc<Self> {
+        Arc::new(Self {
+            open: Mutex::new(0),
+            max,
+        })
+    }
+
+    fn acquire(self: &Arc<Self>) -> Option<Permit> {
+        let mut open = locked(&self.open);
         (*open < self.max).then(|| {
             *open += 1;
-            Slot(Arc::clone(self))
+            Permit(Arc::clone(self))
         })
+    }
+
+    fn count(&self) -> usize {
+        *locked(&self.open)
     }
 }
 
-impl Drop for Slot {
+impl Drop for Permit {
     fn drop(&mut self) {
-        *self.0.open.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        *locked(&self.0.open) -= 1;
     }
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        421 => "Misdirected Request",
+        500 => "Internal Server Error",
+        _ => "Service Unavailable",
+    }
+}
+
+struct Reply {
+    status: u16,
+    kind: &'static str,
+    body: Vec<u8>,
+    allow: bool,
+}
+
+impl Reply {
+    fn new(status: u16, kind: &'static str, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            kind,
+            body: body.into(),
+            allow: false,
+        }
+    }
+
+    fn text(status: u16, text: &str) -> Self {
+        Self::new(status, "text/plain; charset=utf-8", format!("{text}\n"))
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            self.status,
+            reason(self.status),
+            self.kind,
+            self.body.len()
+        );
+        for (name, value) in SECURITY {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if self.allow {
+            out.push_str("Allow: GET\r\n");
+        }
+        out.push_str("\r\n");
+        let mut bytes = out.into_bytes();
+        bytes.extend_from_slice(&self.body);
+        bytes
+    }
+}
+
+fn event_head() -> Vec<u8> {
+    let mut head = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n",
+    );
+    for (name, value) in SECURITY {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    head.into_bytes()
+}
+
+fn write_within(stream: &mut TcpStream, data: &[u8], total: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + total;
+    let mut sent = 0;
+    while sent < data.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_write_timeout(Some(left))?;
+        let end = data.len().min(sent + WRITE_CHUNK);
+        match stream.write(&data[sent..end]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => sent += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 fn routine(error: &io::Error) -> bool {
@@ -121,167 +216,373 @@ fn routine(error: &io::Error) -> bool {
     )
 }
 
-enum Gone {
-    Client(io::Error),
-    Stalled,
-    Model(String),
-}
-
-/// Writes on its own thread so a client that stops reading can block only that thread:
-/// `tiny_http` offers no write timeout and no handle to the socket.
-struct Pump {
-    chunks: Sender<Vec<u8>>,
-    acks: Receiver<io::Result<()>>,
-    stall: Duration,
-}
-
-impl Pump {
-    fn start<W: Write + Send + 'static>(mut writer: W, stall: Duration) -> Self {
-        let (chunks, queue) = mpsc::channel::<Vec<u8>>();
-        let (ack, acks) = mpsc::channel();
-        thread::spawn(move || {
-            for chunk in queue {
-                let result = writer.write_all(&chunk).and_then(|()| writer.flush());
-                let failed = result.is_err();
-                if ack.send(result).is_err() || failed {
-                    return;
-                }
-            }
-        });
-        Self {
-            chunks,
-            acks,
-            stall,
-        }
-    }
-
-    fn send(&self, chunk: impl Into<Vec<u8>>) -> Result<(), Gone> {
-        let gone = || Gone::Client(io::ErrorKind::BrokenPipe.into());
-        self.chunks.send(chunk.into()).map_err(|_| gone())?;
-        match self.acks.recv_timeout(self.stall) {
-            Ok(result) => result.map_err(Gone::Client),
-            Err(RecvTimeoutError::Timeout) => Err(Gone::Stalled),
-            Err(RecvTimeoutError::Disconnected) => Err(gone()),
+fn close(stream: &TcpStream) {
+    if let Err(e) = stream.shutdown(Shutdown::Both) {
+        if e.kind() != io::ErrorKind::NotConnected {
+            eprintln!("team-watch: closing a connection: {e}");
         }
     }
 }
 
-fn event_head() -> String {
-    let mut head = String::from(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n",
-    );
-    for (name, value) in SECURITY {
-        head.push_str(&format!("{name}: {value}\r\n"));
+fn send(stream: &mut TcpStream, reply: &Reply, within: Duration, linger: bool) {
+    if let Err(e) = write_within(stream, &reply.bytes(), within) {
+        if !routine(&e) {
+            eprintln!("team-watch: response not delivered: {e}");
+        }
+    } else if linger {
+        if let Err(e) = stream.shutdown(Shutdown::Write) {
+            eprintln!("team-watch: closing a connection: {e}");
+        }
+        discard_input(stream);
     }
-    head.push_str("\r\n");
-    head
+    close(stream);
 }
 
-fn stream(shared: &Shared, config: &Config, pump: &Pump) -> Result<(), Gone> {
-    let model_event = || {
-        model_json(shared, config)
-            .map(|json| format!("event: model\ndata: {json}\n\n"))
-            .map_err(Gone::Model)
-    };
-    pump.send(event_head())?;
-    let mut seen = shared.generation();
-    pump.send(model_event()?)?;
+/// Throws away input the client already sent (at most `LINGER_BYTES`, for at most `LINGER`)
+/// so that closing does not reset the connection and take the answer with it.
+fn discard_input(stream: &mut TcpStream) {
+    let deadline = Instant::now() + LINGER;
+    let mut sink = [0u8; 4096];
+    let mut left = LINGER_BYTES;
+    while left > 0 {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
+            return;
+        }
+        match stream.read(&mut sink) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => left = left.saturating_sub(n),
+        }
+    }
+}
+
+struct Request {
+    method: String,
+    path: String,
+    hosts: Vec<String>,
+}
+
+enum Early {
+    Nothing,
+    Refuse(Reply),
+    Failed(io::Error),
+}
+
+fn bad_reply(why: &str) -> Reply {
+    Reply::text(400, &format!("bad request: {why}"))
+}
+
+fn read_head(stream: &mut TcpStream, within: Duration) -> Result<Vec<u8>, Early> {
+    let deadline = Instant::now() + within;
+    let mut head: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 1024];
     loop {
-        match shared.wait_change(seen, config.heartbeat) {
-            Wake::Stopped => return Ok(()),
-            Wake::Timeout => pump.send(": keep-alive\n\n")?,
-            Wake::Changed(generation) => {
-                seen = generation;
-                pump.send(model_event()?)?;
+        if let Some(end) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            head.truncate(end);
+            return Ok(head);
+        }
+        if head.len() >= MAX_HEAD {
+            return Err(Early::Refuse(bad_reply("request head too large")));
+        }
+        let timed_out = || {
+            if head.is_empty() {
+                Early::Nothing
+            } else {
+                Early::Refuse(Reply::text(408, "request timeout"))
             }
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(timed_out());
+        }
+        stream.set_read_timeout(Some(left)).map_err(Early::Failed)?;
+        match stream.read(&mut chunk) {
+            Ok(0) if head.is_empty() => return Err(Early::Nothing),
+            Ok(0) => return Err(Early::Refuse(bad_reply("incomplete request head"))),
+            Ok(n) => head.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(timed_out())
+            }
+            Err(e) => return Err(Early::Failed(e)),
         }
     }
 }
 
-/// Serves one `/events` client on the calling thread until it goes away, stalls or the program
-/// stops: the model on connect, again on every generation change, and a comment when quiet.
-pub fn serve_events<W: Write + Send + 'static>(shared: &Shared, config: &Config, writer: W) {
-    let pump = Pump::start(writer, config.stall);
-    match stream(shared, config, &pump) {
-        Ok(()) => {}
-        Err(Gone::Client(e)) if routine(&e) => {}
-        Err(Gone::Client(e)) => eprintln!("team-watch: event stream write failed: {e}"),
-        Err(Gone::Stalled) => {
-            eprintln!("team-watch: event stream dropped: the client stopped reading")
-        }
-        Err(Gone::Model(e)) => eprintln!("team-watch: event stream ended: {e}"),
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+fn is_text(text: &str) -> bool {
+    text.bytes()
+        .all(|b| (0x20..=0x7e).contains(&b) || b == b'\t')
+}
+
+fn parse_target(target: &str) -> Result<String, &'static str> {
+    if target.len() > MAX_TARGET {
+        return Err("request target too long");
+    }
+    if !target.starts_with('/') || target.starts_with("//") || target.contains('#') {
+        return Err("request target must be an absolute path");
+    }
+    if !is_text(target) {
+        return Err("bad request target");
+    }
+    Ok(target.split('?').next().unwrap_or_default().to_string())
+}
+
+fn parse_length(value: &str) -> Result<u64, &'static str> {
+    let digits =
+        !value.is_empty() && value.len() <= 18 && value.bytes().all(|b| b.is_ascii_digit());
+    match (digits, value.parse()) {
+        (true, Ok(n)) => Ok(n),
+        _ => Err("bad Content-Length"),
     }
 }
 
-struct Handler {
+fn parse(head: &[u8]) -> Result<Request, &'static str> {
+    let text = std::str::from_utf8(head).map_err(|_| "request is not ASCII")?;
+    let mut lines = text.split("\r\n");
+    let line = lines.next().unwrap_or_default();
+    let parts: Vec<&str> = line.split(' ').collect();
+    let [method, target, version] = parts[..] else {
+        return Err("bad request line");
+    };
+    if !is_token(method) || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err("bad method");
+    }
+    if !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
+        return Err("unsupported HTTP version");
+    }
+    if !is_text(line) {
+        return Err("bad request line");
+    }
+    let path = parse_target(target)?;
+    let (mut hosts, mut lengths) = (Vec::new(), Vec::new());
+    for (n, header) in lines.enumerate() {
+        if n >= MAX_HEADERS {
+            return Err("too many headers");
+        }
+        let Some((name, value)) = header.split_once(':') else {
+            return Err("bad header");
+        };
+        let value = value.trim_matches([' ', '\t']);
+        if !is_token(name) || !is_text(value) {
+            return Err("bad header");
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "host" => hosts.push(value.to_string()),
+            "content-length" => lengths.push(value.to_string()),
+            "transfer-encoding" => return Err("Transfer-Encoding is not accepted"),
+            _ => {}
+        }
+    }
+    if lengths.len() > 1 {
+        return Err("repeated Content-Length");
+    }
+    let content_length = lengths.first().map_or(Ok(0), |v| parse_length(v))?;
+    if method == "GET" && content_length > 0 {
+        return Err("a GET must not have a body");
+    }
+    Ok(Request {
+        method: method.to_string(),
+        path,
+        hosts,
+    })
+}
+
+fn model_json(shared: &Shared, config: &Config) -> Result<String, String> {
+    let now = (config.now)().to_zoned(config.zone.clone());
+    let clock = Clock::new(&now).map_err(|e| format!("clock: {e}"))?;
+    let model = model::build(&shared.read(), &clock);
+    serde_json::to_string(&model).map_err(|e| format!("model: {e}"))
+}
+
+struct Context {
     shared: Arc<Shared>,
     config: Config,
     port: u16,
-    slots: Arc<Slots>,
+    connections: Arc<Gate>,
+    streams: Arc<Gate>,
+    failure: Mutex<Option<String>>,
 }
 
-impl Handler {
-    fn handle(&self, request: Request) {
-        if !host_is_ours(&request, self.port) {
-            return respond(request, plain(421, "misdirected request"));
-        }
-        if request.method() != &Method::Get {
-            let refusal = plain(405, "method not allowed").with_header(header("Allow", "GET"));
-            return respond(request, refusal);
-        }
-        let path = request.url().split('?').next().unwrap_or_default();
-        match path {
-            "/" => respond(request, reply(200, "text/html; charset=utf-8", INDEX)),
-            "/app.js" => respond(
-                request,
-                reply(200, "text/javascript; charset=utf-8", APP_JS),
-            ),
-            "/app.css" => respond(request, reply(200, "text/css; charset=utf-8", APP_CSS)),
-            "/model" => respond(request, self.model()),
-            "/events" => self.events(request),
-            _ => respond(request, plain(404, "not found")),
-        }
-    }
-
-    fn model(&self) -> Response<io::Cursor<Vec<u8>>> {
-        match model_json(&self.shared, &self.config) {
-            Ok(json) => reply(200, "application/json; charset=utf-8", json),
-            Err(e) => plain(500, &e),
-        }
-    }
-
-    fn events(&self, request: Request) {
-        let Some(slot) = self.slots.acquire() else {
-            return respond(request, plain(503, "too many event streams"));
+impl Context {
+    fn host_is_ours(&self, request: &Request) -> bool {
+        let [host] = &request.hosts[..] else {
+            return false;
         };
-        let (shared, config) = (Arc::clone(&self.shared), self.config.clone());
-        let spawned = thread::Builder::new().spawn(move || {
-            serve_events(&shared, &config, request.into_writer());
-            drop(slot);
-        });
-        if let Err(e) = spawned {
-            eprintln!("team-watch: could not start an event stream: {e}");
+        let port = self.port;
+        [format!("127.0.0.1:{port}"), format!("localhost:{port}")]
+            .iter()
+            .any(|ours| host.eq_ignore_ascii_case(ours))
+    }
+
+    fn fail(&self, error: String) {
+        *locked(&self.failure) = Some(error);
+        self.shared.stop();
+    }
+
+    fn model_reply(&self) -> Reply {
+        match model_json(&self.shared, &self.config) {
+            Ok(json) => Reply::new(200, "application/json; charset=utf-8", json),
+            Err(e) => Reply::text(500, &e),
+        }
+    }
+
+    fn answer(&self, request: &Request) -> Option<Reply> {
+        if !self.host_is_ours(request) {
+            return Some(Reply::text(421, "misdirected request"));
+        }
+        if request.method != "GET" {
+            let mut refusal = Reply::text(405, "method not allowed");
+            refusal.allow = true;
+            return Some(refusal);
+        }
+        Some(match request.path.as_str() {
+            "/" => Reply::new(200, "text/html; charset=utf-8", INDEX),
+            "/app.js" => Reply::new(200, "text/javascript; charset=utf-8", APP_JS),
+            "/app.css" => Reply::new(200, "text/css; charset=utf-8", APP_CSS),
+            "/model" => self.model_reply(),
+            "/events" => return None,
+            _ => Reply::text(404, "not found"),
+        })
+    }
+
+    fn serve(&self, mut stream: TcpStream) {
+        let head = match read_head(&mut stream, self.config.head_deadline) {
+            Ok(head) => head,
+            Err(Early::Refuse(reply)) => return send(&mut stream, &reply, self.config.stall, true),
+            Err(Early::Nothing) => return close(&stream),
+            Err(Early::Failed(e)) => {
+                if !routine(&e) {
+                    eprintln!("team-watch: reading a request: {e}");
+                }
+                return close(&stream);
+            }
+        };
+        let request = match parse(&head) {
+            Ok(request) => request,
+            Err(why) => return send(&mut stream, &bad_reply(why), self.config.stall, true),
+        };
+        match self.answer(&request) {
+            Some(reply) => send(&mut stream, &reply, self.config.stall, true),
+            None => self.events(stream),
+        }
+    }
+
+    fn events(&self, mut stream: TcpStream) {
+        let Some(_slot) = self.streams.acquire() else {
+            let refusal = Reply::text(503, "too many event streams");
+            return send(&mut stream, &refusal, self.config.stall, true);
+        };
+        match self.stream_events(&mut stream) {
+            Ok(()) => {}
+            Err(Gone::Client(e)) if routine(&e) => {}
+            Err(Gone::Client(e)) => eprintln!("team-watch: event stream ended: {e}"),
+            Err(Gone::Model(e)) => eprintln!("team-watch: event stream ended: {e}"),
+        }
+        close(&stream);
+    }
+
+    fn stream_events(&self, stream: &mut TcpStream) -> Result<(), Gone> {
+        let (shared, config) = (&self.shared, &self.config);
+        let event = || {
+            model_json(shared, config)
+                .map(|json| format!("event: model\ndata: {json}\n\n").into_bytes())
+                .map_err(Gone::Model)
+        };
+        let put = |stream: &mut TcpStream, bytes: &[u8]| {
+            write_within(stream, bytes, config.stall).map_err(Gone::Client)
+        };
+        put(stream, &event_head())?;
+        let mut seen = shared.generation();
+        put(stream, &event()?)?;
+        loop {
+            match shared.wait_change(seen, config.heartbeat) {
+                Wake::Stopped => return Ok(()),
+                Wake::Timeout => put(stream, b": keep-alive\n\n")?,
+                Wake::Changed(generation) => {
+                    seen = generation;
+                    put(stream, &event()?)?;
+                }
+            }
         }
     }
 }
 
-fn respond(request: Request, response: Response<io::Cursor<Vec<u8>>>) {
-    if let Err(e) = request.respond(response) {
-        eprintln!("team-watch: response not delivered: {e}");
+enum Gone {
+    Client(io::Error),
+    Model(String),
+}
+
+fn transient(error: &io::Error) -> bool {
+    use io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted, TimedOut, WouldBlock};
+    matches!(
+        error.kind(),
+        Interrupted | WouldBlock | ConnectionAborted | ConnectionReset | TimedOut
+    ) || out_of_resources(error)
+}
+
+#[cfg(unix)]
+fn out_of_resources(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(code) if [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM].contains(&code)
+    )
+}
+
+#[cfg(not(unix))]
+fn out_of_resources(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(10024 | 10055))
+}
+
+fn admit(context: &Arc<Context>, mut stream: TcpStream) {
+    let Some(permit) = context.connections.acquire() else {
+        let refusal = Reply::text(503, "too many connections");
+        return send(&mut stream, &refusal, REFUSAL_DEADLINE, false);
+    };
+    let context = Arc::clone(context);
+    let spawned = thread::Builder::new().spawn(move || {
+        context.serve(stream);
+        drop(permit);
+    });
+    if let Err(e) = spawned {
+        eprintln!("team-watch: could not start a connection thread: {e}");
     }
 }
 
-/// The running server: a fixed pool of worker threads over one `tiny_http` listener.
+fn accept_loop(mut incoming: impl Incoming, context: &Arc<Context>) {
+    while !context.shared.is_stopped() {
+        match incoming.accept() {
+            Ok(stream) if context.shared.is_stopped() => return close(&stream),
+            Ok(stream) => admit(context, stream),
+            Err(e) if transient(&e) => {
+                eprintln!("team-watch: accept: {e}");
+                thread::sleep(ACCEPT_BACKOFF);
+            }
+            Err(e) => return context.fail(format!("server stopped: accepting connections: {e}")),
+        }
+    }
+}
+
+/// The running server: one accept thread and one thread per connection.
 pub struct Server {
     port: u16,
-    shared: Arc<Shared>,
-    tiny: Arc<tiny_http::Server>,
-    workers: Vec<JoinHandle<()>>,
-    failure: Arc<Mutex<Option<String>>>,
+    context: Arc<Context>,
+    accept: JoinHandle<()>,
 }
 
 impl Server {
-    /// Serves on `listener`; the caller binds it, to `127.0.0.1` only.
+    /// Serves on `listener`; the caller binds it, with `bind`, to `127.0.0.1` only.
     pub fn start(
         listener: TcpListener,
         shared: &Arc<Shared>,
@@ -291,88 +592,72 @@ impl Server {
             .local_addr()
             .map_err(|e| format!("listener address: {e}"))?
             .port();
-        let tiny =
-            Arc::new(tiny_http::Server::from_listener(listener, None).map_err(|e| e.to_string())?);
-        let failure = Arc::new(Mutex::new(None));
-        let handler = Arc::new(Handler {
+        Ok(Self::start_with(listener, port, shared, config))
+    }
+
+    /// Serves connections from `incoming`, which must be reachable at `127.0.0.1:port`.
+    pub fn start_with(
+        incoming: impl Incoming,
+        port: u16,
+        shared: &Arc<Shared>,
+        config: Config,
+    ) -> Self {
+        let context = Arc::new(Context {
             shared: Arc::clone(shared),
-            slots: Arc::new(Slots {
-                open: Mutex::new(0),
-                max: config.max_streams,
-            }),
+            connections: Gate::new(config.max_connections),
+            streams: Gate::new(config.max_streams),
             config,
             port,
+            failure: Mutex::new(None),
         });
-        let workers = (0..WORKERS)
-            .map(|_| {
-                let (tiny, handler, failure) = (
-                    Arc::clone(&tiny),
-                    Arc::clone(&handler),
-                    Arc::clone(&failure),
-                );
-                thread::spawn(move || work(&tiny, &handler, &failure))
-            })
-            .collect();
-        Ok(Self {
+        let accept = {
+            let context = Arc::clone(&context);
+            thread::spawn(move || accept_loop(incoming, &context))
+        };
+        Self {
             port,
-            shared: Arc::clone(shared),
-            tiny,
-            workers,
-            failure,
-        })
+            context,
+            accept,
+        }
     }
 
     pub fn port(&self) -> u16 {
         self.port
     }
 
+    pub fn open_connections(&self) -> usize {
+        self.context.connections.count()
+    }
+
+    pub fn open_streams(&self) -> usize {
+        self.context.streams.count()
+    }
+
     /// Blocks until the program stops; an error means the listener failed.
     pub fn wait(&self) -> Result<(), String> {
-        let mut seen = self.shared.generation();
+        let shared = &self.context.shared;
+        let mut seen = shared.generation();
         loop {
-            match self.shared.wait_change(seen, Duration::from_secs(3600)) {
+            match shared.wait_change(seen, Duration::from_secs(3600)) {
                 Wake::Stopped => break,
                 Wake::Changed(generation) => seen = generation,
                 Wake::Timeout => {}
             }
         }
-        match self
-            .failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        match locked(&self.context.failure).take() {
             Some(error) => Err(error),
             None => Ok(()),
         }
     }
 
-    /// Stops the program's threads and waits for the workers; open streams end on their own.
+    /// Stops the program's threads and waits for the accept thread; open streams end on their own.
     pub fn stop(self) {
-        self.shared.stop();
-        for _ in &self.workers {
-            self.tiny.unblock();
+        self.context.shared.stop();
+        if let Err(e) = TcpStream::connect(("127.0.0.1", self.port)) {
+            eprintln!("team-watch: waking the accept thread: {e}");
         }
-        for worker in self.workers {
-            if worker.join().is_err() {
-                eprintln!("team-watch: a server worker had panicked");
-            }
-        }
-    }
-}
-
-fn work(tiny: &tiny_http::Server, handler: &Handler, failure: &Mutex<Option<String>>) {
-    while !handler.shared.is_stopped() {
-        match tiny.recv() {
-            Ok(request) => handler.handle(request),
-            Err(e) => {
-                if !handler.shared.is_stopped() {
-                    *failure.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(format!("server stopped: {e}"));
-                    handler.shared.stop();
-                }
-                return;
-            }
+        if self.accept.join().is_err() {
+            eprintln!("team-watch: the accept thread had panicked");
         }
     }
 }

@@ -1,4 +1,5 @@
 use std::io;
+use std::net::IpAddr;
 use std::process::{Child, Command, Stdio};
 
 /// A browser command: the program and its arguments, run directly and never through a shell.
@@ -30,8 +31,12 @@ fn platform_opener(url: &str) -> Opener {
     }
 }
 
-fn tunnel_host(connection: &str) -> &str {
-    connection.split_whitespace().nth(2).unwrap_or("<host>")
+fn tunnel_host(connection: &str) -> String {
+    connection
+        .split_whitespace()
+        .nth(2)
+        .and_then(|field| field.parse::<IpAddr>().ok())
+        .map_or_else(|| "<host>".to_string(), |ip| ip.to_string())
 }
 
 /// Decides the launch output from the environment. Under SSH the `ssh -L` line is printed, and

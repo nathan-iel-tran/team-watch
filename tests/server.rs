@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 use team_watch::live::Shared;
 use team_watch::model::{self, Clock};
-use team_watch::server::{serve_events, Config, Server};
+use team_watch::server::{self, Config, Server};
 
 const NOW: &str = "2026-12-16T21:00:00Z";
 const LONG: Duration = Duration::from_secs(30);
@@ -36,9 +36,12 @@ fn start() -> Running {
 }
 
 fn start_with(config: Config) -> Running {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    start_shared(Shared::new(), config)
+}
+
+fn start_shared(shared: Arc<Shared>, config: Config) -> Running {
+    let listener = server::bind(0).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let shared = Shared::new();
     let server = Server::start(listener, &shared, config).unwrap();
     Running {
         port,
@@ -86,6 +89,7 @@ impl Reply {
             "{what}: no-store"
         );
         assert_eq!(self.headers_named("Content-Security-Policy"), 1, "{what}");
+        assert_eq!(self.header("Connection"), Some("close"), "{what}: close");
         assert!(
             self.headers
                 .iter()
@@ -305,6 +309,9 @@ fn a_foreign_host_is_421_and_holds_no_model_data() {
         format!("127.0.0.1.attacker.example:{}", run.port),
         format!("localhost.attacker.example:{}", run.port),
         format!("[::1]:{}", run.port),
+        format!("127.0.0.1:{}evil", run.port),
+        format!("localhost:{}.evil.example", run.port),
+        format!("127.0.0.1:{}0", run.port),
         String::new(),
     ] {
         let reply = send(
@@ -505,62 +512,467 @@ fn stopping_does_not_wait_for_open_streams() {
     drop(streams);
 }
 
-struct Stuck {
-    entered: mpsc::Sender<()>,
-    release: mpsc::Receiver<()>,
-}
-
-impl Write for Stuck {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.entered.send(()).unwrap();
-        let _ = self.release.recv();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !done() {
+        assert!(Instant::now() < deadline, "never happened: {what}");
+        thread::sleep(Duration::from_millis(2));
     }
 }
 
-#[test]
-fn a_client_that_stops_reading_is_dropped_after_the_stall_window() {
-    let shared = Shared::new();
-    let (entered, writing) = mpsc::channel();
-    let (release, blocked) = mpsc::channel();
-    let (done, finished) = mpsc::channel();
-    let handle = {
-        let shared = shared.clone();
-        thread::spawn(move || {
-            serve_events(
-                &shared,
-                &config(),
-                Stuck {
-                    entered,
-                    release: blocked,
-                },
-            );
-            done.send(()).unwrap();
-        })
+fn raw(port: u16, bytes: &[u8]) -> Reply {
+    let mut stream = connect(port);
+    stream.write_all(bytes).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = read_head(&mut reader);
+    reader.read_to_string(&mut reply.body).unwrap();
+    reply
+}
+
+fn huge_model(shared: &Shared, bytes: usize) {
+    let record = serde_json::from_value(serde_json::json!({
+        "repo": "example-owner/app", "issue": 1, "status": "question", "reason": "x".repeat(bytes),
+    }))
+    .unwrap();
+    let records = team_watch::sources::Records {
+        records: vec![record],
+        skipped: Vec::new(),
     };
-    writing.recv_timeout(LONG).unwrap();
-    finished.recv_timeout(LONG).unwrap();
-    handle.join().unwrap();
-    drop(release);
+    shared.update(|s| s.records.update(Ok(records), NOW.parse().unwrap()));
 }
 
-struct Broken;
-
-impl Write for Broken {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::ErrorKind::BrokenPipe.into())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+fn finished_reading(stream: &mut TcpStream) -> bool {
+    let mut sink = Vec::new();
+    match stream.read_to_end(&mut sink) {
+        Ok(_) => true,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
     }
 }
 
 #[test]
-fn a_client_that_has_gone_ends_its_stream() {
-    serve_events(&Shared::new(), &config(), Broken);
+fn malformed_requests_are_400_with_the_security_headers_and_a_closed_connection() {
+    let run = start();
+    let port = run.port;
+    let host = format!("Host: 127.0.0.1:{port}\r\n");
+    let long_target = "a".repeat(3000);
+    let long_head = "x".repeat(9000);
+    let many: String = (0..70).map(|n| format!("X-{n}: v\r\n")).collect();
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("garbage", b"garbage\r\n\r\n".to_vec()),
+        ("no version", format!("GET /\r\n{host}\r\n").into_bytes()),
+        (
+            "version 9.9",
+            format!("GET / HTTP/9.9\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "version 2.0",
+            format!("GET / HTTP/2.0\r\n{host}\r\n").into_bytes(),
+        ),
+        ("h2 preface", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec()),
+        (
+            "lower method",
+            format!("get / HTTP/1.1\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "absolute target",
+            format!("GET http://127.0.0.1:{port}/ HTTP/1.1\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "star target",
+            format!("OPTIONS * HTTP/1.1\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "scheme-relative",
+            format!("GET //x/model HTTP/1.1\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "fragment",
+            format!("GET /#x HTTP/1.1\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "long target",
+            format!("GET /{long_target} HTTP/1.1\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "no colon",
+            format!("GET / HTTP/1.1\r\n{host}nocolon\r\n\r\n").into_bytes(),
+        ),
+        (
+            "space before colon",
+            b"GET / HTTP/1.1\r\nHost : x\r\n\r\n".to_vec(),
+        ),
+        (
+            "folded header",
+            format!("GET / HTTP/1.1\r\n{host}X-A: b\r\n  folded\r\n\r\n").into_bytes(),
+        ),
+        (
+            "bare LF",
+            format!("GET / HTTP/1.1\r\n{host}X-A: b\nX-B: c\r\n\r\n").into_bytes(),
+        ),
+        (
+            "bare CR",
+            format!("GET / HTTP/1.1\r\n{host}X-A: b\rc\r\n\r\n").into_bytes(),
+        ),
+        (
+            "non-ASCII",
+            b"GET / HTTP/1.1\r\nHost: \xff\r\n\r\n".to_vec(),
+        ),
+        (
+            "control byte",
+            format!("GET / HTTP/1.1\r\n{host}X-A: \x01\r\n\r\n").into_bytes(),
+        ),
+        (
+            "chunked",
+            format!("GET / HTTP/1.1\r\n{host}Transfer-Encoding: chunked\r\n\r\n").into_bytes(),
+        ),
+        (
+            "repeated length",
+            format!("POST / HTTP/1.1\r\n{host}Content-Length: 0\r\nContent-Length: 0\r\n\r\n")
+                .into_bytes(),
+        ),
+        (
+            "non-numeric length",
+            format!("POST / HTTP/1.1\r\n{host}Content-Length: 1e3\r\n\r\n").into_bytes(),
+        ),
+        (
+            "signed length",
+            format!("POST / HTTP/1.1\r\n{host}Content-Length: +5\r\n\r\n").into_bytes(),
+        ),
+        (
+            "huge length",
+            b"POST / HTTP/1.1\r\nHost: evil\r\nContent-Length: 4611686018427387904\r\n\r\n"
+                .to_vec(),
+        ),
+        (
+            "get with body",
+            format!("GET /model HTTP/1.1\r\n{host}Content-Length: 5\r\n\r\nhello").into_bytes(),
+        ),
+        (
+            "long head",
+            format!("GET / HTTP/1.1\r\n{host}X-A: {long_head}\r\n\r\n").into_bytes(),
+        ),
+        ("endless head", vec![b'a'; 20000]),
+        (
+            "many headers",
+            format!("GET / HTTP/1.1\r\n{host}{many}\r\n").into_bytes(),
+        ),
+    ];
+    for (name, bytes) in cases {
+        let mut stream = connect(port);
+        let _ = stream.write_all(&bytes);
+        let mut reader = BufReader::new(stream);
+        let mut reply = read_head(&mut reader);
+        reader.read_to_string(&mut reply.body).unwrap();
+        assert_eq!(reply.status, 400, "{name}");
+        reply.assert_hardened(name);
+        assert!(!reply.body.contains("stations"), "{name}");
+    }
+    assert_eq!(get(port, "/model").status, 200);
+}
+
+#[test]
+fn a_huge_announced_body_is_never_read_or_allocated() {
+    let run = start();
+    let port = run.port;
+    for length in [
+        "4611686018427387904",
+        "9223372036854775808",
+        "99999999999999999",
+    ] {
+        for host in ["evil", &format!("127.0.0.1:{port}")] {
+            let reply = raw(
+                port,
+                format!("POST /model HTTP/1.1\r\nHost: {host}\r\nContent-Length: {length}\r\n\r\n")
+                    .as_bytes(),
+            );
+            assert!(matches!(reply.status, 400 | 405 | 421), "{length} {host}");
+            reply.assert_hardened(length);
+        }
+    }
+    assert_eq!(get(port, "/model").status, 200);
+}
+
+#[test]
+fn an_announced_body_that_never_comes_does_not_hold_the_request() {
+    let run = start();
+    let reply = raw(
+        run.port,
+        format!(
+            "POST /model HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 5000\r\n\r\n",
+            run.port
+        )
+        .as_bytes(),
+    );
+    assert_eq!(reply.status, 405);
+    reply.assert_hardened("405");
+}
+
+#[test]
+fn pipelined_requests_get_one_answer_and_a_closed_connection() {
+    let run = start();
+    let one = format!(
+        "GET /model HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        run.port
+    );
+    let reply = raw(run.port, one.repeat(8).as_bytes());
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.body.matches("HTTP/1.1 200").count(), 0);
+    assert_eq!(reply.header("Connection"), Some("close"));
+}
+
+#[test]
+fn a_partial_head_gets_408_and_a_silent_client_is_just_closed() {
+    let mut config = config();
+    config.head_deadline = Duration::from_millis(200);
+    let run = start_with(config);
+    let mut partial = connect(run.port);
+    partial.write_all(b"GET /mod").unwrap();
+    let mut reader = BufReader::new(partial);
+    let mut reply = read_head(&mut reader);
+    reader.read_to_string(&mut reply.body).unwrap();
+    assert_eq!(reply.status, 408);
+    reply.assert_hardened("408");
+    let mut silent = connect(run.port);
+    let mut got = Vec::new();
+    silent.read_to_end(&mut got).unwrap();
+    assert!(got.is_empty());
+}
+
+#[test]
+fn a_client_that_trickles_its_head_is_cut_off_at_the_total_deadline() {
+    let mut config = config();
+    config.head_deadline = Duration::from_millis(200);
+    let run = start_with(config);
+    let mut stream = connect(run.port);
+    stream.write_all(b"GET /model HTTP/1.1\r\n").unwrap();
+    let mut cut = false;
+    for _ in 0..2000 {
+        thread::sleep(Duration::from_millis(5));
+        if stream.write_all(b"X: y\r\n").is_err() {
+            cut = true;
+            break;
+        }
+    }
+    assert!(cut);
+}
+
+#[test]
+fn surplus_connections_get_503_and_the_server_recovers_when_the_others_go() {
+    let mut config = config();
+    config.max_connections = 3;
+    config.head_deadline = Duration::from_millis(300);
+    let run = start_with(config);
+    let mut idle: Vec<TcpStream> = (0..3).map(|_| connect(run.port)).collect();
+    eventually("three connections open", || {
+        run.server.open_connections() == 3
+    });
+    let refused = get(run.port, "/model");
+    assert_eq!(refused.status, 503);
+    refused.assert_hardened("503");
+    for stream in &mut idle {
+        assert!(finished_reading(stream));
+    }
+    eventually("the server answers again", || {
+        get(run.port, "/model").status == 200
+    });
+}
+
+#[test]
+fn http2_prefaces_leave_nothing_behind() {
+    let run = start();
+    for _ in 0..150 {
+        let reply = raw(run.port, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+        assert_eq!(reply.status, 400);
+    }
+    eventually("every connection closed", || {
+        run.server.open_connections() == 0
+    });
+}
+
+#[test]
+fn a_client_that_never_reads_its_answer_is_dropped_after_the_stall_window() {
+    let run = start();
+    huge_model(&run.shared, 8 << 20);
+    let mut streams: Vec<TcpStream> = (0..4)
+        .map(|_| {
+            let mut stream = connect(run.port);
+            stream
+                .write_all(
+                    format!(
+                        "GET /model HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+                        run.port
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            stream
+        })
+        .collect();
+    eventually("the stalled answers are dropped", || {
+        run.server.open_connections() == 0
+    });
+    for stream in &mut streams {
+        assert!(finished_reading(stream));
+    }
+}
+
+#[test]
+fn stalled_streams_free_their_slots_and_their_sockets_again_and_again() {
+    let mut config = config();
+    config.heartbeat = Duration::from_secs(3600);
+    let run = start_with(config);
+    huge_model(&run.shared, 8 << 20);
+    for _ in 0..3 {
+        let mut stalled: Vec<Events> = (0..4).map(|_| Events::open(run.port)).collect();
+        for events in &stalled {
+            assert_eq!(events.head.status, 200);
+        }
+        eventually("stalled streams dropped", || run.server.open_streams() == 0);
+        for events in &mut stalled {
+            assert!(finished_reading(events.reader.get_mut()));
+        }
+    }
+    eventually("no connection left", || run.server.open_connections() == 0);
+}
+
+#[test]
+fn a_stream_that_ends_has_its_socket_closed_not_left_open() {
+    let run = start();
+    let mut events = Events::open(run.port);
+    events.model();
+    run.server.stop();
+    assert!(finished_reading(events.reader.get_mut()));
+}
+
+#[test]
+fn the_first_model_is_followed_by_one_for_a_change_made_while_it_was_built() {
+    let shared = Shared::new();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut config = config();
+    config.heartbeat = Duration::from_secs(3600);
+    let (during, count) = (shared.clone(), calls.clone());
+    config.now = Arc::new(move || {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            during.update(|s| {
+                s.miner
+                    .update(Ok(Some("2026-12-01".into())), NOW.parse().unwrap())
+            });
+        }
+        NOW.parse::<Timestamp>().unwrap()
+    });
+    let run = start_shared(shared, config);
+    let mut events = Events::open(run.port);
+    events
+        .reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    events.model();
+    events.model();
+}
+
+#[test]
+fn a_change_sends_exactly_one_event_and_the_stream_then_goes_quiet() {
+    let run = start();
+    let mut events = Events::open(run.port);
+    events.model();
+    run.shared.update(|s| {
+        s.miner
+            .update(Ok(Some("2026-12-15".into())), NOW.parse().unwrap())
+    });
+    loop {
+        let block = events.block();
+        if block[0] == "event: model" {
+            break;
+        }
+    }
+    let next = events.block();
+    assert!(next[0].starts_with(':'), "{next:?}");
+}
+
+#[test]
+fn the_defaults_are_the_documented_ones() {
+    let config = Config::new(
+        Arc::new(|| NOW.parse::<Timestamp>().unwrap()),
+        TimeZone::UTC,
+    );
+    assert_eq!(server::DEFAULT_PORT, 7341);
+    assert_eq!(config.heartbeat, Duration::from_secs(15));
+    assert_eq!(config.stall, Duration::from_secs(10));
+    assert_eq!(config.head_deadline, Duration::from_secs(10));
+    assert_eq!((config.max_connections, config.max_streams), (64, 4));
+    assert_eq!(
+        (server::MAX_HEAD, server::MAX_TARGET, server::MAX_HEADERS),
+        (8192, 2048, 64)
+    );
+}
+
+#[test]
+fn the_server_only_ever_binds_loopback() {
+    let listener = server::bind(0).unwrap();
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
+    assert_eq!(listener.local_addr().unwrap().ip().to_string(), "127.0.0.1");
+}
+
+struct Broken(Option<std::io::Error>);
+
+impl server::Incoming for Broken {
+    fn accept(&mut self) -> std::io::Result<TcpStream> {
+        Err(self
+            .0
+            .take()
+            .unwrap_or_else(|| std::io::Error::other("still broken")))
+    }
+}
+
+#[test]
+fn a_listener_failure_stops_the_program_and_is_reported() {
+    let held = server::bind(0).unwrap();
+    let port = held.local_addr().unwrap().port();
+    let shared = Shared::new();
+    let broken = Broken(Some(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "listener is gone",
+    )));
+    let server = Server::start_with(broken, port, &shared, config());
+    let error = server.wait().unwrap_err();
+    assert!(error.contains("listener is gone"), "{error}");
+    assert!(shared.is_stopped());
+    server.stop();
+}
+
+#[cfg(unix)]
+struct Starved {
+    inner: TcpListener,
+    failures: usize,
+}
+
+#[cfg(unix)]
+impl server::Incoming for Starved {
+    fn accept(&mut self) -> std::io::Result<TcpStream> {
+        if self.failures > 0 {
+            self.failures -= 1;
+            return Err(std::io::Error::from_raw_os_error(libc::EMFILE));
+        }
+        self.inner.accept().map(|(stream, _)| stream)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn running_out_of_descriptors_is_survived() {
+    let listener = server::bind(0).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let shared = Shared::new();
+    let starved = Starved {
+        inner: listener,
+        failures: 2,
+    };
+    let server = Server::start_with(starved, port, &shared, config());
+    assert_eq!(get(port, "/model").status, 200);
+    assert!(!shared.is_stopped());
+    server.stop();
 }

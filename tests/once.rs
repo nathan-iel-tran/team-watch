@@ -402,13 +402,24 @@ fn a_closed_stdout_is_an_error_not_a_panic() {
 fn the_model_clock_is_read_after_the_collectors_finish() {
     let f = Fixture::new();
     let dir = f.bin.path().display();
-    f.replace("team-schedule", &format!("sleep 1.2\ncat {dir}/next.json"));
-    let before = jiff::Timestamp::now();
+    f.replace(
+        "team-schedule",
+        &format!(
+            "perl -MTime::HiRes=time -e 'printf \"%d\\n\", time * 1e6' > {dir}/finished\ncat {dir}/next.json"
+        ),
+    );
     let output = f.command("Australia/Sydney").output().unwrap();
-    let now: jiff::Timestamp = model(&output)["now"].as_str().unwrap().parse().unwrap();
+    let model = model(&output);
+    let now: jiff::Timestamp = model["now"].as_str().unwrap().parse().unwrap();
+    let finished: i128 = fs::read_to_string(f.bin.path().join("finished"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     assert!(
-        now.as_millisecond() - before.as_millisecond() >= 1000,
-        "{now} vs {before}"
+        now.as_microsecond() as i128 >= finished,
+        "model clock {now} is before the last collector finished at {finished} us: {}",
+        model["sources"]["schedule"]
     );
 }
 

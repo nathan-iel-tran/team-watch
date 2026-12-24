@@ -76,6 +76,33 @@ fn empty_variables_count_as_unset() {
 }
 
 #[test]
+fn a_host_field_that_is_not_an_ip_address_is_never_printed() {
+    for field in [
+        "$(touch${IFS}pwned)",
+        "\u{1b}]0;x\u{7}",
+        "example.invalid",
+        "198.51.100.9;rm",
+        "",
+    ] {
+        let connection = format!("198.51.100.7 51234 {field} 22");
+        let plan = plan_with(&[("SSH_CONNECTION", &connection)], false);
+        assert_eq!(
+            plan.lines[1], "ssh -L 7341:127.0.0.1:7341 <host>",
+            "{field:?}"
+        );
+    }
+}
+
+#[test]
+fn an_ipv6_server_address_is_printed_as_parsed() {
+    let plan = plan_with(
+        &[("SSH_CONNECTION", "2001:db8::7 51234 2001:db8::9 22")],
+        false,
+    );
+    assert_eq!(plan.lines[1], "ssh -L 7341:127.0.0.1:7341 2001:db8::9");
+}
+
+#[test]
 fn an_unreadable_ssh_connection_names_a_placeholder_host() {
     let plan = plan_with(&[("SSH_CONNECTION", "garbage")], false);
     assert_eq!(plan.lines[1], "ssh -L 7341:127.0.0.1:7341 <host>");

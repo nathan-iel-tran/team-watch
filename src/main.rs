@@ -1,5 +1,4 @@
 use std::io::Write;
-use std::net::TcpListener;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
@@ -12,7 +11,7 @@ use team_watch::launch;
 use team_watch::live::{Collectors, Now, Shared};
 use team_watch::model::{self, Clock};
 use team_watch::runner::Runner;
-use team_watch::server::{Config, Server};
+use team_watch::server::{self, Config, Server};
 use team_watch::sources::Dirs;
 
 /// Live local web view of the do-no-work team.
@@ -23,7 +22,7 @@ struct Cli {
     #[arg(long)]
     once: bool,
     /// Port to serve on, at 127.0.0.1.
-    #[arg(long, default_value_t = 7341)]
+    #[arg(long, default_value_t = server::DEFAULT_PORT)]
     port: u16,
     /// Do not open a browser; the URL is still printed.
     #[arg(long)]
@@ -62,15 +61,6 @@ fn clock_source() -> Result<Now, String> {
     }
 }
 
-fn bind(port: u16) -> Result<TcpListener, String> {
-    TcpListener::bind(("127.0.0.1", port)).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AddrInUse => {
-            format!("port {port} is in use; pick another with --port")
-        }
-        _ => format!("cannot listen on 127.0.0.1:{port}: {e}"),
-    })
-}
-
 fn open_browser(opener: &launch::Opener) {
     match launch::open(opener) {
         Ok(mut child) => {
@@ -85,7 +75,7 @@ fn open_browser(opener: &launch::Opener) {
 }
 
 fn serve(cli: &Cli) -> Result<(), String> {
-    let listener = bind(cli.port)?;
+    let listener = server::bind(cli.port)?;
     let port = listener
         .local_addr()
         .map_err(|e| format!("listener address: {e}"))?
@@ -96,9 +86,11 @@ fn serve(cli: &Cli) -> Result<(), String> {
     let collectors = Collectors::start(&shared, Runner::new(), Dirs::from_env(), now.clone());
     let server = Server::start(listener, &shared, Config::new(now, zone))?;
     let plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
+    let mut stdout = std::io::stdout().lock();
     for line in &plan.lines {
-        println!("{line}");
+        writeln!(stdout, "{line}").map_err(|e| format!("stdout: {e}"))?;
     }
+    drop(stdout);
     if let Some(opener) = &plan.open {
         open_browser(opener);
     }

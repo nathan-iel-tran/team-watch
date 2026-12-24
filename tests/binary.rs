@@ -170,3 +170,117 @@ fn no_open_prints_the_url_and_runs_no_opener() {
     assert!(model(port).starts_with("HTTP/1.1 200"));
     assert!(!opened.exists());
 }
+
+#[test]
+fn help_names_the_default_port() {
+    let output = team_watch(&sandbox(), &["--help"]).output().unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("[default: 7341]"), "{help}");
+}
+
+fn spawn_limited(sandbox: &Sandbox, files: u64) -> (Killed, u16) {
+    use std::os::unix::process::CommandExt;
+    let mut command = team_watch(sandbox, &["--port", "0", "--no-open"]);
+    unsafe {
+        command.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: files as libc::rlim_t,
+                rlim_max: files as libc::rlim_t,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    (child, url_port(&first))
+}
+
+fn answers_eventually(port: u16) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let alive = TcpStream::connect(("127.0.0.1", port))
+            .ok()
+            .filter(|s| {
+                s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .is_ok()
+            })
+            .and_then(|mut s| {
+                s.write_all(
+                    format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+                )
+                .ok()?;
+                let mut reply = String::new();
+                s.read_to_string(&mut reply).ok()?;
+                Some(reply.starts_with("HTTP/1.1 200"))
+            });
+        if alive == Some(true) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "never answered again");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn many_idle_clients_under_a_256_descriptor_limit_do_not_lock_the_server_up() {
+    let (child, port) = spawn_limited(&sandbox(), 256);
+    let idle: Vec<TcpStream> = (0..130)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    assert!(child.0.id() > 0);
+    drop(idle);
+    answers_eventually(port);
+}
+
+#[test]
+fn running_out_of_descriptors_is_survived_and_recovered_from() {
+    let (mut child, port) = spawn_limited(&sandbox(), 40);
+    let idle: Vec<TcpStream> = (0..90)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    assert!(child.0.try_wait().unwrap().is_none());
+    drop(idle);
+    answers_eventually(port);
+    assert!(child.0.try_wait().unwrap().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn http2_prefaces_do_not_leak_threads_or_descriptors() {
+    let sandbox = sandbox();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open"]);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    let port = url_port(&first);
+    let pid = child.0.id();
+    let count = |what: &str| fs::read_dir(format!("/proc/{pid}/{what}")).unwrap().count();
+    answers_eventually(port);
+    let (fds, threads) = (count("fd"), count("task"));
+    for _ in 0..300 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while count("fd") > fds + 8 || count("task") > threads + 4 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fds {} (was {fds}), threads {} (was {threads})",
+            count("fd"),
+            count("task")
+        );
+        std::thread::yield_now();
+    }
+}

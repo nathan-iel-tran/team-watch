@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ use jiff::{Timestamp, Zoned};
 use team_watch::collect::{Collector, Source, Sources};
 use team_watch::live::{run_collector, Shared, Wake};
 use team_watch::model::{self, Clock};
-use team_watch::sources::SourceError;
+use team_watch::sources::{Board, SourceError};
 
 const LONG: Duration = Duration::from_secs(30);
 
@@ -156,6 +156,60 @@ fn a_dead_collector_keeps_its_last_value_but_the_model_shows_the_error() {
         .unwrap()
         .contains("schedule collector stopped"));
     assert_eq!(model.header.next_tick, None);
+}
+
+#[test]
+fn a_dead_github_collector_fails_every_board_but_keeps_its_data() {
+    let shared = Shared::new();
+    let fetched = at("2026-12-16T21:00:00Z");
+    shared.update(|s: &mut Sources| {
+        let config = serde_json::from_str(r#"{"owners": ["example-owner", "example-org"]}"#);
+        s.config.update(Ok(config.unwrap()), fetched);
+        for owner in ["example-owner", "example-org"] {
+            let board = Board {
+                issues: Vec::new(),
+                open_prs: Vec::new(),
+                merged: Vec::new(),
+                truncated: false,
+            };
+            s.boards
+                .insert(owner.into(), Source::fetched(board, fetched));
+        }
+    });
+    let handle = run_collector(&shared, Collector::Github, || panic!("gh vanished"));
+    assert!(handle.join().is_err());
+    let sources = shared.read();
+    assert_eq!(sources.boards.len(), 2);
+    for (owner, board) in &sources.boards {
+        let error = board.error.as_deref().unwrap();
+        assert!(
+            error.contains("github collector stopped"),
+            "{owner}: {error}"
+        );
+        assert!(error.contains("gh vanished"), "{owner}: {error}");
+        assert!(board.value.is_some(), "{owner}");
+        assert_eq!(board.at, Some(fetched), "{owner}");
+    }
+    let clock = Clock::new(&"2026-12-16T21:00:30Z[UTC]".parse::<Zoned>().unwrap()).unwrap();
+    let model = model::build(&sources, &clock);
+    assert!(!model.sources.github.ok);
+    assert_eq!(
+        model.header.github_at.as_deref(),
+        Some("2026-12-16T21:00:00Z")
+    );
+}
+
+#[test]
+fn an_update_changes_the_sources_before_the_generation_moves() {
+    let shared = Shared::new();
+    let before = shared.generation();
+    let seen_inside = Arc::new(Mutex::new(None));
+    let (inside, probe) = (shared.clone(), seen_inside.clone());
+    shared.update(move |_| {
+        *probe.lock().unwrap() = Some(inside.generation());
+    });
+    assert_eq!(*seen_inside.lock().unwrap(), Some(before));
+    assert_eq!(shared.generation(), before + 1);
 }
 
 #[test]

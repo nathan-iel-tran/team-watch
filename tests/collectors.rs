@@ -173,6 +173,32 @@ fn a_failed_github_refresh_keeps_the_last_good_board_and_its_time() {
 }
 
 #[test]
+fn a_github_refresh_that_cannot_read_the_config_fails_the_boards_and_leaves_config_alone() {
+    let world = world(&status_script());
+    let runner = world.runner();
+    let dirs = Ok(world.dirs.clone());
+    let first = "2026-12-16T20:58:00Z".parse::<Timestamp>().unwrap();
+    let second = "2026-12-16T20:59:00Z".parse::<Timestamp>().unwrap();
+    let mut sources = Sources::empty();
+    sources.apply_local(fetch_local(&runner, &dirs), first);
+    sources.apply_github(fetch_github(&runner, read_owners(&dirs), first), first);
+    let config = world.dirs.config.join("config.json");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, "{").unwrap();
+    sources.apply_github(fetch_github(&runner, read_owners(&dirs), second), second);
+    fs::write(&config, text).unwrap();
+    assert!(sources.config.good().is_ok());
+    let board = &sources.boards["example-owner"];
+    assert!(board.value.is_some());
+    assert_eq!(board.at, Some(first));
+    assert!(board
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("owner list unreadable"));
+}
+
+#[test]
 fn an_unreadable_config_queries_no_owner_and_is_recorded() {
     let world = world(&status_script());
     fs::remove_file(world.dirs.config.join("config.json")).unwrap();
