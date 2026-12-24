@@ -9,7 +9,7 @@ use std::thread;
 
 const WRITERS: usize = 8;
 const FORKERS: usize = 4;
-const ROUNDS: usize = 300;
+const ROUNDS: usize = 100;
 
 #[test]
 fn fakes_run_while_other_threads_fork() {

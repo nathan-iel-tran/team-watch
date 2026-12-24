@@ -1,6 +1,6 @@
 ## Why
 - Issue #27: tests that write a fake executable and run it in the same process fail intermittently with `ETXTBSY` ("text file busy"). A thread that forks while another thread holds the script's write descriptor hands that descriptor to its child, and the kernel refuses to exec the script until the child has exec'd. It was seen on CI as `ExecutableFileBusy` in `tests/launch.rs` (fixed there with a mutex) and earlier as a `tests/once.rs` timing flake. `tests/runner.rs`, `tests/sources.rs`, `tests/board.rs` and `tests/collectors.rs` run scripts from parallel test threads with no serialisation, and `tests/binary.rs` and `tests/once.rs` write scripts the spawned `team-watch` runs moments later.
-- The pipeline review found no `timeout-minutes` on any CI job, so a hung job holds a runner for the 6 hour default. `fix-1` showed the cost: macOS jobs that never got a runner sat for 15 minutes before cancelling.
+- The pipeline review found no `timeout-minutes` on any CI job, so a hung job holds a runner for the 6 hour default. Windows `cargo test` once ran for 10 minutes on a hung test before it finished (run 51566883200, about 70 s now).
 
 ## What Changes
 - Test fakes stop being written as executables. One shared helper (`tests/common/mod.rs`) writes the fake's body to a plain data file (`<name>.body`) and symlinks `<name>` to one checked-in executable shim (`tests/common/fake.sh`) that runs the body with `/bin/bash`. No test process ever holds a write descriptor on a file it then executes, so the race cannot occur, whichever thread forks and whenever.
