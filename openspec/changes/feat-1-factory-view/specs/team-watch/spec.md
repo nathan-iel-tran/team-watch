@@ -70,6 +70,14 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **WHEN** a page is connected to `/events` and a collector produces new data
 - **THEN** the page receives one `model` event with the new model without a reload
 
+#### Scenario: Silent stream
+- **WHEN** an open `/events` stream delivers no `model` event for 30 seconds
+- **THEN** the page fetches `/model`, shows itself as disconnected with the reason, freezes its clocks, and opens a new stream, returning to live on the next `model` event
+
+#### Scenario: Server gone
+- **WHEN** the connection to the server is lost
+- **THEN** the page shows itself as disconnected, not live, and goes live again by itself when the server is back
+
 ### Requirement: Refresh and honest unknowns
 The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and schedule every 60 seconds. The model SHALL carry the time of the last good GitHub data and each source's error. When a source fails, the stations that depend on it SHALL have state `unknown` with the error and the page SHALL show them as `?`; no station SHALL be shown empty because of an error.
 

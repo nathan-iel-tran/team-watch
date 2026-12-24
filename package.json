@@ -1,0 +1,11 @@
+{
+  "name": "team-watch-page-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"tests/page/*.test.mjs\""
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

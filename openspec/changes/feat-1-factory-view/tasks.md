@@ -20,7 +20,7 @@ Each group below is one issue and one PR, built by the do-no-work team in this o
 ## 5. Page
 - [ ] 5.1 Page tests (`node:test` + headless browser on a snapshot): a job at each station; four engineers in four repos; each return path occupied and faint; API error shows `?`; overflow `+<n>`; hostile title stays text (live and snapshot); a `javascript:` PR URL is never linked; served page and snapshot load with zero CSP violations; keys and click selection; 390 px vertical layout with no sideways scroll
 - [ ] 5.2 Implement `index.html`, `app.css`, `app.js` and the embedded fonts to match direction B; light theme from the design language under `prefers-color-scheme: light`
-- [ ] 5.3 `--snapshot` writes the self-contained file
+- [x] 5.3 `--snapshot` writes the self-contained file
 
 ## 6. Install, docs and proof
 - [ ] 6.1 Test: both installers hold `cargo install --locked --path .` and a missing-cargo message
