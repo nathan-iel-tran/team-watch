@@ -4,14 +4,69 @@ Live terminal view of the do-no-work software team: every job from every repo mo
 ## Status
 Sources and model are built. `team-watch --once` runs each collector once, prints the model as JSON and exits 0, or 1 when a source failed (the JSON is still printed), or 2 with a message on stderr when it cannot run at all (a bad `TEAM_WATCH_NOW`, no host time zone, stdout unwritable). `TEAM_WATCH_NOW` (RFC 3339) fixes the clock for tests. `team-watch --snapshot <file>` does the same and writes one self-contained HTML page of the model (no server, no network) instead of printing JSON. The file is overwritten if it exists, and it holds your repo names, issue titles and PR links, so treat it as private when your repos are. It exits 1 when a source failed and names each failed source on stderr, or 2 with a message on stderr when it cannot write the file. The page is the flow line. Keys: arrows move the selection, `Enter` focuses the detail panel, `o` opens the PR (else the issue), `/` filters by repo, `Esc` clears the selection and panel and, pressed again, the filter (inside the filter box it clears the filter first), `?` shows or hides the keys. `o`, `/` and `?` do nothing while you type in a text field, and the `Single-key shortcuts` checkbox in the keys view turns all three off (it is on by default and kept in the browser's `localStorage`); the `Keys` and `Filter` buttons in the footer open that view and the repo filter without a character key. Arrows, `Enter` and `Esc` are not affected. See `openspec/changes/feat-1-factory-view/`.
 
+## Install
+From a checkout, with Rust installed ([rustup.rs](https://rustup.rs)):
+- Linux, macOS: `./install.sh`
+- Windows, PowerShell: `.\install.ps1`
+
+Both run `cargo install --locked --path .` from the repo root, whatever your current directory, then say where the binary landed and whether that directory is on your `PATH`. With no `cargo` on `PATH` they print where to get Rust (https://rustup.rs) and exit 1. They make no network call of their own, never use `sudo` and never pipe a download into a shell; cargo itself fetches the crates pinned in `Cargo.lock`.
+
+The binary goes to `$CARGO_INSTALL_ROOT/bin`, else `$CARGO_HOME/bin`, else `~/.cargo/bin` (an `install.root` in your cargo config moves it). At run time it needs `gh` logged in and do-no-work's `team-status` and `team-schedule` on `PATH`; whatever is missing shows as `?` with its reason, never as an empty board.
+
 ## Run
-`team-watch` serves on `127.0.0.1:7341`, prints `team-watch on http://127.0.0.1:<port>` and opens your browser.
-- `--port <n>` picks the port; a port in use exits 1 and names it. `--port 0` picks a free one.
-- `--no-open` prints the URL and opens nothing.
-- Under SSH with neither `DISPLAY` nor `BROWSER` set no browser opens; the `ssh -L <port>:127.0.0.1:<port> <host>` line is printed under any SSH session (`<host>` is the server address from `SSH_CONNECTION`).
-- `BROWSER` names the program to open (just the program, run directly with the URL as its one argument, never through a shell). Otherwise it is `open` on macOS, `xdg-open` on Linux and `rundll32 url.dll,FileProtocolHandler` on Windows. An opener that fails to start or exits non-zero is reported on one stderr line (the program and why, with the exit status when it ran); the server keeps running.
+`team-watch` serves on `127.0.0.1:7341`, prints `team-watch on http://127.0.0.1:<port>` and opens your browser. `Ctrl-C` stops it. Flags, the SSH tunnel and the environment are below.
 
 Routes, GET only (any other method is 405): `/` page, `/app.js`, `/app.css`, `/icon.svg`, `/fonts/*.woff2`, `/model` the model as JSON, `/events` the model as server-sent events (one on connect, one per refresh, a comment every 15 s; at most 4 at once, a fifth gets 503). A request whose `Host` is missing, repeated, or not `127.0.0.1:<port>` / `localhost:<port>` gets 421. The server is a small std-only HTTP/1.1 implementation: a malformed request or a head over 8 KiB gets 400, a head not complete within 10 s gets 408 (a client that sent nothing is just closed), a client that does not take its response, or each event, within 10 s in total is closed (that clock only runs once its and the server's socket buffers are full), at most 64 connections (the surplus gets 503), request bodies are never read, and every response is `Connection: close`. Every response carries the CSP, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, and none carries an `Access-Control-*` header.
+
+## SSH tunnel
+Under SSH (`SSH_CONNECTION` set) team-watch prints a second line after the URL:
+
+    ssh -L <port>:127.0.0.1:<port> <host>
+
+Run that on your own machine and open `http://127.0.0.1:<port>` there. `<host>` is the server address from `SSH_CONNECTION` when that parses as an IP address, else the text `<host>` is left for you to fill in. With neither `DISPLAY` nor `BROWSER` set no browser is opened on the server. The server itself only ever listens on loopback; the tunnel is the only way in from another machine.
+
+## Flags
+- `--port <n>`: port to serve on, default 7341. A port in use exits 1 and names it; `--port 0` picks a free one.
+- `--no-open`: print the URL and open nothing.
+- `--once`: run each collector once, print the model as JSON, exit 0, or 1 when any source failed (the JSON is still printed), or 2 with a message on stderr and no JSON when it cannot run at all (a bad `TEAM_WATCH_NOW`, no host time zone, stdout unwritable). Cannot be combined with `--snapshot`.
+- `--snapshot <file>`: the same collection, written as one self-contained HTML page (no server, no network). Overwrites the file; exits like `--once` and names each failed source on stderr. The file holds your repo names, issue titles and PR links, so treat it as private when your repos are.
+- `--help`, `--version`.
+
+Environment: `BROWSER` names the program that opens the page (the program only, run directly with the URL as its one argument, never through a shell; otherwise `open` on macOS, `xdg-open` on Linux and `rundll32 url.dll,FileProtocolHandler` on Windows; an opener that fails to start or exits non-zero is reported on one stderr line with the program and why, and the server keeps running); `TEAM_CONFIG_DIR` and `TEAM_STATE_DIR` move the do-no-work directories (below); `TEAM_WATCH_NOW` (RFC 3339) fixes the clock, which is how the tests and the screenshots are made; `TZ` sets the host zone used for "today".
+
+## Keys
+- `←` `→` `↑` `↓`: move the selection along the loop, jobs in loop order; a click selects too.
+- `Enter`: focus the detail panel.
+- `o`: open the PR, else the issue, in a new tab (only `https://github.com/<owner>/<repo>/(issues|pull)/<n>` is ever opened or linked).
+- `/`: filter by repo.
+- `Esc`: clear the selection, the filter and the panel; `?` shows or hides the key list.
+
+## Data sources
+Four sources, each with its own fetch time and last error. A failed source keeps its last good data and shows the stations that depend on it as `?` with the reason in the panel; nothing is drawn as empty because of an error.
+- local, every 5 s: `team-status --json` (the run records), `config.json` for `owners`, `concurrency` and `dispatch_every_minutes` only, and the file names (not the contents) of the newest `librarian/*.json` and `miner/*.json`. `config.json` is in `$TEAM_CONFIG_DIR`, default `${XDG_CONFIG_HOME:-~/.config}/do-no-work/team`; the report directories are in `$TEAM_STATE_DIR`, default `${XDG_STATE_HOME:-~/.local/state}/do-no-work/team`.
+- GitHub, every 60 s: issue labels, open PRs with their last check state, and PRs merged since yesterday (UTC), read with `gh` for each owner in `config.json`. Needs `gh` logged in.
+- scope, every 60 s with the GitHub refresh: `team-status --scope-json`, the repos the team covers. Only jobs in those repos are shown; a truncated search sets the header's "may be cut off" note.
+- schedule, every 60 s: `team-schedule next`, the next dispatcher tick and the librarian and miner times. A time the scheduler cannot tell (launchd, the miner) shows as `?` with its reason.
+
+Each command has a timeout (10 s local, 30 s GitHub) and a failure of one never blocks the others.
+
+## GitHub cost
+One refresh, every 60 s after the previous one finished, makes one `gh api graphql` call per owner in `config.json`. Each call holds three aliased searches of at most 100 results: open team issues by label, open PRs with their last check state, and PRs merged since yesterday (UTC). There is no paging and never a call per issue or PR, so the cost grows with the number of owners, not with the size of the board. Two owners are two calls a minute.
+
+`team-status --scope-json` also searches GitHub, one search per owner by its own design; that is do-no-work's command, not a call team-watch makes. Open tabs share one model and add no calls. `--once` and `--snapshot` do one refresh each. With `gh` missing, logged out or rate limited the call fails and the GitHub stations show `?` with the reason.
+
+## What it never does
+- Writes: no label, comment or issue edit on GitHub, nothing in `$TEAM_CONFIG_DIR` or `$TEAM_STATE_DIR`, and no route that changes anything. The only file it creates is the `--snapshot` file you name.
+- Runs `claude`, reads run logs, transcripts or `HANDOFF.md`. The only programs it starts are `gh`, `team-status`, `team-schedule` and your browser opener, never through a shell.
+- Listens beyond loopback. It binds `127.0.0.1` only, answers GET only, rejects a foreign `Host` with 421 and sends no `Access-Control-*` header.
+- Phones home. It has no HTTP client, no telemetry and no update check; GitHub is reached only through your `gh`, and the page loads nothing from outside (CSP `default-src 'self'`).
+
+## Screenshots
+Both are a `--snapshot` of the fake `team-status`, `team-schedule` and `gh` the page tests use (`tests/page/fixtures.mjs`, `example-owner` names only), with `TEAM_WATCH_NOW=2026-12-16T21:00:00Z` and `TZ=Australia/Sydney`, opened in Chromium in the dark theme.
+
+![team-watch at 1280 px: the flow line with one engineer busy, a job at intake, dispatch, review and shipped, three jobs under Needs you and the footer counts](docs/screenshots/snapshot-desktop.png)
+
+![team-watch at 390 px: the same board as one vertical line with Needs you under the return paths](docs/screenshots/snapshot-390.png)
 
 ## Architecture
 <picture>
