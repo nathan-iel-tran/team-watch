@@ -14,6 +14,11 @@ after(async () => {
 
 const selected = (page) => page.$$eval('[data-job][data-selected="true"]', (e) => [...new Set(e.map((x) => x.dataset.job))]);
 const panelText = (page) => page.textContent("#panel");
+const pressed = (page) =>
+  page.$$eval("[data-job]", (e) => ({
+    on: [...new Set(e.filter((x) => x.getAttribute("aria-pressed") === "true").map((x) => x.dataset.job))],
+    unset: e.filter((x) => !["true", "false"].includes(x.getAttribute("aria-pressed"))).length,
+  }));
 
 async function serving(start, body) {
   const fake = new Fake("manual", start);
@@ -115,11 +120,14 @@ describe("selection and the detail panel", () => {
 
   it("Enter focuses the panel, Escape clears, ? lists the keys", async () => {
     const { page, context } = await open(browser, url);
+    assert.deepEqual(await pressed(page), { on: [], unset: 0 });
     await page.keyboard.press("ArrowRight");
+    assert.deepEqual(await pressed(page), { on: ["example-owner/app#10"], unset: 0 });
     await page.keyboard.press("Enter");
     assert.equal(await page.evaluate(() => document.activeElement.id), "panel");
     await page.keyboard.press("Escape");
     assert.deepEqual(await selected(page), []);
+    assert.deepEqual(await pressed(page), { on: [], unset: 0 });
     await page.keyboard.press("?");
     const text = await panelText(page);
     for (const needle of ["Enter", "Esc", "o", "/", "?"]) assert.ok(text.includes(needle), needle);
