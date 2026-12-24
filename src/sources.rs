@@ -69,6 +69,7 @@ pub struct Record {
     pub ended: Option<String>,
     pub pr: Option<String>,
     pub reason: Option<String>,
+    pub question: Option<String>,
     #[serde(default)]
     pub alive: bool,
     #[serde(default, deserialize_with = "chief_log")]
@@ -228,7 +229,11 @@ fn default_every() -> u32 {
     10
 }
 
-/// The three `config.json` keys team-watch reads.
+fn default_max_run() -> u32 {
+    90
+}
+
+/// The four `config.json` keys team-watch reads.
 #[derive(Debug, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -237,6 +242,8 @@ pub struct Config {
     pub concurrency: u32,
     #[serde(default = "default_every")]
     pub dispatch_every_minutes: u32,
+    #[serde(default = "default_max_run")]
+    pub max_run_minutes: u32,
 }
 
 pub fn config(dirs: &Dirs) -> Fetch<Config> {
@@ -249,6 +256,9 @@ pub fn config(dirs: &Dirs) -> Fetch<Config> {
             "concurrency {} is above the supported {MAX_CONCURRENCY}",
             config.concurrency
         )));
+    }
+    if config.max_run_minutes == 0 {
+        return Err(fail(&"max_run_minutes must be at least 1"));
     }
     Ok(config)
 }

@@ -90,14 +90,29 @@ fn dirs_with_config(root: &Path, text: &str) -> Dirs {
 }
 
 #[test]
-fn config_reads_three_keys_with_defaults() {
+fn config_reads_four_keys_with_defaults() {
     let root = tempfile::tempdir().unwrap();
     let dirs = dirs_with_config(root.path(), r#"{"owners":["example-owner"],"secret":"x"}"#);
     let cfg = sources::config(&dirs).unwrap();
     assert_eq!(
-        (cfg.owners, cfg.concurrency, cfg.dispatch_every_minutes),
-        (vec!["example-owner".to_string()], 1, 10)
+        (
+            cfg.owners,
+            cfg.concurrency,
+            cfg.dispatch_every_minutes,
+            cfg.max_run_minutes
+        ),
+        (vec!["example-owner".to_string()], 1, 10, 90)
     );
+}
+
+#[test]
+fn config_reads_max_run_minutes_and_refuses_zero() {
+    let root = tempfile::tempdir().unwrap();
+    let set = dirs_with_config(root.path(), r#"{"owners":[],"max_run_minutes":45}"#);
+    assert_eq!(sources::config(&set).unwrap().max_run_minutes, 45);
+    let zero = dirs_with_config(root.path(), r#"{"owners":[],"max_run_minutes":0}"#);
+    let error = sources::config(&zero).unwrap_err().to_string();
+    assert!(error.contains("max_run_minutes"), "{error}");
 }
 
 #[test]

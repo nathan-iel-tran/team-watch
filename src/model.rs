@@ -67,6 +67,7 @@ pub struct Header {
     pub next_tick_reason: Option<String>,
     pub github_at: Option<String>,
     pub truncated: bool,
+    pub stuck: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -164,6 +165,14 @@ pub struct NeedsFirst {
     #[serde(rename = "ref")]
     pub reference: String,
     pub reason: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Why a job counts as stuck, and since when the record says it has been.
+#[derive(Debug, Serialize)]
+pub struct Stuck {
+    pub kind: &'static str,
+    pub since: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -176,6 +185,8 @@ pub struct Job {
     pub labels: Option<Vec<String>>,
     pub status: Option<String>,
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     pub runs: Option<u64>,
     pub questions: Option<u64>,
     pub started: Option<String>,
@@ -184,6 +195,8 @@ pub struct Job {
     pub reviewed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flag: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<Stuck>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -336,7 +349,7 @@ fn place(
     }
     let Some(view) = view else {
         return match status {
-            Some("question") => Some((Where::NeedsYou, Some("question"))),
+            Some("question") => Some((Where::NeedsYou, None)),
             Some("handoff") => Some((Where::Handoff, None)),
             _ => None,
         };
@@ -345,11 +358,8 @@ fn place(
     if has("ready") && !NOT_READY.iter().any(|l| has(l)) {
         return Some((Where::Intake, None));
     }
-    if status == Some("question") || has("question") {
-        return Some((Where::NeedsYou, Some("question")));
-    }
-    if has("needs-human") {
-        return Some((Where::NeedsYou, Some("needs-human")));
+    if status == Some("question") || has("question") || has("needs-human") {
+        return Some((Where::NeedsYou, None));
     }
     if let Some(r) = record.filter(|r| matches!(r.status.as_str(), "failed" | "blocked")) {
         if ended_today(r, clock, warnings) {
@@ -422,6 +432,9 @@ fn job(
         labels: issue.map(|i| i.labels.clone()),
         status: record.map(|r| r.status.clone()),
         reason,
+        question: record
+            .and_then(|r| r.question.clone())
+            .filter(|q| !q.is_empty()),
         runs: record.map(|r| r.runs),
         questions: record.and_then(|r| r.questions),
         started: record.and_then(|r| r.started.clone()),
@@ -429,6 +442,40 @@ fn job(
         ci,
         reviewed,
         flag,
+        stuck: None,
+    }
+}
+
+struct Timing {
+    started: Option<Timestamp>,
+    ended: Option<Timestamp>,
+    elapsed: Option<i64>,
+    alive: bool,
+    max_run_s: Option<i64>,
+}
+
+fn stuck_of(at: Where, job: &Job, timing: &Timing) -> Option<Stuck> {
+    let since = |t: Option<Timestamp>| t.map(iso);
+    match at {
+        Where::Engineers if !timing.alive => Some(Stuck {
+            kind: "process_gone",
+            since: since(timing.started),
+        }),
+        Where::Engineers => {
+            let over = timing
+                .elapsed
+                .zip(timing.max_run_s)
+                .is_some_and(|(e, max)| e > max);
+            over.then(|| Stuck {
+                kind: "overrun",
+                since: since(timing.started),
+            })
+        }
+        Where::Review if job.ci == "failure" => Some(Stuck {
+            kind: "ci_failed",
+            since: since(timing.ended.or(timing.started)),
+        }),
+        _ => None,
     }
 }
 
@@ -551,6 +598,10 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
 
     let mut keys: BTreeSet<(String, u64)> = latest.keys().cloned().collect();
     keys.extend(view.issues.keys().cloned());
+    let max_run_s = config
+        .as_ref()
+        .ok()
+        .map(|c| i64::from(c.max_run_minutes) * 60);
     let mut buckets: [Vec<Entry>; PLACES] = Default::default();
     if records_gap.is_none() {
         for (key, number) in keys {
@@ -571,7 +622,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             } else {
                 None
             };
-            let job = job(repo, number, record, issue, view_for, fallback, flag);
+            let mut job = job(repo, number, record, issue, view_for, fallback, flag);
             let started = record.and_then(|r| {
                 stamp(
                     r.started.as_deref(),
@@ -589,6 +640,24 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             let order = started.or(created);
             let elapsed = started.map(|s| clock.now.as_second() - s.as_second());
             let alive = record.is_some_and(|r| r.alive);
+            let ended = record.filter(|_| at == Where::Review).and_then(|r| {
+                stamp(
+                    r.ended.as_deref(),
+                    &format!("{repo}#{number} ended"),
+                    &mut warnings,
+                )
+            });
+            job.stuck = stuck_of(
+                at,
+                &job,
+                &Timing {
+                    started,
+                    ended,
+                    elapsed,
+                    alive,
+                    max_run_s,
+                },
+            );
             buckets[at as usize].push(Entry {
                 key: (order.is_none(), order, key.clone(), number),
                 job,
@@ -605,6 +674,14 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     let needs_you_first = needs_you.first().map(|e| NeedsFirst {
         reference: format!("{}#{}", e.job.repo, e.job.issue),
         reason: e.job.reason.clone(),
+        title: e.job.title.clone(),
+    });
+    let stuck = record_station_gap.is_none().then(|| {
+        engineers
+            .iter()
+            .chain(&review)
+            .filter(|e| e.job.stuck.is_some())
+            .count()
     });
 
     let busy = record_station_gap.is_none().then_some(engineers.len());
@@ -710,6 +787,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             next_tick_reason,
             github_at: view.at.map(iso),
             truncated: view.truncated || scope.as_ref().is_ok_and(|s| s.truncated),
+            stuck,
         },
         sources: SourceStates {
             local,
