@@ -312,7 +312,38 @@ fn unquoted_repo_key_in_a_js_fixture_fails() {
     assert_flagged(
         "bad-mjs-repo",
         "fixtures.mjs",
-        &format!(r#"const r = {{ nameWithOwner: "{c}/widgets" }};"#),
+        &format!(r#"const r = {{ nameWithOwner: "{c}" }};"#),
+    );
+}
+
+#[test]
+fn truncated_owners_values_are_checked() {
+    let c = corp();
+    assert_flagged(
+        "bad-truncated-owners",
+        "a.json",
+        &format!(r#"{{"truncated_owners": ["{c}"]}}"#),
+    );
+}
+
+#[test]
+fn incomplete_owners_values_are_checked_in_a_js_fixture() {
+    let c = corp();
+    assert_flagged(
+        "bad-incomplete-owners",
+        "fixtures.mjs",
+        &format!("const scope = {{ incomplete_owners: ['example-owner', '{c}'] }};"),
+    );
+}
+
+#[test]
+fn example_names_in_the_truncation_lists_pass() {
+    assert_clean(
+        "safe-truncation",
+        "fixtures.mjs",
+        r#"const scope = { truncated_owners: ["example-owner"], incomplete_owners: ['example-org'] };
+const none = { truncated_owners: [], incomplete_owners: [] };
+"#,
     );
 }
 

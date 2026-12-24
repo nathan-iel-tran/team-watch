@@ -72,7 +72,7 @@ check_bare_slugs() {
 for f in ${files[@]+"${files[@]}"}; do
   check "$f" 'github\.com/[A-Za-z0-9_.-]+' 'github url owner' "$allowed|$upstream"
   check "$f" "$slug#[0-9]+" 'owner/repo#n ref'
-  check_keyed "$f" 'owner|owners|login|org|orgs' owner 'owner field'
+  check_keyed "$f" 'owner|owners|login|org|orgs|truncated_owners|incomplete_owners' owner 'owner field'
   check_keyed "$f" 'repo|nameWithOwner|full_name' repo 'repo field'
   check_keyed "$f" 'repos' slug 'repo list'
   check_keyed "$f" 'name' slug 'owner/repo name'
