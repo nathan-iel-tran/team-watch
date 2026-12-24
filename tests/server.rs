@@ -303,6 +303,22 @@ fn any_other_method_is_405_on_every_path() {
     }
 }
 
+const ROUTES: [&str; 6] = ["/", "/app.js", "/app.css", "/model", "/events", "/nope"];
+
+fn misdirected(port: u16, raw: &str) -> Reply {
+    let mut reader = BufReader::new({
+        let mut stream = connect(port);
+        stream.write_all(raw.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        stream
+    });
+    let mut reply = read_head(&mut reader);
+    assert_eq!(reply.status, 421, "{raw:?}");
+    reader.read_to_string(&mut reply.body).unwrap();
+    assert!(!reply.body.contains("event: model"), "{raw:?}");
+    reply
+}
+
 #[test]
 fn a_foreign_host_is_421_and_holds_no_model_data() {
     let run = start();
@@ -320,42 +336,43 @@ fn a_foreign_host_is_421_and_holds_no_model_data() {
         format!("127.0.0.1:{}0", run.port),
         String::new(),
     ] {
-        let reply = send(
-            run.port,
-            &format!("GET /model HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
-        );
-        assert_eq!(reply.status, 421, "{host:?}");
-        assert!(!reply.body.contains("header"), "{host:?}");
-        assert!(!reply.body.contains("stations"), "{host:?}");
-        reply.assert_hardened(&format!("421 for {host:?}"));
+        for path in ROUTES {
+            let reply = misdirected(
+                run.port,
+                &format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+            );
+            assert!(!reply.body.contains("header"), "{path} {host:?}");
+            assert!(!reply.body.contains("stations"), "{path} {host:?}");
+            reply.assert_hardened(&format!("421 for {path} {host:?}"));
+        }
     }
 }
 
 #[test]
 fn a_missing_host_is_421() {
     let run = start();
-    let reply = send(run.port, "GET /model HTTP/1.0\r\n\r\n");
-    assert_eq!(reply.status, 421);
-    reply.assert_hardened("missing host");
-    let reply = send(
-        run.port,
-        "GET /model HTTP/1.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-    );
-    assert_eq!(reply.status, 421);
+    for path in ROUTES {
+        for raw in [
+            format!("GET {path} HTTP/1.0\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\nAccept: */*\r\nConnection: close\r\n\r\n"),
+        ] {
+            misdirected(run.port, &raw).assert_hardened(&format!("missing host {path}"));
+        }
+    }
 }
 
 #[test]
 fn a_repeated_host_is_421_even_when_both_are_good() {
     let run = start();
     let port = run.port;
-    for raw in [
-        format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
-        format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: attacker.example\r\nConnection: close\r\n\r\n"),
-        format!("GET /model HTTP/1.1\r\nhost: attacker.example\r\nHOST: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
-    ] {
-        let reply = send(port, &raw);
-        assert_eq!(reply.status, 421, "{raw:?}");
-        reply.assert_hardened("repeated host");
+    for path in ROUTES {
+        for raw in [
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: attacker.example\r\nConnection: close\r\n\r\n"),
+            format!("GET {path} HTTP/1.1\r\nhost: attacker.example\r\nHOST: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+        ] {
+            misdirected(port, &raw).assert_hardened(&format!("repeated host {path}"));
+        }
     }
 }
 
@@ -1052,6 +1069,26 @@ fn a_listener_failure_stops_the_program_and_is_reported() {
     let error = server.wait().unwrap_err();
     assert!(error.contains("listener is gone"), "{error}");
     assert!(shared.is_stopped());
+    server.stop();
+}
+
+struct Panicking;
+
+impl server::Incoming for Panicking {
+    fn accept(&mut self) -> std::io::Result<TcpStream> {
+        panic!("accept blew up")
+    }
+}
+
+#[test]
+fn an_accept_thread_that_panics_stops_the_program_and_is_reported() {
+    let held = server::bind(0).unwrap();
+    let port = held.local_addr().unwrap().port();
+    let shared = Shared::new();
+    let server = Server::start_with(Panicking, port, &shared, config());
+    eventually("the program stops", || shared.is_stopped());
+    let error = server.wait().unwrap_err();
+    assert!(error.contains("accept blew up"), "{error}");
     server.stop();
 }
 

@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 
-use crate::live::{Now, Shared, Wake};
+use crate::live::{panic_reason, Now, Shared, Wake};
 use crate::model::{self, Clock};
 
 pub const DEFAULT_PORT: u16 = 7341;
@@ -289,8 +290,8 @@ fn send(stream: &mut TcpStream, reply: &Reply, within: Duration, linger: bool) {
     close(stream);
 }
 
-/// Throws away input the client already sent (at most `LINGER_BYTES`, for at most `LINGER`)
-/// so that closing does not reset the connection and take the answer with it.
+/// Closing with input unread resets the connection and can erase the client's unread response, so
+/// this throws away what the client already sent: https://www.rfc-editor.org/rfc/rfc9112#section-9.6
 fn discard_input(stream: &mut TcpStream) {
     let deadline = Instant::now() + LINGER;
     let mut sink = [0u8; 4096];
@@ -611,10 +612,6 @@ fn out_of_resources(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(10024 | 10055))
 }
 
-/// Answers 503 off the accept thread, with the same lingering discard as every other
-/// response so the client sees the answer and not a reset (Windows drops the answer on a
-/// reset). Beyond `MAX_REFUSALS` in flight the 503 is written on the accept thread, within
-/// `REFUSAL_DEADLINE` and without the lingering discard, so that client may see a reset.
 fn refuse(context: &Arc<Context>, mut stream: TcpStream) {
     let refusal = Reply::text(503, "too many connections");
     let Some(permit) = context.refusals.acquire() else {
@@ -644,8 +641,16 @@ fn admit(context: &Arc<Context>, stream: TcpStream) {
 }
 
 fn accept_loop(mut incoming: impl Incoming, context: &Arc<Context>) {
-    accept_until_stopped(&mut incoming, context);
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        accept_until_stopped(&mut incoming, context)
+    }));
     context.accept_ended.store(true, Ordering::SeqCst);
+    if let Err(payload) = outcome {
+        let reason = panic_reason(payload.as_ref());
+        context.fail(format!(
+            "server stopped: the accept thread panicked: {reason}"
+        ));
+    }
 }
 
 fn accept_until_stopped(incoming: &mut impl Incoming, context: &Arc<Context>) {
