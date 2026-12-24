@@ -29,7 +29,7 @@
 <text x="50" y="96" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.1em">COLLECTOR · EVERY 5 S</text>
 <text x="138" y="116" fill="#E8E5E1" font-size="12" font-weight="600" font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, sans-serif" text-anchor="middle">local</text>
 <text x="138" y="132" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">team-status --json</text>
-<text x="138" y="144" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">newest $TEAM_STATE_DIR JSON</text>
+<text x="138" y="144" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">newest report file names</text>
 <text x="138" y="156" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">config.json · 10 s timeout</text>
 <rect x="40" y="184" width="196" height="88" rx="6" fill="#1C1B19"/>
 <rect x="40" y="184" width="196" height="88" rx="6" fill="#242320" stroke="#E8E5E1" stroke-width="1"/>
