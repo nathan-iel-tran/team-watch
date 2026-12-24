@@ -3,7 +3,9 @@ set -u
 allowed='example-owner|example-org|\{[a-z_]+\}'
 upstream='gitleaks|rust-lang|rsms'
 slug='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
-not_slugs='text/(html|javascript|css|event-stream)|application/(json|octet-stream)|font/woff2|image/svg\+xml|\.\.?/[a-z.]+|\./[a-z.]+|Australia/Sydney|librarian/[0-9-]+\.json'
+not_slugs='text/(html|javascript|css|event-stream)|application/(json|octet-stream)|font/woff2|image/svg\+xml|\.\.?/[a-z.]+|\./[a-z.]+|Australia/Sydney|librarian/[0-9-]+\.json|HTTP/[0-9.]+|(\.github|assets|design|docs|openspec|scripts|src|tests)/[A-Za-z0-9_.-]+'
+q="[\"'\`]"
+str="\"[^\"]*\"|'[^']*'|\`[^\`]*\`"
 status=0
 files=()
 
@@ -39,9 +41,6 @@ check() {
   while IFS= read -r line; do report "$file" "$line" "$label"; done <<<"$hits"
 }
 
-# check_keyed FILE KEYS MODE LABEL: every string value (or array element) after KEYS.
-# MODE owner: value must be an allowed name. repo: value must start with an allowed name.
-# MODE slug: only owner/repo-shaped values are checked, and must start with an allowed name.
 check_keyed() {
   local file=$1 keys=$2 mode=$3 label=$4 hit n body val
   while IFS= read -r hit; do
@@ -49,8 +48,7 @@ check_keyed() {
     n=${hit%%:*}
     body=${hit#*:}
     while IFS= read -r val; do
-      val=${val#\"}
-      val=${val%\"}
+      val=${val:1:${#val}-2}
       case "$mode" in
         owner) [[ "$val" =~ ^($allowed)$ ]] || report "$file" "$n:$val" "$label" ;;
         repo) [[ "$val" =~ ^($allowed)(/|$) ]] || report "$file" "$n:$val" "$label" ;;
@@ -59,14 +57,14 @@ check_keyed() {
           [[ "$val" =~ ^($allowed)/ ]] || report "$file" "$n:$val" "$label"
           ;;
       esac
-    done < <(printf '%s\n' "${body#*:}" | grep -oE '"[^"]*"' || true)
-  done < <(grep -nEo "\"($keys)\" *: *(\[[^]]*\]|\"[^\"]*\")" "$file")
+    done < <(printf '%s\n' "${body#*:}" | grep -oE "$str" || true)
+  done < <(grep -nEo "(^|[^A-Za-z0-9_.-])$q?($keys)$q? *: *(\[[^]]*\]|$str)" "$file")
 }
 
 check_bare_slugs() {
   local file=$1 hits line
   case "$file" in *.rs | *.sh | *.toml | *.lock | package-lock.json) return ;; esac
-  hits=$(grep -nEo "\"$slug\"" "$file" | grep -vE "\"($allowed)/|\"($not_slugs)\"" || true)
+  hits=$(grep -nEo "$q$slug$q" "$file" | grep -vE "$q($allowed)/|$q($not_slugs)$q" || true)
   [ -z "$hits" ] && return
   while IFS= read -r line; do report "$file" "$line" 'owner/repo string'; done <<<"$hits"
 }
