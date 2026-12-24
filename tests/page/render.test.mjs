@@ -4,6 +4,11 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { launch, open } from "./browser.mjs";
 import { snapshot } from "./fixtures.mjs";
+import { contrasts, opacities } from "./paint.mjs";
+
+const STROKES = { handoff: ".u", question: ".drop", escalated: ".stroke" };
+const WORDS = { handoff: [".label", ".count"], question: [".note"], escalated: [".note"] };
+const within = (scope, parts) => parts.map((part) => `${scope} ${part}`).join(", ");
 
 let browser;
 before(async () => {
@@ -55,6 +60,7 @@ describe("healthy snapshot", () => {
       const sel = `[data-return="${path}"]`;
       assert.equal(await page.getAttribute(sel, "data-occupied"), "true", path);
       assert.equal(await page.$eval(sel, (e) => getComputedStyle(e).opacity), "1", path);
+      assert.deepEqual(await opacities(page, `${sel} ${STROKES[path]}`), [1], `${path} stroke`);
     }
     await context.close();
   });
@@ -101,18 +107,42 @@ describe("busy snapshot", () => {
 describe("empty snapshot", () => {
   const { url } = snapshot("empty");
 
-  it("draws return paths faint and counts zero as zero", async () => {
+  it("draws return strokes at half strength, keeps their words full, and counts zero as zero", async () => {
     const { page, context } = await open(browser, url);
     for (const path of ["handoff", "question", "escalated"]) {
       const sel = `[data-return="${path}"]`;
       assert.equal(await page.getAttribute(sel, "data-occupied"), "false", path);
-      assert.equal(await page.$eval(sel, (e) => getComputedStyle(e).opacity), "0.5", path);
+      assert.deepEqual(await opacities(page, `${sel} ${STROKES[path]}`), [0.5], `${path} stroke`);
+      const words = await opacities(page, within(sel, WORDS[path]));
+      assert.ok(words.length > 0, `${path} has words`);
+      assert.ok(words.every((o) => o === 1), `${path} words ${words}`);
     }
     assert.equal(await page.textContent('[data-foot="needs"]'), "Needs you 0");
     assert.equal(await page.textContent('[data-foot="today"]'), "Today 0 shipped · 0 failed · 0 answered");
     assert.equal(await page.$$eval('[data-station="engineers"] .idle', (e) => e.length), 2);
     await context.close();
   });
+});
+
+describe("return path words meet AA contrast", () => {
+  const sizes = [
+    { width: 1280, height: 800, least: 4 },
+    { width: 390, height: 844, least: 2 },
+  ];
+  for (const name of ["healthy", "empty"]) {
+    const { url } = snapshot(name);
+    for (const scheme of ["dark", "light"]) {
+      for (const { width, height, least } of sizes) {
+        it(`${name}, ${scheme}, ${width}px`, async () => {
+          const { page, context } = await open(browser, url, { scheme, width, height });
+          const words = await contrasts(page, "[data-return] .label, [data-return] .count, [data-return] .note");
+          assert.ok(words.length >= least, `only ${words.length} words drawn`);
+          for (const { text, ratio } of words) assert.ok(ratio >= 4.5, `${text} is ${ratio.toFixed(2)}:1`);
+          await context.close();
+        });
+      }
+    }
+  }
 });
 
 describe("GitHub down snapshot", () => {
@@ -283,8 +313,9 @@ describe("theme and vermillion", () => {
           .map((e) => e.className || e.tagName);
       });
       assert.deepEqual(stray, []);
+      assert.equal(await page.getAttribute('[data-station="needs_you"]', "data-hot"), "true");
       const inside = await page.$eval('[data-station="needs_you"]', (e) => getComputedStyle(e).borderTopColor);
-      assert.ok(inside.startsWith("rgb("));
+      assert.equal(inside, scheme === "dark" ? "rgb(208, 106, 76)" : "rgb(196, 90, 60)");
       await context.close();
     });
   }

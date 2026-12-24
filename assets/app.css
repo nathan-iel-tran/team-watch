@@ -172,8 +172,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .card .run { flex: none; color: var(--sec); }
 .idle { padding: 6px 10px; border: 1px dashed var(--border); border-radius: 8px; font-size: 11px; color: var(--faint); }
 
-.ret { opacity: 1; color: var(--sec); }
-.ret[data-occupied="false"] { opacity: 0.5; }
+.ret { color: var(--sec); }
+.ret[data-occupied="false"] :is(.u, .drop, .stroke) { opacity: 0.5; }
 .ret-handoff { grid-column: 4 / 6; grid-row: 4 / 7; position: relative; display: grid; grid-template-rows: 36px auto; justify-items: center; align-content: start; }
 .ret-handoff .u { grid-row: 1; justify-self: stretch; border: 1px dashed var(--line); border-top: 0; border-radius: 0 0 18px 18px; margin-top: -2px; }
 .ret-handoff .head { grid-row: 2; padding-top: 6px; }
@@ -190,9 +190,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .chief .note, .aux .note { font-size: 11px; color: var(--faint); text-align: center; }
 .chief .jobs { padding: 4px 0 0; flex-direction: row; flex-wrap: wrap; justify-content: center; }
 
-.ret-escalated { grid-column: 4 / 6; grid-row: 7; position: relative; align-self: start; height: 0; margin: 5px 14px 0 0; border-top: 1px dashed var(--line); }
-.ret-escalated[data-occupied="true"] { border-top-color: var(--shu); }
-.ret-escalated .note { position: absolute; left: 20%; top: 6px; font-size: 11px; }
+.ret-escalated { grid-column: 4 / 6; grid-row: 7; position: relative; align-self: start; height: 0; margin: 5px 14px 0 0; }
+.ret-escalated .stroke { position: absolute; left: 0; right: 0; top: 0; border-top: 1px dashed var(--line); }
+.ret-escalated[data-occupied="true"] .stroke { border-top-color: var(--shu); }
+.ret-escalated .note { position: absolute; left: 20%; top: 7px; font-size: 11px; }
 .ret-escalated[data-occupied="true"] .note { color: var(--shu-text); }
 
 .needs { grid-column: 1 / 4; grid-row: 6 / 8; align-self: start; margin-top: 8px; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: transparent; }
