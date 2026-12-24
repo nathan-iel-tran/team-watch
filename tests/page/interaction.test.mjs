@@ -109,6 +109,23 @@ describe("selection and the detail panel", () => {
     await context.close();
   });
 
+  it("opens one tab for a held o, not one per key repeat", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="review"] [data-job]');
+    await page.evaluate(() => {
+      window.__opened = [];
+      window.open = (target) => window.__opened.push(target);
+    });
+    await page.keyboard.press("o");
+    for (let i = 0; i < 5; i++) {
+      await page.evaluate(() =>
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "o", repeat: true, bubbles: true })),
+      );
+    }
+    assert.deepEqual(await page.evaluate(() => window.__opened), ["https://github.com/example-owner/web/pull/40"]);
+    await context.close();
+  });
+
   it("/ filters by repo, skips the dimmed jobs and Escape clears", async () => {
     const { page, context } = await open(browser, url);
     await page.keyboard.press("/");
@@ -213,6 +230,21 @@ function assertClear(sel, got) {
   assert.ok(got.top >= 0, `${sel} starts above the viewport (${got.top})`);
   assert.ok(got.bottom <= got.sheetTop, `${sel} ends at ${got.bottom}, under the sheet that starts at ${got.sheetTop}`);
 }
+
+describe("the panel on a short desktop window", () => {
+  const { url } = snapshot("busy");
+
+  it("stays at the top of the window while the page scrolls", async () => {
+    const { page, context } = await open(browser, url, { width: 1280, height: 300 });
+    const room = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    assert.ok(room > 200, `only ${room}px to scroll`);
+    const rest = await page.$eval("#panel", (p) => p.getBoundingClientRect().top);
+    assert.ok(rest > 0, `the panel starts at ${rest}`);
+    await page.evaluate(() => window.scrollTo(0, 200));
+    assert.equal(await page.$eval("#panel", (p) => p.getBoundingClientRect().top), 0);
+    await context.close();
+  });
+});
 
 describe("the sheet on a phone", () => {
   for (const scenario of ["healthy", "busy"]) {
@@ -595,8 +627,9 @@ describe("live updates", () => {
   it("keeps the panel scroll for the same job across an update and starts at the top for another", async () => {
     await session(
       async ({ page, fake }) => {
+        await page.evaluate(() => document.fonts.ready);
         await page.click('[data-station="review"] [data-job]');
-        await page.$eval("#panel", (p) => (p.scrollTop = p.scrollHeight));
+        await page.$eval("#panel", (p) => (p.scrollTop = 40));
         const before = await page.$eval("#panel", (p) => p.scrollTop);
         assert.ok(before > 0, `the panel cannot scroll (${before})`);
         const next = clone();

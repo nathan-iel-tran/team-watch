@@ -807,7 +807,9 @@
       ArrowDown: () => move(1),
       ArrowLeft: () => move(-1),
       ArrowUp: () => move(-1),
-      o: openSelected,
+      o: () => {
+        if (!event.repeat) openSelected();
+      },
       "?": toggleHelp,
       Escape: escape,
       "/": () => {
