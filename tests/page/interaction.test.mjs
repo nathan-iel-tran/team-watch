@@ -258,6 +258,37 @@ describe("the sheet while the arrow keys walk the line", () => {
   }
 });
 
+const reached = (page, sel) =>
+  sel.startsWith("[data-more")
+    ? page.$$eval("#panel [data-list-job]", (e) => e.length > 0)
+    : page.$$eval(`${sel}[data-selected="true"]`, (e) => e.length === 1);
+
+describe("a real click on the middle of every control", () => {
+  for (const scenario of ["healthy", "busy"]) {
+    const { url } = snapshot(scenario);
+
+    for (const [width, height] of [
+      [1280, 800],
+      [960, 700],
+      [844, 390],
+      [600, 800],
+    ]) {
+      it(`reaches every job and +n at ${width}x${height} (${scenario})`, async () => {
+        const { page, context } = await open(browser, url, { width, height });
+        const list = await targets(page);
+        assert.ok(list.length >= 8, `${list.length} targets`);
+        for (const sel of list) {
+          await page.keyboard.press("Escape");
+          await page.click(sel, { timeout: 2000 });
+          assert.equal(await page.getAttribute("#panel", "data-open"), "true", sel);
+          assert.ok(await reached(page, sel), `${sel} did not take the click`);
+        }
+        await context.close();
+      });
+    }
+  }
+});
+
 const active = (page) =>
   page.evaluate(() => {
     const a = document.activeElement;
