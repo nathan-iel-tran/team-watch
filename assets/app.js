@@ -49,6 +49,7 @@
     view: "overview",
     list: null,
     filter: "",
+    shown: null,
     placed: null,
     anchor: null,
   };
@@ -484,7 +485,9 @@
 
   function paintPanel(model) {
     const panel = $("#panel");
-    const keep = panel.scrollTop;
+    const subject = `${state.view}:${{ job: state.sel, list: state.list }[state.view] ?? ""}`;
+    const keep = subject === state.shown ? panel.scrollTop : 0;
+    state.shown = subject;
     const views = { job: panelJob, list: panelList, help: panelHelp, overview: () => panelOverview(model) };
     const open = state.view !== "overview";
     const close = el("button", "close", "Close");

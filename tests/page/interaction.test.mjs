@@ -493,6 +493,27 @@ describe("live updates", () => {
     }
   });
 
+  it("keeps the panel scroll for the same job across an update and starts at the top for another", async () => {
+    await session(
+      async ({ page, fake }) => {
+        await page.click('[data-station="review"] [data-job]');
+        await page.$eval("#panel", (p) => (p.scrollTop = p.scrollHeight));
+        const before = await page.$eval("#panel", (p) => p.scrollTop);
+        assert.ok(before > 0, `the panel cannot scroll (${before})`);
+        const next = clone();
+        next.now = "2026-12-16T21:00:05Z";
+        fake.send(next);
+        await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+        assert.equal(await page.$eval("#panel", (p) => p.scrollTop), before);
+        await page.keyboard.press("ArrowRight");
+        assert.deepEqual(await selected(page), ["example-owner/web#5"]);
+        assert.match(await panelText(page), /example-owner\/web #5/);
+        assert.equal(await page.$eval("#panel", (p) => p.scrollTop), 0);
+      },
+      { width: 844, height: 390 },
+    );
+  });
+
   it("animates only a job that changed station, even with reduced motion", async () => {
     await session(async ({ page, fake }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
