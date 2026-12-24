@@ -192,6 +192,7 @@ export function sources(name) {
   writeFileSync(join(state, "librarian/2026-12-16.json"), "{}");
   return {
     dir,
+    expectedStatus: s.ghFails || s.recordsFail ? 1 : 0,
     env: {
       ...process.env,
       PATH: [bin, process.env.PATH].join(delimiter),
@@ -204,11 +205,11 @@ export function sources(name) {
 }
 
 export function snapshot(name) {
-  const { dir, env } = sources(name);
+  const { dir, env, expectedStatus } = sources(name);
   const file = join(dir, `${name}.snapshot.html`);
   const run = spawnSync(binary(), ["--snapshot", file], { env, encoding: "utf8" });
-  if (run.status !== 0 && run.status !== 1) {
-    throw new Error(`--snapshot exited ${run.status}: ${run.stderr}`);
+  if (run.status !== expectedStatus) {
+    throw new Error(`--snapshot of ${name} exited ${run.status}, expected ${expectedStatus}: ${run.stderr}`);
   }
   return { file, url: `file://${file}`, status: run.status, stderr: run.stderr };
 }
