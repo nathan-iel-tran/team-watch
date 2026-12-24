@@ -314,6 +314,43 @@ describe("phone width", () => {
   });
 });
 
+describe("job references", () => {
+  const { url } = snapshot("busy");
+
+  const clipped = (page) =>
+    page.evaluate(() => {
+      const found = [];
+      for (const node of document.body.querySelectorAll("*")) {
+        const own = [...node.childNodes]
+          .filter((n) => n.nodeType === Node.TEXT_NODE)
+          .map((n) => n.textContent)
+          .join("");
+        if (!/#\d+/.test(own)) continue;
+        const box = node.getBoundingClientRect();
+        if (box.width === 0) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const needed = Math.ceil(Math.max(node.scrollWidth, range.getBoundingClientRect().width));
+        if (needed > Math.ceil(box.width)) found.push(`${own.trim()} shows ${Math.floor(box.width)} of ${needed} px`);
+      }
+      return found;
+    });
+
+  for (const [width, height] of [
+    [600, 800],
+    [800, 700],
+    [960, 700],
+    [1100, 800],
+  ]) {
+    it(`never cuts a job number short at ${width}x${height}`, async () => {
+      const { page, context } = await open(browser, url, { width, height });
+      assert.ok((await page.$$eval('[data-station="engineers"] .gone', (e) => e.length)) > 0);
+      assert.deepEqual(await clipped(page), []);
+      await context.close();
+    });
+  }
+});
+
 describe("theme and vermillion", () => {
   const { url } = snapshot("healthy");
 
