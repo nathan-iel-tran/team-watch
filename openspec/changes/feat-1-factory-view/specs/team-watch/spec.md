@@ -198,7 +198,7 @@ A station with more than 5 jobs SHALL show 4 pills and `+<n>`, and activating `+
 - **THEN** intake shows 4 pills and `+5`, and activating it lists 9 jobs
 
 ### Requirement: Interaction and layout
-Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the panel; `o` SHALL open the PR, else the issue, in a new tab; `/` SHALL filter by repo and `Esc` clear it; `?` SHALL list the keys. Every control SHALL be a button or link with visible focus. Below 960 px the panel SHALL become a bottom sheet that leaves the selected job visible above it, and while it is open, moving keyboard focus onto a job or `+<n>` SHALL scroll that control above the sheet. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is.
+Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the panel; `o` SHALL open the PR, else the issue, in a new tab; `/` SHALL filter by repo and `Esc` clear it; `?` SHALL list the keys. Every control SHALL be a button or link with visible focus. Below 960 px the panel SHALL become a bottom sheet that leaves the selected job visible above it, and while it is open, moving keyboard focus onto a job or `+<n>` SHALL scroll that control above the sheet. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is. When the control that has focus disappears in an update, focus SHALL move to the panel while it is open, to the `+<n>` of the station a focused job moved behind, or else to the board, and SHALL never be dropped to the document body.
 
 #### Scenario: Detail panel
 - **WHEN** a review job is selected
@@ -219,6 +219,10 @@ Clicking a job SHALL select it; arrow keys SHALL move the selection in loop orde
 #### Scenario: Focus after closing the panel
 - **WHEN** the panel is closed with `Esc` or the Close button while focus is in the panel or nowhere
 - **THEN** focus is on the job that opened it, or on `+<n>` when that job has no pill, and when focus is on another control it is not moved
+
+#### Scenario: Focused job disappears
+- **WHEN** a job has keyboard focus and an update moves it behind a station's `+<n>`, or removes it, with the panel closed
+- **THEN** focus is on that station's `+<n>` in the first case and on the board in the second, and with the panel open it is on the panel
 
 ### Requirement: One-shot modes
 `--once` SHALL run each collector once, print the model as JSON and exit 0, or 1 when any source failed. `--snapshot <file>` SHALL write one self-contained HTML file holding the page, its assets and the model, needing no server and no network, and exit.

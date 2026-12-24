@@ -116,6 +116,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .app[data-conn="disconnected"] .board .ret-escalated[data-occupied="true"] { border-top-color: color-mix(in srgb, var(--shu) 50%, transparent); }
 .panel { width: 290px; flex: none; align-self: flex-start; position: sticky; top: 0; max-height: 100vh; overflow-y: auto; padding: 20px; border-left: 1px solid var(--rule); display: flex; flex-direction: column; gap: 14px; overflow-wrap: anywhere; }
 .panel:focus-visible { outline-offset: -2px; }
+.board:focus-visible { outline: none; }
 @media (min-width: 960px) {
   .board { border-right: 1px solid var(--rule); }
   .panel { border-left: 0; }

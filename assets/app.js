@@ -517,7 +517,7 @@
     const a = document.activeElement;
     if (a === panel) return "panel";
     if (panel.contains(a)) return "inside";
-    return a === document.body ? "nowhere" : "elsewhere";
+    return a === document.body || a === $(".board") ? "nowhere" : "elsewhere";
   }
 
   function anchorSelector() {
@@ -530,13 +530,29 @@
 
   let restoringFocus = false;
 
-  function settleFocus(place, wasOpen) {
+  function parkOnBoard(job) {
+    const entry = job && entries(state.model).find((e) => e.key === job);
+    const more = entry && $(`[data-more="${quote(entry.station)}"]`);
+    (more ?? $(".board")).focus({ preventScroll: true });
+  }
+
+  function settleFocus(place, wasOpen, held) {
     const open = state.view !== "overview";
-    if (open && place === "inside" && document.activeElement === document.body) {
-      $("#panel").focus({ preventScroll: true });
-    }
+    const lost = () => place !== "nowhere" && document.activeElement === document.body;
+    if (open && lost()) $("#panel").focus({ preventScroll: true });
     if (!open && wasOpen && place !== "elsewhere" && state.anchor) $(state.anchor)?.focus();
+    if (!open && lost()) parkOnBoard(held);
     state.anchor = open ? anchorSelector() : null;
+  }
+
+  function restoreFocus(token, place, wasOpen, held) {
+    restoringFocus = true;
+    try {
+      if (token) $(token)?.focus({ preventScroll: true });
+      settleFocus(place, wasOpen, held);
+    } finally {
+      restoringFocus = false;
+    }
   }
 
   function scrollAboveSheet(target) {
@@ -585,6 +601,7 @@
     const model = state.model;
     const token = focusToken();
     const place = focusPlace();
+    const held = document.activeElement?.dataset.job ?? null;
     const wasOpen = $("#panel").dataset.open === "true";
     const before = state.placed ? rectsOfJobs() : null;
     root.dataset.conn = state.conn;
@@ -607,13 +624,7 @@
     const chosen = entries(model).find((e) => e.key === state.sel);
     const busy = stations.engineers.slots.some((s) => s.job);
     root.dataset.active = chosen ? chosen.station : busy ? "engineers" : "";
-    restoringFocus = true;
-    try {
-      if (token) $(token)?.focus({ preventScroll: true });
-      settleFocus(place, wasOpen);
-    } finally {
-      restoringFocus = false;
-    }
+    restoreFocus(token, place, wasOpen, held);
     const placed = placements(model);
     if (before && state.conn !== "snapshot") animateChanges(before, state.placed, placed);
     state.placed = placed;

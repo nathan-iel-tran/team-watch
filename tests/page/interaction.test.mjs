@@ -388,6 +388,16 @@ describe("focus when the panel closes", () => {
     await context.close();
   });
 
+  it("returns to the selected job when the board background was clicked and Escape closes the panel", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="review"] [data-job]');
+    await page.click('[data-station="miner"] .note');
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+    assert.equal(await active(page), "job example-owner/web#4");
+    await context.close();
+  });
+
   it("returns to the selected job when focus was nowhere, and not before it closes", async () => {
     const { page, context } = await open(browser, url);
     await page.click('[data-station="review"] [data-job]');
@@ -432,6 +442,81 @@ describe("focus around the overflow list", () => {
     await page.keyboard.press("Escape");
     assert.equal(await active(page), "more intake");
     await context.close();
+  });
+});
+
+describe("focus when the control that had it disappears", () => {
+  const model = once("healthy");
+  const clone = () => structuredClone(model);
+
+  async function serving(start, body) {
+    const fake = new Fake("manual", start);
+    const port = await fake.listen();
+    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`);
+    try {
+      await page.waitForSelector('[data-conn="live"]');
+      await body({ page, fake });
+    } finally {
+      await context.close();
+      await fake.stop();
+    }
+  }
+
+  const applied = async (page, fake, next) => {
+    fake.send({ ...next, now: "2026-12-16T21:00:05Z" });
+    await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+  };
+
+  it("parks focus on the panel when a board control leaves while the panel is open", async () => {
+    await serving(clone(), async ({ page, fake }) => {
+      await page.click('[data-station="review"] [data-job]');
+      await page.focus('[data-station="shipped"] [data-job]');
+      const next = clone();
+      next.stations.shipped.jobs = [];
+      await applied(page, fake, next);
+      assert.equal(await page.$$eval('[data-station="shipped"] [data-job]', (e) => e.length), 0);
+      assert.equal(await active(page), "panel");
+    });
+  });
+
+  it("follows a focused job to the +n of the station it moved to when it has no pill there", async () => {
+    await serving(clone(), async ({ page, fake }) => {
+      await page.focus('[data-station="review"] [data-job]');
+      const next = clone();
+      const [job] = next.stations.review.jobs.splice(0, 1);
+      const filler = (n) => ({ ...structuredClone(next.stations.shipped.jobs[0]), issue: 200 + n });
+      next.stations.shipped.jobs.push(...[1, 2, 3, 4, 5].map(filler), job);
+      await applied(page, fake, next);
+      assert.equal(await page.$$eval('[data-station="review"] [data-job]', (e) => e.length), 0);
+      assert.equal(await page.$$eval(`[data-job="${job.repo}#${job.issue}"]`, (e) => e.length), 0);
+      assert.equal(await active(page), "more shipped");
+    });
+  });
+
+  it("parks focus on the board when a focused job leaves the line and nothing is open", async () => {
+    await serving(clone(), async ({ page, fake }) => {
+      await page.focus('[data-station="review"] [data-job]');
+      const next = clone();
+      next.stations.review.jobs = [];
+      await applied(page, fake, next);
+      assert.equal(await active(page), "main.board");
+    });
+  });
+
+  it("parks focus on the board, not the page, when the +n it should return to is gone", async () => {
+    const busy = once("busy");
+    await serving(busy, async ({ page, fake }) => {
+      await page.click('[data-station="intake"] .more');
+      await page.focus('#panel [data-list-job="example-owner/app#100"]');
+      const next = structuredClone(busy);
+      next.stations.intake.jobs = next.stations.intake.jobs.slice(0, 5);
+      await applied(page, fake, next);
+      assert.equal(await page.$$eval('[data-station="intake"] .more', (e) => e.length), 0);
+      assert.equal(await active(page), "button.row");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.getAttribute("#panel", "data-open"), "false");
+      assert.equal(await active(page), "main.board");
+    });
   });
 });
 
