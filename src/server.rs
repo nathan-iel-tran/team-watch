@@ -137,7 +137,8 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-struct Reply {
+/// A complete response; only the server builds one.
+pub struct Reply {
     status: u16,
     kind: &'static str,
     body: Vec<u8>,
@@ -190,13 +191,19 @@ fn event_head() -> Vec<u8> {
     head.into_bytes()
 }
 
-/// The socket calls `write_within` makes besides writing; a `TcpStream`, or a stand-in in tests.
+/// The socket calls `read_head` and `write_within` make besides reading and writing;
+/// a `TcpStream`, or a stand-in in tests.
 pub trait Wire {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
     fn take_error(&self) -> io::Result<Option<io::Error>>;
 }
 
 impl Wire for TcpStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_read_timeout(self, timeout)
+    }
+
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         TcpStream::set_write_timeout(self, timeout)
     }
@@ -303,9 +310,13 @@ struct Request {
     hosts: Vec<String>,
 }
 
-enum Early {
+/// Why a request head was not read.
+pub enum Early {
+    /// The client sent nothing, or left before it did.
     Nothing,
+    /// The head was bad or too slow; this is the answer.
     Refuse(Reply),
+    /// The socket failed.
     Failed(io::Error),
 }
 
@@ -313,7 +324,9 @@ fn bad_reply(why: &str) -> Reply {
     Reply::text(400, &format!("bad request: {why}"))
 }
 
-fn read_head(stream: &mut TcpStream, within: Duration) -> Result<Vec<u8>, Early> {
+/// Reads a request head, up to and without its blank line, within `within` in total.
+/// A socket that refuses its timeout because the peer already reset it reports the reset.
+pub fn read_head<W: Wire + Read>(stream: &mut W, within: Duration) -> Result<Vec<u8>, Early> {
     let deadline = Instant::now() + within;
     let mut head: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -572,12 +585,14 @@ enum Gone {
     Model(String),
 }
 
+fn aborted_while_queued(error: &io::Error) -> bool {
+    use io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    matches!(error.kind(), ConnectionAborted | ConnectionReset)
+}
+
 fn transient(error: &io::Error) -> bool {
-    use io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted, TimedOut, WouldBlock};
-    matches!(
-        error.kind(),
-        Interrupted | WouldBlock | ConnectionAborted | ConnectionReset | TimedOut
-    ) || out_of_resources(error)
+    use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    matches!(error.kind(), Interrupted | WouldBlock | TimedOut) || out_of_resources(error)
 }
 
 #[cfg(unix)]
@@ -635,6 +650,7 @@ fn accept_until_stopped(incoming: &mut impl Incoming, context: &Arc<Context>) {
         match incoming.accept() {
             Ok(stream) if context.shared.is_stopped() => return close(&stream),
             Ok(stream) => admit(context, stream),
+            Err(e) if aborted_while_queued(&e) => {}
             Err(e) if transient(&e) => {
                 eprintln!("team-watch: accept: {e}");
                 thread::sleep(ACCEPT_BACKOFF);

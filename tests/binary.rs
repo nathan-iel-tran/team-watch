@@ -348,14 +348,8 @@ fn stderr_after_kill(mut child: Killed) -> String {
     .unwrap()
 }
 
-fn assert_no_departure_noise(stderr: &str) {
-    for noise in [
-        "event stream ended",
-        "response not delivered",
-        "reading a request",
-    ] {
-        assert!(!stderr.contains(noise), "{stderr}");
-    }
+fn assert_silent(stderr: &str) {
+    assert_eq!(stderr, "");
 }
 
 #[test]
@@ -370,7 +364,7 @@ fn an_event_stream_whose_client_resets_is_not_reported() {
     next_model_event(&mut staying);
     next_model_event(&mut staying);
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert_no_departure_noise(&stderr_after_kill(child));
+    assert_silent(&stderr_after_kill(child));
 }
 
 #[test]
@@ -386,7 +380,7 @@ fn a_client_that_resets_before_it_reads_its_answer_is_not_reported() {
     }
     assert!(model(port).starts_with("HTTP/1.1 200"));
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert_no_departure_noise(&stderr_after_kill(child));
+    assert_silent(&stderr_after_kill(child));
 }
 
 #[cfg(target_os = "linux")]

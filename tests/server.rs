@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1127,20 +1127,99 @@ fn running_out_of_descriptors_is_survived() {
     server.stop();
 }
 
+struct Aborting {
+    inner: TcpListener,
+    errors: Vec<io::Error>,
+    calls: Arc<Mutex<Vec<Instant>>>,
+}
+
+impl server::Incoming for Aborting {
+    fn accept(&mut self) -> io::Result<TcpStream> {
+        self.calls.lock().unwrap().push(Instant::now());
+        match self.errors.pop() {
+            Some(error) => Err(error),
+            None => self.inner.accept().map(|(stream, _)| stream),
+        }
+    }
+}
+
+#[test]
+fn a_client_that_aborted_while_queued_is_skipped_at_once() {
+    let listener = server::bind(0).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let aborting = Aborting {
+        inner: listener,
+        errors: vec![
+            io::ErrorKind::ConnectionReset.into(),
+            io::ErrorKind::ConnectionAborted.into(),
+        ],
+        calls: calls.clone(),
+    };
+    let shared = Shared::new();
+    let server = Server::start_with(aborting, port, &shared, config());
+    assert_eq!(get(port, "/model").status, 200);
+    let gaps: Vec<Duration> = {
+        let calls = calls.lock().unwrap();
+        calls.windows(2).take(2).map(|w| w[1] - w[0]).collect()
+    };
+    assert_eq!(gaps.len(), 2);
+    assert!(
+        gaps.iter().all(|gap| *gap < Duration::from_millis(90)),
+        "{gaps:?}"
+    );
+    assert!(!shared.is_stopped());
+    server.stop();
+}
+
+#[test]
+fn skipping_an_aborted_client_logs_nothing() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_client_that_aborted_while_queued_is_skipped_at_once",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    assert!(!stderr.contains("accept:"), "{stderr}");
+}
+
 struct Refusing {
     pending: fn() -> io::Result<Option<io::Error>>,
 }
 
+fn refusal() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Invalid argument (os error 22)",
+    )
+}
+
 impl server::Wire for Refusing {
+    fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        Err(refusal())
+    }
+
     fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Invalid argument (os error 22)",
-        ))
+        Err(refusal())
     }
 
     fn take_error(&self) -> io::Result<Option<io::Error>> {
         (self.pending)()
+    }
+}
+
+impl Read for Refusing {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("read from a socket that refused its timeout")
     }
 }
 
@@ -1168,6 +1247,29 @@ fn a_socket_that_refuses_its_timeout_after_a_reset_reports_the_reset_as_a_client
 #[test]
 fn a_socket_that_refuses_its_timeout_with_nothing_pending_reports_the_refusal() {
     let error = write_to_refusing(|| Ok(None));
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!server::client_left(&error), "{error}");
+    assert!(error.to_string().contains("Invalid argument"), "{error}");
+}
+
+fn read_from_refusing(pending: fn() -> io::Result<Option<io::Error>>) -> io::Error {
+    match server::read_head(&mut Refusing { pending }, Duration::from_secs(1)) {
+        Err(server::Early::Failed(error)) => error,
+        Err(_) => panic!("the head read ended some other way"),
+        Ok(head) => panic!("read a head: {head:?}"),
+    }
+}
+
+#[test]
+fn a_head_read_on_a_socket_that_refuses_its_timeout_after_a_reset_reports_a_client_gone() {
+    let error = read_from_refusing(|| Ok(Some(io::ErrorKind::ConnectionReset.into())));
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    assert!(server::client_left(&error), "{error}");
+}
+
+#[test]
+fn a_head_read_on_a_socket_that_refuses_its_timeout_with_nothing_pending_reports_the_refusal() {
+    let error = read_from_refusing(|| Ok(None));
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert!(!server::client_left(&error), "{error}");
     assert!(error.to_string().contains("Invalid argument"), "{error}");
