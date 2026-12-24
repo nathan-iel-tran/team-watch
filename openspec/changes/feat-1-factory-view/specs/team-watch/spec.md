@@ -198,7 +198,7 @@ A station with more than 5 jobs SHALL show 4 pills and `+<n>`, and activating `+
 - **THEN** intake shows 4 pills and `+5`, and activating it lists 9 jobs
 
 ### Requirement: Interaction and layout
-Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the panel; `o` SHALL open the PR, else the issue, in a new tab; `/` SHALL filter by repo and `Esc` clear it; `?` SHALL list the keys. Every control SHALL be a button or link with visible focus. Below 960 px the panel SHALL become a bottom sheet that leaves the selected job visible above it, and below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is.
+Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the panel; `o` SHALL open the PR, else the issue, in a new tab; `/` SHALL filter by repo and `Esc` clear it; `?` SHALL list the keys. Every control SHALL be a button or link with visible focus. Below 960 px the panel SHALL become a bottom sheet that leaves the selected job visible above it, and while it is open, moving keyboard focus onto a job or `+<n>` SHALL scroll that control above the sheet. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is.
 
 #### Scenario: Detail panel
 - **WHEN** a review job is selected
@@ -211,6 +211,10 @@ Clicking a job SHALL select it; arrow keys SHALL move the selection in loop orde
 #### Scenario: Sheet keeps the tapped job in view
 - **WHEN** any job or `+<n>` is tapped at 390x844 and the sheet opens
 - **THEN** the job, with its caption, is scrolled into view above the sheet and nothing covers it
+
+#### Scenario: Tab keeps the focused job above the sheet
+- **WHEN** the sheet is open at 390x844 or 844x390 and `Tab` or `Shift+Tab` moves focus along the jobs and `+<n>` buttons
+- **THEN** each one that takes focus is scrolled fully above the sheet, never left under it
 
 #### Scenario: Focus after closing the panel
 - **WHEN** the panel is closed with `Esc` or the Close button while focus is in the panel or nowhere

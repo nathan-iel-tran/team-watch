@@ -525,6 +525,8 @@
     return $(pill) ? pill : `[data-more="${quote(entry.station)}"]`;
   }
 
+  let restoringFocus = false;
+
   function settleFocus(place, wasOpen) {
     const open = state.view !== "overview";
     if (open && place === "inside" && document.activeElement === document.body) {
@@ -534,16 +536,18 @@
     state.anchor = open ? anchorSelector() : null;
   }
 
-  function reveal() {
+  function scrollAboveSheet(target) {
     const panel = $("#panel");
-    if (getComputedStyle(panel).position !== "fixed" || !state.anchor) return;
-    const target = $(state.anchor);
-    if (!target) return;
+    if (!target || getComputedStyle(panel).position !== "fixed") return;
     const sheetTop = panel.getBoundingClientRect().top;
     const box = (target.closest(".unit, .need") ?? target).getBoundingClientRect();
     const under = box.bottom + SHEET_GAP - sheetTop;
     const dy = under > 0 ? Math.min(under, box.top - SHEET_GAP) : Math.min(0, box.top - SHEET_GAP);
     if (dy !== 0) window.scrollBy({ top: dy, behavior: "instant" });
+  }
+
+  function reveal() {
+    if (state.anchor) scrollAboveSheet($(state.anchor));
   }
 
   function placements(model) {
@@ -600,8 +604,13 @@
     const chosen = entries(model).find((e) => e.key === state.sel);
     const busy = stations.engineers.slots.some((s) => s.job);
     root.dataset.active = chosen ? chosen.station : busy ? "engineers" : "";
-    if (token) $(token)?.focus({ preventScroll: true });
-    settleFocus(place, wasOpen);
+    restoringFocus = true;
+    try {
+      if (token) $(token)?.focus({ preventScroll: true });
+      settleFocus(place, wasOpen);
+    } finally {
+      restoringFocus = false;
+    }
     const placed = placements(model);
     if (before && state.conn !== "snapshot") animateChanges(before, state.placed, placed);
     state.placed = placed;
@@ -816,8 +825,15 @@
     } else clearSelection();
   }
 
+  function onFocusIn(event) {
+    const control = event.target;
+    if (restoringFocus || !control.matches(":focus-visible")) return;
+    if (control.matches(".board [data-job], .board [data-more]")) scrollAboveSheet(control);
+  }
+
   document.addEventListener("keydown", onKey);
   document.addEventListener("click", onClick);
+  document.addEventListener("focusin", onFocusIn);
   filterBox.addEventListener("input", () => {
     state.filter = filterBox.value.trim().toLowerCase();
     repaint();

@@ -258,6 +258,45 @@ describe("the sheet while the arrow keys walk the line", () => {
   }
 });
 
+const focusedBoardControl = (page) =>
+  page.evaluate(() => {
+    const a = document.activeElement;
+    if (!a.matches(".board [data-job], .board [data-more]")) return null;
+    return a.dataset.job ? `[data-job="${a.dataset.job}"]` : `[data-more="${a.dataset.more}"]`;
+  });
+
+describe("the sheet while Tab walks the line", () => {
+  const { url } = snapshot("healthy");
+
+  for (const [width, height] of [
+    [390, 844],
+    [844, 390],
+  ]) {
+    for (const [direction, key, from] of [
+      ["forwards", "Tab", '[data-job="example-owner/app#10"]'],
+      ["backwards", "Shift+Tab", '[data-job="example-owner/web#5"]'],
+    ]) {
+      it(`keeps every focused job above the sheet, ${direction}, at ${width}x${height}`, async () => {
+        const { page, context } = await open(browser, url, { width, height });
+        await page.click(from);
+        assert.equal(await page.getAttribute("#panel", "data-open"), "true");
+        let stops = 0;
+        for (let i = 0; i < 24; i++) {
+          await page.keyboard.press(key);
+          const sel = await focusedBoardControl(page);
+          if (!sel) continue;
+          stops++;
+          const got = await clearance(page, sel);
+          assertClear(sel, got);
+          assert.equal(got.covered, false, `${sel} is covered`);
+        }
+        assert.ok(stops >= 9, `${stops} board controls took focus`);
+        await context.close();
+      });
+    }
+  }
+});
+
 const reached = (page, sel) =>
   sel.startsWith("[data-more")
     ? page.$$eval("#panel [data-list-job]", (e) => e.length > 0)
@@ -400,10 +439,10 @@ describe("live updates", () => {
   const model = once("healthy");
   const clone = () => structuredClone(model);
 
-  async function session(body) {
+  async function session(body, size) {
     const fake = new Fake("manual", model);
     const port = await fake.listen();
-    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`);
+    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, size);
     try {
       await page.waitForSelector('[data-conn="live"]');
       await body({ page, fake, context });
@@ -482,6 +521,25 @@ describe("live updates", () => {
       await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
       assert.equal(await active(page), "body");
     });
+  });
+
+  it("leaves the scroll alone on an update while the sheet is open and the focused job is out of view", async () => {
+    await session(
+      async ({ page, fake }) => {
+        await page.click('[data-station="intake"] [data-job]');
+        await page.keyboard.press("Tab");
+        await page.focus('[data-station="shipped"] [data-job]');
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const before = await page.evaluate(() => window.scrollY);
+        const next = clone();
+        next.now = "2026-12-16T21:00:05Z";
+        fake.send(next);
+        await page.waitForFunction(() => document.querySelector("[data-meta=github]").textContent.includes("5s ago"));
+        assert.equal(await active(page), "job example-owner/web#5");
+        assert.equal(await page.evaluate(() => window.scrollY), before);
+      },
+      { width: 390, height: 844 },
+    );
   });
 
   it("keeps focus on the PR link in the panel across an update", async () => {
