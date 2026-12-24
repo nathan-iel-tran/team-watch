@@ -12,7 +12,7 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **THEN** the fake `gh` log holds only `api graphql` calls and the config and state directories are unchanged
 
 ### Requirement: Local read-only server
-`team-watch` SHALL bind `127.0.0.1` on `--port` (default 7341), serve only `GET` routes (`/`, the embedded assets, `/model`, `/events`), answer any other method with 405 and any request whose `Host` is missing, repeated, or not `127.0.0.1:<port>` or `localhost:<port>` with 421, send a Content-Security-Policy of `'self'` sources only with `frame-ancestors 'none'` on every response, and never send an `Access-Control-*` header. A slow `/events` stream SHALL NOT delay other requests; at most 4 streams SHALL be open at once and a fifth SHALL get 503. It SHALL open the browser at launch unless `--no-open` is given or it runs under SSH with no display, and SHALL print the URL, plus an `ssh -L` line under SSH. A port in use SHALL exit 1 naming the port.
+`team-watch` SHALL bind `127.0.0.1` on `--port` (default 7341), serve only `GET` routes (`/`, the embedded assets, `/model`, `/events`), answer any other method with 405 and any request whose `Host` is missing, repeated, or not `127.0.0.1:<port>` or `localhost:<port>` with 421, send a Content-Security-Policy of `'self'` sources only with `frame-ancestors 'none'` on every response, and never send an `Access-Control-*` header. The server SHALL be a std-only HTTP/1.1 implementation that never reads a request body, closes every connection after one response, answers a malformed or ambiguous request with 400, bounds the size of a request head, the time to receive it, the time a client takes to read a response, and the number of open connections, and sends the security headers on every response it can produce, errors included. A slow `/events` stream SHALL NOT delay other requests; at most 4 streams SHALL be open at once and a fifth SHALL get 503; a stream that ends or stalls SHALL have its socket closed and its slot freed; a stream SHALL carry an event or a comment at least every 15 seconds. It SHALL open the browser at launch unless `--no-open` is given or it runs under SSH with no display, and SHALL print the URL, plus an `ssh -L` line under SSH. A port in use SHALL exit 1 naming the port.
 
 #### Scenario: Foreign Host
 - **WHEN** a request arrives with `Host: attacker.example:7341`
@@ -30,6 +30,22 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **WHEN** two clients hold `/events` open and a third requests `/model`
 - **THEN** `/model` answers within one second, and a fifth concurrent `/events` client gets 503
 
+#### Scenario: Malformed request
+- **WHEN** a request has a bad request line, a bad header, a non-ASCII byte, an HTTP version other than 1.0 or 1.1, a `Transfer-Encoding`, a repeated or non-numeric `Content-Length`, or a `GET` that announces a body
+- **THEN** the response is 400 with the security headers and the connection is closed
+
+#### Scenario: Hostile body size
+- **WHEN** a request announces a `Content-Length` of 2^62, with any `Host`
+- **THEN** the server stays up, answers (421, 405 or 400) without reading a body, and `/model` still answers
+
+#### Scenario: Clients that hold a connection
+- **WHEN** more clients than the connection limit connect and send nothing, a partial head, or a request they never read the answer to
+- **THEN** each is closed within the head deadline or, once the client's and the server's socket buffers are full, within the write deadline, the surplus gets 503, and the server answers again once they are gone
+
+#### Scenario: Stalled stream
+- **WHEN** a client stops reading an `/events` stream
+- **THEN** once the client's and the server's socket buffers are full, the next event must be taken within the write deadline or the slot is freed and the socket is closed, so a client that resumes reading sees the stream end
+
 #### Scenario: Port in use
 - **WHEN** the port is already bound
 - **THEN** team-watch exits 1 and the message names the port and `--port`
@@ -41,6 +57,10 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 #### Scenario: No open
 - **WHEN** `--no-open` is given on a desktop
 - **THEN** no opener runs and the URL is printed
+
+#### Scenario: Opener fails
+- **WHEN** the opener cannot start, exits non-zero or cannot be waited for
+- **THEN** one line on stderr names the program and why (the exit status when it ran), never the URL, and the server keeps running with its exit code unchanged
 
 #### Scenario: No write routes
 - **WHEN** a `POST` is sent to any path

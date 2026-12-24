@@ -1,0 +1,11 @@
+body {
+  background: #141311;
+  color: #e8e5e1;
+  font: 13px/1.5 system-ui, sans-serif;
+  margin: 24px;
+}
+
+pre {
+  color: #a19c96;
+  overflow-x: auto;
+}

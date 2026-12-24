@@ -1,0 +1,235 @@
+use std::collections::BTreeMap;
+
+use team_watch::launch::{plan, Opener, Plan};
+
+const SSH: &str = "198.51.100.7 51234 198.51.100.9 22";
+
+fn plan_with(vars: &[(&str, &str)], no_open: bool) -> Plan {
+    let env: BTreeMap<String, String> = vars
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    plan(|name| env.get(name).cloned(), 7341, no_open)
+}
+
+const URL: &str = "http://127.0.0.1:7341";
+
+#[test]
+fn ssh_without_a_display_prints_the_tunnel_and_opens_nothing() {
+    let plan = plan_with(&[("SSH_CONNECTION", SSH)], false);
+    assert_eq!(
+        plan.lines,
+        [
+            format!("team-watch on {URL}"),
+            "ssh -L 7341:127.0.0.1:7341 198.51.100.9".to_string()
+        ]
+    );
+    assert!(plan.open.is_none());
+}
+
+#[test]
+fn ssh_with_a_display_prints_the_tunnel_and_opens_the_browser() {
+    let plan = plan_with(&[("SSH_CONNECTION", SSH), ("DISPLAY", ":0")], false);
+    assert_eq!(plan.lines.len(), 2);
+    assert_eq!(
+        plan.open.unwrap().args.last().map(String::as_str),
+        Some(URL)
+    );
+}
+
+#[test]
+fn ssh_with_a_browser_variable_opens_that_browser() {
+    let plan = plan_with(
+        &[("SSH_CONNECTION", SSH), ("BROWSER", "/opt/b/my-browser")],
+        false,
+    );
+    let opener = plan.open.unwrap();
+    assert_eq!(opener.program, "/opt/b/my-browser");
+    assert_eq!(opener.args, [URL]);
+}
+
+#[test]
+fn no_open_prints_only_the_url_even_on_a_desktop() {
+    let plan = plan_with(&[("DISPLAY", ":0"), ("BROWSER", "/opt/b/my-browser")], true);
+    assert_eq!(plan.lines, [format!("team-watch on {URL}")]);
+    assert!(plan.open.is_none());
+}
+
+#[test]
+fn a_desktop_opens_the_url_without_the_tunnel_line() {
+    let plan = plan_with(&[], false);
+    assert_eq!(plan.lines, [format!("team-watch on {URL}")]);
+    let opener = plan.open.unwrap();
+    assert_eq!(opener.args.last().map(String::as_str), Some(URL));
+}
+
+#[test]
+fn the_default_opener_is_the_platform_program_run_directly_with_the_url_as_its_own_argument() {
+    let expected = if cfg!(windows) {
+        Opener {
+            program: "rundll32".to_string(),
+            args: vec!["url.dll,FileProtocolHandler".to_string(), URL.to_string()],
+        }
+    } else if cfg!(target_os = "macos") {
+        Opener {
+            program: "open".to_string(),
+            args: vec![URL.to_string()],
+        }
+    } else {
+        Opener {
+            program: "xdg-open".to_string(),
+            args: vec![URL.to_string()],
+        }
+    };
+    let opener = plan_with(&[], false).open.unwrap();
+    assert_eq!(opener, expected);
+    for shell in ["sh", "bash", "cmd", "powershell"] {
+        assert_ne!(opener.program, shell);
+    }
+}
+
+#[test]
+fn empty_variables_count_as_unset() {
+    let plan = plan_with(
+        &[("SSH_CONNECTION", SSH), ("DISPLAY", ""), ("BROWSER", "")],
+        false,
+    );
+    assert!(plan.open.is_none());
+    let desktop = plan_with(&[("SSH_CONNECTION", "")], false);
+    assert_eq!(desktop.lines.len(), 1);
+    assert!(desktop.open.is_some());
+}
+
+#[test]
+fn a_host_field_that_is_not_an_ip_address_is_never_printed() {
+    for field in [
+        "$(touch${IFS}pwned)",
+        "\u{1b}]0;x\u{7}",
+        "example.invalid",
+        "198.51.100.9;rm",
+        "",
+    ] {
+        let connection = format!("198.51.100.7 51234 {field} 22");
+        let plan = plan_with(&[("SSH_CONNECTION", &connection)], false);
+        assert_eq!(
+            plan.lines[1], "ssh -L 7341:127.0.0.1:7341 <host>",
+            "{field:?}"
+        );
+    }
+}
+
+#[test]
+fn an_ipv6_server_address_is_printed_as_parsed() {
+    let plan = plan_with(
+        &[("SSH_CONNECTION", "2001:db8::7 51234 2001:db8::9 22")],
+        false,
+    );
+    assert_eq!(plan.lines[1], "ssh -L 7341:127.0.0.1:7341 2001:db8::9");
+}
+
+#[test]
+fn an_unreadable_ssh_connection_names_a_placeholder_host() {
+    let plan = plan_with(&[("SSH_CONNECTION", "garbage")], false);
+    assert_eq!(plan.lines[1], "ssh -L 7341:127.0.0.1:7341 <host>");
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Child;
+    use std::sync::{Mutex, PoisonError};
+
+    use team_watch::launch::{finish, open, Opener};
+
+    static FORKS: Mutex<()> = Mutex::new(());
+
+    /// Writing an executable and running it must not overlap another thread's fork: that child
+    /// inherits the open write descriptor until it execs, and the kernel answers ETXTBSY.
+    fn start(dir: &Path, name: &str, body: &str) -> (Opener, Child) {
+        let _forks = FORKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let opener = Opener {
+            program: path.to_string_lossy().into_owned(),
+            args: vec!["http://127.0.0.1:7341".into()],
+        };
+        let child = open(&opener).unwrap();
+        (opener, child)
+    }
+
+    #[test]
+    fn the_opener_runs_with_the_url_and_never_through_a_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("my browser; touch pwned $(touch pwned)");
+        fs::create_dir(&odd).unwrap();
+        let marker = odd.join("opened");
+        let (_, mut child) = start(
+            &odd,
+            "open it",
+            &format!("echo \"$1\" > '{}'", marker.display()),
+        );
+        assert!(child.wait().unwrap().success());
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "http://127.0.0.1:7341\n"
+        );
+        assert!(!odd.join("pwned").exists());
+    }
+
+    #[test]
+    fn the_opener_runs_in_its_own_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("pgid");
+        let (_, mut child) = start(
+            dir.path(),
+            "record-group",
+            &format!("ps -o pgid= -p $$ | tr -d ' ' > '{}'", marker.display()),
+        );
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let recorded: u32 = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        let ours = unsafe { libc::getpgrp() } as u32;
+        assert_ne!(recorded, ours);
+        assert_eq!(recorded, pid);
+    }
+
+    #[test]
+    fn an_opener_that_exits_zero_reports_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (opener, child) = start(dir.path(), "fine", "exit 0");
+        assert_eq!(finish(&opener.program, child), None);
+    }
+
+    #[test]
+    fn an_opener_that_exits_non_zero_is_reported_with_its_name_and_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let (opener, child) = start(dir.path(), "broken-browser", "exit 3");
+        let report = finish(&opener.program, child).unwrap();
+        assert!(report.contains("broken-browser"), "{report}");
+        assert!(report.contains("exit status: 3"), "{report}");
+        assert!(!report.contains("127.0.0.1"), "{report}");
+    }
+
+    #[test]
+    fn an_opener_killed_by_a_signal_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (opener, child) = start(dir.path(), "killed-browser", "kill -9 $$");
+        let report = finish(&opener.program, child).unwrap();
+        assert!(report.contains("killed-browser"), "{report}");
+        assert!(report.contains("signal: 9"), "{report}");
+    }
+
+    #[test]
+    fn a_missing_opener_is_an_error_naming_it() {
+        let opener = Opener {
+            program: "/nonexistent/team-watch-browser".into(),
+            args: vec![],
+        };
+        let _forks = FORKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let error = open(&opener).unwrap_err().to_string();
+        assert!(error.contains("/nonexistent/team-watch-browser"), "{error}");
+    }
+}

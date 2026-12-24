@@ -1,0 +1,419 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+const SSH: &str = "198.51.100.7 51234 198.51.100.9 22";
+
+struct Sandbox {
+    bin: tempfile::TempDir,
+    config: tempfile::TempDir,
+    state: tempfile::TempDir,
+}
+
+fn script(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/bash\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn sandbox() -> Sandbox {
+    let sandbox = Sandbox {
+        bin: tempfile::tempdir().unwrap(),
+        config: tempfile::tempdir().unwrap(),
+        state: tempfile::tempdir().unwrap(),
+    };
+    for tool in ["gh", "team-status", "team-schedule"] {
+        script(
+            &sandbox.bin.path().join(tool),
+            "echo 'fixture only' >&2\nexit 1",
+        );
+    }
+    sandbox
+}
+
+fn team_watch(sandbox: &Sandbox, args: &[&str]) -> Command {
+    let path = std::env::join_paths(
+        std::iter::once(sandbox.bin.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_team-watch"));
+    command
+        .args(args)
+        .env("PATH", path)
+        .env("TEAM_CONFIG_DIR", sandbox.config.path())
+        .env("TEAM_STATE_DIR", sandbox.state.path())
+        .env_remove("SSH_CONNECTION")
+        .env_remove("DISPLAY")
+        .env_remove("BROWSER")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn model(port: u16) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .write_all(
+            format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+fn url_port(line: &str) -> u16 {
+    line.rsplit(':').next().unwrap().trim().parse().unwrap()
+}
+
+fn within_30_s<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    received
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap_or_else(|_| panic!("{what} did not happen within 30 s"))
+}
+
+fn next_line(stream: impl Read + Send + 'static) -> String {
+    within_30_s("a line on the stream", move || {
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).map(|_| line)
+    })
+    .unwrap()
+}
+
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_port_in_use_exits_one_naming_the_port_and_the_flag() {
+    let held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port().to_string();
+    let output = team_watch(&sandbox(), &["--port", &port, "--no-open"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!("port {port} is in use")),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--port"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn under_ssh_it_prints_the_tunnel_line_and_serves() {
+    let sandbox = sandbox();
+    let mut command = team_watch(&sandbox, &["--port", "0"]);
+    command.env("SSH_CONNECTION", SSH);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let (mut first, mut second) = (String::new(), String::new());
+    stdout.read_line(&mut first).unwrap();
+    stdout.read_line(&mut second).unwrap();
+    let port = url_port(&first);
+    assert_eq!(
+        first.trim(),
+        format!("team-watch on http://127.0.0.1:{port}")
+    );
+    assert_eq!(
+        second.trim(),
+        format!("ssh -L {port}:127.0.0.1:{port} 198.51.100.9")
+    );
+    let reply = model(port);
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(reply.contains("\"stations\""));
+}
+
+#[test]
+fn on_a_desktop_it_opens_the_browser_at_the_url() {
+    let sandbox = sandbox();
+    let fifo = sandbox.bin.path().join("opened");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let browser = sandbox.bin.path().join("fake-browser");
+    script(&browser, &format!("echo \"$1\" > '{}'", fifo.display()));
+    let mut command = team_watch(&sandbox, &["--port", "0"]);
+    command.env("DISPLAY", ":0").env("BROWSER", &browser);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    let port = url_port(&first);
+    let opened = within_30_s("the opener running", move || fs::read_to_string(&fifo)).unwrap();
+    assert_eq!(opened, format!("http://127.0.0.1:{port}\n"));
+}
+
+#[test]
+fn a_failing_opener_is_reported_on_stderr_and_the_server_keeps_running() {
+    let sandbox = sandbox();
+    let browser = sandbox.bin.path().join("failing-browser");
+    script(&browser, "exit 3");
+    let mut command = team_watch(&sandbox, &["--port", "0"]);
+    command.env("DISPLAY", ":0").env("BROWSER", &browser);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    let port = url_port(&first);
+    let report = next_line(child.0.stderr.take().unwrap());
+    assert!(report.starts_with("team-watch: "), "{report}");
+    assert!(report.contains("failing-browser"), "{report}");
+    assert!(report.contains("exit status: 3"), "{report}");
+    assert!(!report.contains("127.0.0.1"), "{report}");
+    assert!(model(port).starts_with("HTTP/1.1 200"));
+    assert!(child.0.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn help_names_the_default_port() {
+    let output = team_watch(&sandbox(), &["--help"]).output().unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("[default: 7341]"), "{help}");
+}
+
+fn spawn_limited(sandbox: &Sandbox, files: u64) -> (Killed, u16) {
+    use std::os::unix::process::CommandExt;
+    let mut command = team_watch(sandbox, &["--port", "0", "--no-open"]);
+    unsafe {
+        command.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: files as libc::rlim_t,
+                rlim_max: files as libc::rlim_t,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    (child, url_port(&first))
+}
+
+fn answers_eventually(port: u16) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let alive = TcpStream::connect(("127.0.0.1", port))
+            .ok()
+            .filter(|s| {
+                s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .is_ok()
+            })
+            .and_then(|mut s| {
+                s.write_all(
+                    format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+                )
+                .ok()?;
+                let mut reply = String::new();
+                s.read_to_string(&mut reply).ok()?;
+                Some(reply.starts_with("HTTP/1.1 200"))
+            });
+        if alive == Some(true) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "never answered again");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn many_idle_clients_under_a_256_descriptor_limit_do_not_lock_the_server_up() {
+    let (_child, port) = spawn_limited(&sandbox(), 256);
+    let idle: Vec<TcpStream> = (0..130)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    drop(idle);
+    answers_eventually(port);
+}
+
+#[test]
+fn running_out_of_descriptors_is_survived_and_recovered_from() {
+    let (mut child, port) = spawn_limited(&sandbox(), 40);
+    let idle: Vec<TcpStream> = (0..90)
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    assert!(child.0.try_wait().unwrap().is_none());
+    drop(idle);
+    answers_eventually(port);
+    assert!(child.0.try_wait().unwrap().is_none());
+}
+
+fn serving(sandbox: &Sandbox) -> (Killed, u16) {
+    let mut child = Killed(
+        team_watch(sandbox, &["--port", "0", "--no-open"])
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    (child, url_port(&first))
+}
+
+fn reset(stream: TcpStream) {
+    use std::os::fd::AsRawFd;
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    let set = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            std::ptr::addr_of!(linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+fn open_events(port: u16) -> BufReader<TcpStream> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+    stream
+        .write_all(format!("GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+        .unwrap();
+    BufReader::new(stream)
+}
+
+fn next_model_event(events: &mut BufReader<TcpStream>) {
+    loop {
+        let mut line = String::new();
+        assert_ne!(events.read_line(&mut line).unwrap(), 0, "the stream ended");
+        if line == "event: model\n" {
+            return;
+        }
+    }
+}
+
+fn drain_until_quiet(events: &mut BufReader<TcpStream>) {
+    let quiet = std::time::Duration::from_secs(1);
+    events.get_ref().set_read_timeout(Some(quiet)).unwrap();
+    loop {
+        let mut line = String::new();
+        match events.read_line(&mut line) {
+            Ok(0) => panic!("the stream ended"),
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    events
+        .get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+}
+
+fn stderr_after_kill(mut child: Killed) -> String {
+    assert!(child.0.try_wait().unwrap().is_none(), "the program exited");
+    let mut stderr = child.0.stderr.take().unwrap();
+    child.0.kill().unwrap();
+    within_30_s("the program's stderr to end", move || {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).map(|_| text)
+    })
+    .unwrap()
+}
+
+fn assert_silent(stderr: &str) {
+    assert_eq!(stderr, "");
+}
+
+#[test]
+fn an_event_stream_whose_client_resets_is_not_reported() {
+    let sandbox = sandbox();
+    let (child, port) = serving(&sandbox);
+    let mut leaving = open_events(port);
+    let mut staying = open_events(port);
+    next_model_event(&mut leaving);
+    drain_until_quiet(&mut staying);
+    reset(leaving.into_inner());
+    next_model_event(&mut staying);
+    next_model_event(&mut staying);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_silent(&stderr_after_kill(child));
+}
+
+#[test]
+fn a_client_that_resets_before_it_reads_its_answer_is_not_reported() {
+    let sandbox = sandbox();
+    let (child, port) = serving(&sandbox);
+    for _ in 0..40 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+            .unwrap();
+        reset(stream);
+    }
+    assert!(model(port).starts_with("HTTP/1.1 200"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_silent(&stderr_after_kill(child));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn http2_prefaces_do_not_leak_threads_or_descriptors() {
+    let sandbox = sandbox();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open"]);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut first = String::new();
+    stdout.read_line(&mut first).unwrap();
+    let port = url_port(&first);
+    let pid = child.0.id();
+    let count = |what: &str| fs::read_dir(format!("/proc/{pid}/{what}")).unwrap().count();
+    answers_eventually(port);
+    let (fds, threads) = (count("fd"), count("task"));
+    for _ in 0..300 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while count("fd") > fds + 8 || count("task") > threads + 4 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fds {} (was {fds}), threads {} (was {threads})",
+            count("fd"),
+            count("task")
+        );
+        std::thread::yield_now();
+    }
+}

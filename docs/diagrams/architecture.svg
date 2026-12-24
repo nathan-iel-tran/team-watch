@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 1000 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-title architecture-desc" id="architecture-root">
 <title id="architecture-title">team-watch: planned v1 architecture</title>
-<desc id="architecture-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a tiny_http server on 127.0.0.1:7341 serves GET-only routes behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
+<desc id="architecture-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a std-only HTTP/1.1 server on 127.0.0.1:7341 serves GET-only routes behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
 <defs>
       <style>#architecture-root { --color-paper: #F7F5F2; --color-ink: #2C2C2A; --color-muted: #5C5650; }
       #architecture-root { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif; color: var(--color-ink); }
@@ -64,7 +64,7 @@
 <rect x="740" y="178" width="220" height="100" rx="6" fill="#F7F5F2"/>
 <rect x="740" y="178" width="220" height="100" rx="6" fill="#c45a3c" stroke="#A8482D" stroke-width="1" fill-opacity="0.10"/>
 <text x="750" y="194" fill="#6E6963" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.1em">HTTP · 127.0.0.1:7341</text>
-<text x="850" y="214" fill="#2C2C2A" font-size="12" font-weight="600" font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, sans-serif" text-anchor="middle">tiny_http server</text>
+<text x="850" y="214" fill="#2C2C2A" font-size="12" font-weight="600" font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, sans-serif" text-anchor="middle">HTTP/1.1 server (std)</text>
 <text x="850" y="230" fill="#5C5650" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">GET / · assets · /model · /events</text>
 <text x="850" y="242" fill="#5C5650" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">SSE: model on each generation</text>
 <text x="850" y="254" fill="#5C5650" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">Host must be 127.0.0.1/localhost</text>

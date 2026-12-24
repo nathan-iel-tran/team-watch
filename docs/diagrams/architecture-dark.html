@@ -23,7 +23,7 @@ svg { width: 100%; min-width: 1000px; display: block; }
 <div class="diagram-container">
 <svg viewBox="0 0 1000 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-dark-title architecture-dark-desc">
 <title id="architecture-dark-title">team-watch: planned v1 architecture</title>
-<desc id="architecture-dark-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a tiny_http server on 127.0.0.1:7341 serves GET-only routes behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
+<desc id="architecture-dark-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a std-only HTTP/1.1 server on 127.0.0.1:7341 serves GET-only routes behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
 <defs><marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#C4BFB8"/></marker><marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#D06A4C"/></marker><marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#6B8B9E"/></marker></defs>
 <rect width="100%" height="100%" fill="#1C1B19"/>
 <text x="20" y="24" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.14em">PLANNED V1 · ONLY THE SCAFFOLD IS MERGED · FROM OPENSPEC FEAT-1-FACTORY-VIEW</text>
@@ -80,7 +80,7 @@ svg { width: 100%; min-width: 1000px; display: block; }
 <rect x="740" y="178" width="220" height="100" rx="6" fill="#1C1B19"/>
 <rect x="740" y="178" width="220" height="100" rx="6" fill="rgba(208,106,76,0.14)" stroke="#D06A4C" stroke-width="1"/>
 <text x="750" y="194" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.1em">HTTP · 127.0.0.1:7341</text>
-<text x="850" y="214" fill="#E8E5E1" font-size="12" font-weight="600" font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, sans-serif" text-anchor="middle">tiny_http server</text>
+<text x="850" y="214" fill="#E8E5E1" font-size="12" font-weight="600" font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, sans-serif" text-anchor="middle">HTTP/1.1 server (std)</text>
 <text x="850" y="230" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">GET / · assets · /model · /events</text>
 <text x="850" y="242" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">SSE: model on each generation</text>
 <text x="850" y="254" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">Host must be 127.0.0.1/localhost</text>

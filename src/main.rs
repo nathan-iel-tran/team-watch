@@ -1,12 +1,17 @@
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::thread;
 
 use clap::Parser;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use team_watch::collect::collect_once;
+use team_watch::launch;
+use team_watch::live::{Collectors, Now, Shared};
 use team_watch::model::{self, Clock};
 use team_watch::runner::Runner;
+use team_watch::server::{self, Config, Server};
 use team_watch::sources::Dirs;
 
 /// Live local web view of the do-no-work team.
@@ -16,6 +21,12 @@ struct Cli {
     /// Run every collector once, print the model as JSON, exit 0, or 1 when a source failed.
     #[arg(long)]
     once: bool,
+    /// Port to serve on, at 127.0.0.1.
+    #[arg(long, default_value_t = server::DEFAULT_PORT)]
+    port: u16,
+    /// Do not open a browser; the URL is still printed.
+    #[arg(long)]
+    no_open: bool,
 }
 
 fn instant() -> Result<Timestamp, String> {
@@ -39,18 +50,77 @@ fn once() -> Result<bool, String> {
     Ok(model.sources_ok())
 }
 
+fn clock_source() -> Result<Now, String> {
+    match std::env::var("TEAM_WATCH_NOW") {
+        Ok(_) => {
+            let fixed = instant()?;
+            Ok(Arc::new(move || fixed))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(Arc::new(Timestamp::now)),
+        Err(e) => Err(format!("TEAM_WATCH_NOW: {e}")),
+    }
+}
+
+fn open_browser(opener: &launch::Opener) {
+    match launch::open(opener) {
+        Ok(child) => {
+            let program = opener.program.clone();
+            thread::spawn(move || {
+                if let Some(failure) = launch::finish(&program, child) {
+                    eprintln!("team-watch: {failure}");
+                }
+            });
+        }
+        Err(e) => eprintln!("team-watch: could not open a browser: {e}"),
+    }
+}
+
+fn serve(cli: &Cli) -> Result<(), String> {
+    let listener = server::bind(cli.port)?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("listener address: {e}"))?
+        .port();
+    let zone = TimeZone::try_system().map_err(|e| format!("host time zone: {e}"))?;
+    let now = clock_source()?;
+    let shared = Shared::new();
+    let collectors = Collectors::start(&shared, Runner::new(), Dirs::from_env(), now.clone());
+    let server = Server::start(listener, &shared, Config::new(now, zone))?;
+    let plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
+    let mut stdout = std::io::stdout().lock();
+    for line in &plan.lines {
+        writeln!(stdout, "{line}").map_err(|e| format!("stdout: {e}"))?;
+    }
+    drop(stdout);
+    if let Some(opener) = &plan.open {
+        open_browser(opener);
+    }
+    let served = server.wait();
+    shared.stop();
+    server.stop();
+    match (served, collectors.join()) {
+        (Err(listener), Err(collectors)) => Err(format!("{listener}; {collectors}")),
+        (served, joined) => served.and(joined),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if !cli.once {
-        eprintln!("team-watch: the server is not built yet; use --once");
-        return ExitCode::from(2);
+    if cli.once {
+        return match once() {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("team-watch: {e}");
+                ExitCode::from(2)
+            }
+        };
     }
-    match once() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+    match serve(&cli) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("team-watch: {e}");
-            ExitCode::from(2)
+            ExitCode::FAILURE
         }
     }
 }
