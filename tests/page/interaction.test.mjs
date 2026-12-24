@@ -194,6 +194,70 @@ describe("phone width", () => {
   });
 });
 
+const targets = (page) =>
+  page.$$eval(".board [data-job], .board .more", (nodes) =>
+    nodes.map((n) => (n.dataset.job ? `[data-job="${n.dataset.job}"]` : `[data-more="${n.dataset.more}"]`)),
+  );
+
+const clearance = (page, selector) =>
+  page.evaluate((sel) => {
+    const node = document.querySelector(sel);
+    const own = node.getBoundingClientRect();
+    const block = (node.closest(".unit, .need") ?? node).getBoundingClientRect();
+    const sheet = document.querySelector("#panel").getBoundingClientRect();
+    const hit = document.elementFromPoint(own.left + own.width / 2, own.top + own.height / 2);
+    return { top: block.top, bottom: block.bottom, sheetTop: sheet.top, covered: !node.contains(hit) };
+  }, selector);
+
+function assertClear(sel, got) {
+  assert.ok(got.top >= 0, `${sel} starts above the viewport (${got.top})`);
+  assert.ok(got.bottom <= got.sheetTop, `${sel} ends at ${got.bottom}, under the sheet that starts at ${got.sheetTop}`);
+}
+
+describe("the sheet on a phone", () => {
+  for (const scenario of ["healthy", "busy"]) {
+    const { url } = snapshot(scenario);
+
+    it(`leaves every tapped job and +n in view above the sheet (${scenario})`, async () => {
+      const { page, context } = await open(browser, url, { width: 390, height: 844 });
+      const list = await targets(page);
+      assert.ok(list.length >= 8, `${list.length} targets`);
+      for (const sel of list) {
+        await page.keyboard.press("Escape");
+        await page.click(sel);
+        assert.equal(await page.getAttribute("#panel", "data-open"), "true", sel);
+        const got = await clearance(page, sel);
+        assertClear(sel, got);
+        assert.equal(got.covered, false, `${sel} is covered`);
+      }
+      await context.close();
+    });
+  }
+});
+
+describe("the sheet while the arrow keys walk the line", () => {
+  const { url } = snapshot("healthy");
+
+  for (const [width, height] of [
+    [390, 844],
+    [844, 390],
+  ]) {
+    it(`leaves the selected job in view above the sheet at ${width}x${height}`, async () => {
+      const { page, context } = await open(browser, url, { width, height });
+      const walked = new Set();
+      for (let i = 0; i < 10; i++) {
+        await page.keyboard.press("ArrowRight");
+        const [key] = await selected(page);
+        assert.ok(key, `step ${i} selected nothing`);
+        walked.add(key);
+        assertClear(key, await clearance(page, `[data-job="${key}"]`));
+      }
+      assert.equal(walked.size, 10);
+      await context.close();
+    });
+  }
+});
+
 const active = (page) =>
   page.evaluate(() => {
     const a = document.activeElement;

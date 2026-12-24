@@ -12,6 +12,7 @@
   const CI_TEXT = { pending: "CI running", success: "CI passed", failure: "CI failed", none: "no checks", unknown: "CI ?" };
 
   const MOVE_MS = 400;
+  const SHEET_GAP = 12;
   const LOOP = ["intake", "dispatch", "engineers", "review", "shipped", "chief_answer", "needs_you", "handoff"];
   const STATION_LABELS = {
     intake: "You + chief",
@@ -533,6 +534,17 @@
     state.anchor = open ? anchorSelector() : null;
   }
 
+  function reveal() {
+    const panel = $("#panel");
+    if (getComputedStyle(panel).position !== "fixed" || !state.anchor) return;
+    const target = $(state.anchor);
+    if (!target) return;
+    const sheetTop = panel.getBoundingClientRect().top;
+    const box = (target.closest(".unit, .need") ?? target).getBoundingClientRect();
+    const under = box.bottom + SHEET_GAP - sheetTop;
+    const dy = under > 0 ? Math.min(under, box.top - SHEET_GAP) : Math.min(0, box.top - SHEET_GAP);
+    if (dy !== 0) window.scrollBy({ top: dy, behavior: "instant" });
+  }
 
   function placements(model) {
     const map = new Map();
@@ -703,6 +715,7 @@
     state.sel = key;
     state.view = "job";
     repaint();
+    reveal();
   }
 
   function clearSelection() {
@@ -727,7 +740,9 @@
     const follow = active === document.body || active.dataset.job !== undefined;
     select(visible[to].key);
     const target = follow && $(jobSelector(visible[to].key));
-    if (target) target.focus();
+    if (!target) return;
+    target.focus();
+    reveal();
   }
 
   function openSelected() {
@@ -797,6 +812,7 @@
       state.list = hit.dataset.more;
       state.view = "list";
       repaint();
+      reveal();
     } else clearSelection();
   }
 

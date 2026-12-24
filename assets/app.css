@@ -249,9 +249,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .warnings { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--sec); }
 
 @media (max-width: 959.98px) {
+  .app { --sheet: 70vh; }
+  .app:has(.panel[data-open="true"]) { padding-bottom: var(--sheet); }
   .body { flex-direction: column; }
   .panel { width: auto; align-self: stretch; position: static; max-height: none; border-left: 0; border-top: 1px solid var(--rule); }
-  .panel[data-open="true"] { position: fixed; z-index: 5; top: auto; left: 0; right: 0; bottom: 0; max-height: 70vh; background: var(--ground); border-top: 1px solid var(--border); box-shadow: 0 -8px 24px rgb(0 0 0 / 0.3); }
+  .panel[data-open="true"] { position: fixed; z-index: 5; top: auto; left: 0; right: 0; bottom: 0; max-height: var(--sheet); background: var(--ground); border-top: 1px solid var(--border); box-shadow: 0 -8px 24px rgb(0 0 0 / 0.3); }
   .panel[data-open="true"] .close { display: flex; align-items: center; justify-content: center; align-self: flex-end; min-height: 44px; padding: 0 16px; border: 1px solid var(--border); border-radius: 8px; }
   .row { min-height: 44px; }
 }
