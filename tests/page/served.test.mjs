@@ -86,9 +86,29 @@ describe("served page", () => {
       assert.match(await page.textContent("#notes"), /Disconnected/);
       const opacity = (selector) => page.$eval(selector, (e) => getComputedStyle(e).opacity);
       assert.equal(await opacity(".board"), "1");
-      for (const graphic of [".board .node", ".board .rail", ".board .dot"]) {
+      for (const graphic of [".board .node", ".board .rail", ".board .dot", ".board .ret-escalated .stroke"]) {
         assert.equal(await opacity(graphic), "0.5", graphic);
       }
       await context.close();
+    }));
+
+  it("greys the countdown and the engineer card refs when the event stream is lost", () =>
+    withServer("healthy", async (server) => {
+      const frozen = { dark: "rgb(161, 156, 150)", light: "rgb(95, 90, 84)" };
+      const opened = {};
+      for (const scheme of Object.keys(frozen)) {
+        opened[scheme] = await open(browser, server.url, { scheme });
+        await opened[scheme].page.waitForSelector('[data-conn="live"]');
+        await opened[scheme].page.waitForSelector(".board .card .ref");
+      }
+      await server.stop();
+      for (const [scheme, { page, context }] of Object.entries(opened)) {
+        await page.waitForSelector('[data-conn="disconnected"]', { timeout: 15000 });
+        const color = (selector) => page.$eval(selector, (e) => getComputedStyle(e).color);
+        for (const selector of [".board .clock", ".board .card .ref"]) {
+          assert.equal(await color(selector), frozen[scheme], `${scheme} ${selector}`);
+        }
+        await context.close();
+      }
     }));
 });
