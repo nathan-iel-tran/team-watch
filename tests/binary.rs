@@ -1,11 +1,14 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+
+use common::fake;
 
 const SSH: &str = "198.51.100.7 51234 198.51.100.9 22";
 
@@ -15,11 +18,6 @@ struct Sandbox {
     state: tempfile::TempDir,
 }
 
-fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/bash\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 fn sandbox() -> Sandbox {
     let sandbox = Sandbox {
         bin: tempfile::tempdir().unwrap(),
@@ -27,10 +25,7 @@ fn sandbox() -> Sandbox {
         state: tempfile::tempdir().unwrap(),
     };
     for tool in ["gh", "team-status", "team-schedule"] {
-        script(
-            &sandbox.bin.path().join(tool),
-            "echo 'fixture only' >&2\nexit 1",
-        );
+        fake(sandbox.bin.path(), tool, "echo 'fixture only' >&2\nexit 1");
     }
     sandbox
 }
@@ -150,7 +145,11 @@ fn on_a_desktop_it_opens_the_browser_at_the_url() {
         .unwrap()
         .success());
     let browser = sandbox.bin.path().join("fake-browser");
-    script(&browser, &format!("echo \"$1\" > '{}'", fifo.display()));
+    fake(
+        sandbox.bin.path(),
+        "fake-browser",
+        &format!("echo \"$1\" > '{}'", fifo.display()),
+    );
     let mut command = team_watch(&sandbox, &["--port", "0"]);
     command.env("DISPLAY", ":0").env("BROWSER", &browser);
     let mut child = Killed(command.spawn().unwrap());
@@ -166,7 +165,7 @@ fn on_a_desktop_it_opens_the_browser_at_the_url() {
 fn a_failing_opener_is_reported_on_stderr_and_the_server_keeps_running() {
     let sandbox = sandbox();
     let browser = sandbox.bin.path().join("failing-browser");
-    script(&browser, "exit 3");
+    fake(sandbox.bin.path(), "failing-browser", "exit 3");
     let mut command = team_watch(&sandbox, &["--port", "0"]);
     command.env("DISPLAY", ":0").env("BROWSER", &browser);
     let mut child = Killed(command.spawn().unwrap());

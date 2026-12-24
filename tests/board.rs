@@ -1,27 +1,15 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
+use common::fake;
 use serde_json::json;
 use team_watch::runner::Runner;
 use team_watch::sources;
-
-fn fake(dir: &Path, name: &str, body: &str) {
-    let path = dir.join(name);
-    fs::write(
-        &path,
-        format!(
-            "#!/bin/bash
-{body}
-"
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-}
 
 fn runner(dir: &Path) -> Runner {
     Runner::new().with_path_prefix(dir).unwrap()

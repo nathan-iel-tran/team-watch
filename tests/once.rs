@@ -1,10 +1,12 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use common::fake;
 use serde_json::{json, Value};
 
 const NOW: &str = "2026-12-16T21:00:00Z";
@@ -13,11 +15,6 @@ struct Fixture {
     bin: tempfile::TempDir,
     config: tempfile::TempDir,
     state: tempfile::TempDir,
-}
-
-fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/bash\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn labels(names: &[&str]) -> Value {
@@ -164,16 +161,19 @@ impl Fixture {
         data("owner.json", &owner_answer());
         data("org.json", &org_answer());
         let dir = f.bin.path().display();
-        script(
-            &f.bin.path().join("team-status"),
+        fake(
+            f.bin.path(),
+            "team-status",
             &format!("case \"$1\" in --json) cat {dir}/records.json;; --scope-json) cat {dir}/scope.json;; esac"),
         );
-        script(
-            &f.bin.path().join("team-schedule"),
+        fake(
+            f.bin.path(),
+            "team-schedule",
             &format!("cat {dir}/next.json"),
         );
-        script(
-            &f.bin.path().join("gh"),
+        fake(
+            f.bin.path(),
+            "gh",
             &format!("echo \"$*\" >> {dir}/gh.log\ncase \"$*\" in *user:example-org*) cat {dir}/org.json;; *) cat {dir}/owner.json;; esac"),
         );
         fs::write(
@@ -187,7 +187,7 @@ impl Fixture {
     }
 
     fn replace(&self, name: &str, body: &str) {
-        script(&self.bin.path().join(name), body);
+        fake(self.bin.path(), name, body);
     }
 
     fn gh_log(&self) -> Vec<String> {
