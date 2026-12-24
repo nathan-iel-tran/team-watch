@@ -32,7 +32,8 @@
     ["Esc", "clear the selection and panel, then the filter"],
     ["?", "show or hide these keys"],
   ];
-  const BOARD_CONTROL = ".board [data-job], .board [data-more]";
+  const NO_TITLE = "Title unavailable";
+  const BOARD_CONTROL =".board [data-job], .board [data-more]";
   const LINK = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
 
   const root = document.querySelector(".app");
@@ -444,7 +445,7 @@
     const entry = entries(state.model).find((e) => e.key === state.sel);
     if (!entry) return [el("p", "empty", `${state.sel} is no longer on the line. It moved on or finished.`)];
     const { job } = entry;
-    const title = job.title === null ? el("p", "job-title unknown", "Title unavailable") : el("p", "job-title", job.title);
+    const title = job.title === null ? el("p", "job-title unknown", NO_TITLE) : el("p", "job-title", job.title);
     return [el("span", "mono ref-line", `${job.repo} #${job.issue}`), title, jobFacts(entry), openAction(job)];
   }
 
@@ -455,7 +456,7 @@
       const row = el("button", "row");
       row.type = "button";
       row.dataset.listJob = jobKey(job);
-      row.append(dot(job.repo), el("span", "ref", `#${job.issue} ${shortName(job.repo)}`), el("span", "row-title", job.title ?? ""));
+      row.append(dot(job.repo), el("span", "ref", `#${job.issue} ${shortName(job.repo)}`), el("span", "row-title", job.title ?? NO_TITLE));
       return row;
     });
     const list = el("div", "rows");

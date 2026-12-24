@@ -242,6 +242,19 @@ describe("overflow", () => {
     await context.close();
   });
 
+  it("says the title is unavailable in a list row as it does in the job view", async () => {
+    const busy = once("busy");
+    busy.stations.intake.jobs[6].title = null;
+    await serving(busy, async ({ page }) => {
+      await page.click('[data-station="intake"] .more');
+      const key = `${busy.stations.intake.jobs[6].repo}#${busy.stations.intake.jobs[6].issue}`;
+      const row = `#panel [data-list-job="${key}"]`;
+      assert.equal(await page.$eval(`${row} .row-title`, (e) => e.textContent), "Title unavailable");
+      await page.click(row);
+      assert.equal(await page.textContent("#panel .job-title"), "Title unavailable");
+    });
+  });
+
   it("drops the selection when the list opens, so the board and o agree with the panel", async () => {
     const { page, context } = await open(browser, url);
     await page.click('[data-station="intake"] [data-job]');
