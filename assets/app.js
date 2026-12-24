@@ -765,7 +765,7 @@
     const active = document.activeElement;
     const follow = resting(active) || active.dataset.job !== undefined;
     select(visible[to].key);
-    const target = follow && $(jobSelector(visible[to].key));
+    const target = follow && state.anchor && $(state.anchor);
     if (!target) return;
     target.focus();
     reveal();
@@ -824,8 +824,8 @@
         filterBox.focus();
       },
     };
-    const onPill = event.target.dataset && event.target.dataset.job === state.sel;
-    if (event.key === "Enter" && state.sel && (onPill || resting(event.target))) {
+    const onAnchor = state.anchor && event.target.matches(state.anchor);
+    if (event.key === "Enter" && state.view !== "overview" && (onAnchor || resting(event.target))) {
       event.preventDefault();
       return $("#panel").focus();
     }
@@ -841,6 +841,7 @@
     if (hit.dataset.job) select(hit.dataset.job);
     else if (hit.dataset.listJob) select(hit.dataset.listJob);
     else if (hit.dataset.more) {
+      state.sel = null;
       state.list = hit.dataset.more;
       state.view = "list";
       repaint();

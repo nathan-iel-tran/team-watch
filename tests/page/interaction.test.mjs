@@ -235,6 +235,21 @@ describe("overflow", () => {
     assert.match(await panelText(page), /example-owner\/app #105/);
     await context.close();
   });
+
+  it("drops the selection when the list opens, so the board and o agree with the panel", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="intake"] [data-job]');
+    assert.equal((await selected(page)).length, 1);
+    await page.evaluate(() => {
+      window.__opened = [];
+      window.open = (target) => window.__opened.push(target);
+    });
+    await page.click('[data-station="intake"] .more');
+    assert.deepEqual(await selected(page), []);
+    await page.keyboard.press("o");
+    assert.deepEqual(await page.evaluate(() => window.__opened), []);
+    await context.close();
+  });
 });
 
 describe("a repo name that a plain selector cannot hold", () => {
@@ -573,6 +588,42 @@ describe("focus around the overflow list", () => {
     assert.match(await panelText(page), /example-owner\/app #105/);
     await page.keyboard.press("Escape");
     assert.equal(await active(page), "more intake");
+    await context.close();
+  });
+
+  it("walks onto the +n when the next job has no pill, and Enter reaches the panel from there", async () => {
+    const { page, context } = await open(browser, url);
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowRight");
+    assert.deepEqual(await selected(page), []);
+    assert.match(await panelText(page), /example-owner\/app #104/);
+    assert.equal(await active(page), "more intake");
+    await page.keyboard.press("Enter");
+    assert.equal(await active(page), "panel");
+    assert.match(await panelText(page), /example-owner\/app #104/);
+    assert.equal(await page.$$eval("#panel [data-list-job]", (e) => e.length), 0);
+    await page.keyboard.press("Escape");
+    assert.equal(await active(page), "more intake");
+    await context.close();
+  });
+});
+
+describe("Enter on the open panel's anchor", () => {
+  it("reaches the panel from the keys view", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url);
+    await page.keyboard.press("?");
+    assert.match(await panelText(page), /Keys/);
+    await page.keyboard.press("Enter");
+    assert.equal(await active(page), "panel");
+    await context.close();
+  });
+
+  it("reaches the panel from the +n whose list is open", async () => {
+    const { page, context } = await open(browser, snapshot("busy").url);
+    await page.click('[data-station="intake"] .more');
+    await page.focus('[data-station="intake"] .more');
+    await page.keyboard.press("Enter");
+    assert.equal(await active(page), "panel");
+    assert.equal(await page.$$eval("#panel [data-list-job]", (e) => e.length), 9);
     await context.close();
   });
 });
