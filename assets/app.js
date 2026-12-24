@@ -32,6 +32,7 @@
     ["Esc", "clear the selection and panel, then the filter"],
     ["?", "show or hide these keys"],
   ];
+  const BOARD_CONTROL = ".board [data-job], .board [data-more]";
   const LINK = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
 
   const root = document.querySelector(".app");
@@ -763,7 +764,7 @@
     const at = visible.findIndex((e) => e.key === state.sel);
     const to = at < 0 ? (step > 0 ? 0 : visible.length - 1) : Math.min(visible.length - 1, Math.max(0, at + step));
     const active = document.activeElement;
-    const follow = resting(active) || active.dataset.job !== undefined;
+    const follow = resting(active) || active.matches(BOARD_CONTROL);
     select(visible[to].key);
     const target = follow && state.anchor && $(state.anchor);
     if (!target) return;
@@ -852,7 +853,7 @@
   function onFocusIn(event) {
     const control = event.target;
     if (restoringFocus || !control.matches(":focus-visible")) return;
-    if (control.matches(".board [data-job], .board [data-more]")) scrollAboveSheet(control);
+    if (control.matches(BOARD_CONTROL)) scrollAboveSheet(control);
   }
 
   document.addEventListener("keydown", onKey);

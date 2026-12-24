@@ -611,6 +611,38 @@ describe("focus around the overflow list", () => {
     assert.equal(await active(page), "more intake");
     await context.close();
   });
+
+  it("keeps focus on the job the arrow keys select after it has been on a +n, and Enter reaches the panel", async () => {
+    const { page, context } = await open(browser, url);
+    for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowRight");
+    assert.deepEqual(await selected(page), ["example-owner/worker#23"]);
+    assert.equal(await active(page), "job example-owner/worker#23");
+    await page.keyboard.press("Enter");
+    assert.equal(await active(page), "panel");
+    assert.deepEqual(await selected(page), ["example-owner/worker#23"]);
+    assert.match(await panelText(page), /example-owner\/worker #23/);
+    await context.close();
+  });
+
+  it("walks back from a job onto the +n and then onto the pill before it, with focus following", async () => {
+    const { page, context } = await open(browser, url);
+    for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowRight");
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowLeft");
+    assert.equal(await active(page), "more intake");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await active(page), "job example-owner/app#103");
+    assert.deepEqual(await selected(page), ["example-owner/app#103"]);
+    await context.close();
+  });
+
+  it("takes focus to the first job when an arrow key is pressed on a +n that was clicked", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="intake"] .more');
+    assert.equal(await active(page), "more intake");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await active(page), "job example-owner/app#100");
+    await context.close();
+  });
 });
 
 describe("Enter on the open panel's anchor", () => {
