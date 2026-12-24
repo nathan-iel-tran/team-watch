@@ -1,5 +1,6 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 const INSTALLERS: [&str; 2] = ["install.sh", "install.ps1"];
 const INSTALL_COMMAND: &str = "cargo install --locked --path .";
@@ -7,6 +8,7 @@ const MISSING_CARGO: &str = "team-watch install: cargo not found. Install Rust f
 const LANDED: &str =
     "team-watch installed in $bin (cargo's default; an install.root in your cargo config moves it).";
 const NOT_ON_PATH: &str = "team-watch is not on your PATH. Add $bin to it.";
+const SHADOWED: &str = "team-watch on your PATH is $found, not the one just installed in $bin. Put $bin before it on your PATH.";
 const RUN_HINT: &str = "Run team-watch to start it, or team-watch --help for the flags.";
 
 fn root() -> &'static Path {
@@ -20,6 +22,111 @@ fn read(name: &str) -> String {
 fn position(text: &str, needle: &str, file: &str) -> usize {
     text.find(needle)
         .unwrap_or_else(|| panic!("{file} does not hold {needle:?}"))
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn repo_root() -> PathBuf {
+    fs::canonicalize(root()).unwrap()
+}
+
+fn tool_name() -> &'static str {
+    if cfg!(windows) {
+        "team-watch.exe"
+    } else {
+        "team-watch"
+    }
+}
+
+fn put_tool(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    let tool = dir.join(tool_name());
+    fs::write(&tool, "#!/bin/bash\n").unwrap();
+    make_executable(&tool);
+    tool
+}
+
+#[cfg(unix)]
+fn make_executable(file: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn make_executable(_file: &Path) {}
+
+fn fill(template: &str, found: Option<&Path>, bin: &Path) -> String {
+    let found = found.map(|p| p.display().to_string()).unwrap_or_default();
+    template
+        .replace("$found", &found)
+        .replace("$bin", &bin.display().to_string())
+}
+
+struct Sandbox {
+    fake: tempfile::TempDir,
+    cwd: tempfile::TempDir,
+    cargo_home: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        Self {
+            fake: tempfile::tempdir().unwrap(),
+            cwd: tempfile::tempdir().unwrap(),
+            cargo_home: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn bin(&self) -> PathBuf {
+        self.cargo_home.path().join("bin")
+    }
+
+    fn log(&self) -> PathBuf {
+        self.fake.path().join("cargo.log")
+    }
+
+    #[cfg(unix)]
+    fn fake_cargo(&self, status: i32) {
+        let cargo = self.fake.path().join("cargo");
+        fs::write(
+            &cargo,
+            format!(
+                "#!/bin/bash\necho '   Compiling team-watch' >&2\necho \"$PWD|$*\" >> '{}'\nexit {status}\n",
+                self.log().display()
+            ),
+        )
+        .unwrap();
+        make_executable(&cargo);
+    }
+
+    #[cfg(windows)]
+    fn fake_cargo(&self, status: i32) {
+        fs::write(
+            self.fake.path().join("cargo.ps1"),
+            format!(
+                "[Console]::Error.WriteLine('   Compiling team-watch')\r\nAdd-Content -LiteralPath '{}' -Value ((Get-Location).ProviderPath + '|' + ($args -join ' '))\r\nexit {status}\r\n",
+                self.log().display()
+            ),
+        )
+        .unwrap();
+    }
+
+    fn invocations(&self) -> Vec<(PathBuf, String)> {
+        fs::read_to_string(self.log())
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let (dir, args) = line.split_once('|').unwrap();
+                (fs::canonicalize(dir).unwrap(), args.to_string())
+            })
+            .collect()
+    }
 }
 
 #[test]
@@ -63,7 +170,7 @@ fn both_installers_report_where_it_landed_and_how_to_run_it() {
         ("install.ps1", "Get-Command team-watch"),
     ] {
         let text = read(file);
-        for line in [LANDED, NOT_ON_PATH, RUN_HINT, probe] {
+        for line in [LANDED, NOT_ON_PATH, SHADOWED, RUN_HINT, probe] {
             assert!(text.contains(line), "{file} does not hold {line:?}");
         }
         for var in ["CARGO_INSTALL_ROOT", "CARGO_HOME"] {
@@ -115,11 +222,30 @@ fn both_installers_are_plain_ascii_with_unix_line_endings() {
 }
 
 #[test]
+fn the_checkout_keeps_the_installers_and_the_readme_at_lf() {
+    let attributes = read(".gitattributes");
+    for pinned in [
+        "*.sh text eol=lf",
+        "install.ps1 text eol=lf",
+        "README.md text eol=lf",
+    ] {
+        assert!(
+            attributes.lines().any(|line| line == pinned),
+            ".gitattributes lacks {pinned:?}"
+        );
+    }
+}
+
+#[test]
 fn install_sh_is_strict_bash_that_finds_its_own_directory() {
     let text = read("install.sh");
     assert_eq!(text.lines().next(), Some("#!/bin/bash"));
     assert!(text.lines().any(|line| line == "set -eu"));
     assert!(text.contains("BASH_SOURCE"));
+    assert!(
+        text.contains("readlink"),
+        "a symlinked script finds its target"
+    );
 }
 
 #[test]
@@ -138,45 +264,26 @@ fn install_ps1_is_strict_and_finds_its_own_directory() {
     );
 }
 
+#[test]
+fn install_ps1_does_not_let_cargo_progress_on_stderr_stop_it() {
+    let text = read("install.ps1");
+    let relaxed = position(&text, "$ErrorActionPreference = 'Continue'", "install.ps1");
+    let install = position(&text, INSTALL_COMMAND, "install.ps1");
+    let status = position(&text, "$LASTEXITCODE", "install.ps1");
+    assert!(
+        relaxed < install && install < status,
+        "'Continue' must surround the cargo call, which is checked through $LASTEXITCODE"
+    );
+    let strict_again = text.rfind("$ErrorActionPreference = 'Stop'").unwrap();
+    assert!(strict_again > install, "'Stop' is restored after cargo");
+}
+
 #[cfg(unix)]
 mod run {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
-    use std::process::{Command, Output};
-
-    struct Sandbox {
-        fake: tempfile::TempDir,
-        cwd: tempfile::TempDir,
-        cargo_home: tempfile::TempDir,
-    }
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     impl Sandbox {
-        fn new() -> Self {
-            Self {
-                fake: tempfile::tempdir().unwrap(),
-                cwd: tempfile::tempdir().unwrap(),
-                cargo_home: tempfile::tempdir().unwrap(),
-            }
-        }
-
-        fn log(&self) -> PathBuf {
-            self.fake.path().join("cargo.log")
-        }
-
-        fn fake_cargo(&self, status: i32) {
-            let cargo = self.fake.path().join("cargo");
-            fs::write(
-                &cargo,
-                format!(
-                    "#!/bin/bash\necho \"$PWD|$*\" >> '{}'\nexit {status}\n",
-                    self.log().display()
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
         fn configure(&self, mut command: Command, cwd: &Path, path: &[&Path]) -> Command {
             command
                 .current_dir(cwd)
@@ -191,34 +298,21 @@ mod run {
             self.configure(script, self.cwd.path(), path)
         }
 
+        fn via(&self, script: &Path, path: &[&Path]) -> Command {
+            self.configure(Command::new(script), self.cwd.path(), path)
+        }
+
         fn relative(&self, path: &[&Path]) -> Command {
             let mut bash = Command::new("/bin/bash");
             bash.arg("install.sh");
             self.configure(bash, root(), path)
         }
-
-        fn invocations(&self) -> Vec<(PathBuf, String)> {
-            fs::read_to_string(self.log())
-                .unwrap_or_default()
-                .lines()
-                .map(|line| {
-                    let (dir, args) = line.split_once('|').unwrap();
-                    (fs::canonicalize(dir).unwrap(), args.to_string())
-                })
-                .collect()
-        }
     }
 
-    fn stdout(output: &Output) -> String {
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-
-    fn stderr(output: &Output) -> String {
-        String::from_utf8_lossy(&output.stderr).into_owned()
-    }
-
-    fn repo_root() -> PathBuf {
-        fs::canonicalize(root()).unwrap()
+    fn dir_of(program: &str) -> PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .find(|dir| dir.join(program).is_file())
+            .unwrap_or_else(|| panic!("{program} is not on PATH"))
     }
 
     #[test]
@@ -265,15 +359,44 @@ mod run {
     }
 
     #[test]
+    fn a_symlink_to_the_installer_installs_from_the_repo_root_not_from_the_link() {
+        let sandbox = Sandbox::new();
+        sandbox.fake_cargo(0);
+        let links = tempfile::tempdir().unwrap();
+        fs::create_dir(links.path().join("inner")).unwrap();
+        symlink(root().join("install.sh"), links.path().join("inner/hop.sh")).unwrap();
+        symlink("inner/hop.sh", links.path().join("chain.sh")).unwrap();
+        let readlink = dir_of("readlink");
+        for entry in ["inner/hop.sh", "chain.sh"] {
+            let output = sandbox
+                .via(&links.path().join(entry), &[sandbox.fake.path(), &readlink])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{entry}: {}",
+                stderr(&output)
+            );
+        }
+        assert_eq!(
+            sandbox.invocations(),
+            vec![
+                (repo_root(), "install --locked --path .".to_string()),
+                (repo_root(), "install --locked --path .".to_string())
+            ]
+        );
+    }
+
+    #[test]
     fn it_says_where_the_binary_landed_and_how_to_run_it() {
         let sandbox = Sandbox::new();
         sandbox.fake_cargo(0);
         let output = sandbox.command(&[sandbox.fake.path()]).output().unwrap();
-        let bin = sandbox.cargo_home.path().join("bin");
         let out = stdout(&output);
-        assert!(out.contains(&bin.display().to_string()), "{out}");
+        assert!(out.contains(&fill(LANDED, None, &sandbox.bin())), "{out}");
         assert!(
-            out.contains(&NOT_ON_PATH.replace("$bin", &bin.display().to_string())),
+            out.contains(&fill(NOT_ON_PATH, None, &sandbox.bin())),
             "{out}"
         );
         assert!(out.trim_end().ends_with(RUN_HINT), "{out}");
@@ -283,17 +406,59 @@ mod run {
     fn it_does_not_nag_about_the_path_when_the_bin_directory_is_on_it() {
         let sandbox = Sandbox::new();
         sandbox.fake_cargo(0);
-        let bin = sandbox.cargo_home.path().join("bin");
-        fs::create_dir(&bin).unwrap();
-        let tool = bin.join("team-watch");
-        fs::write(&tool, "#!/bin/bash\n").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        put_tool(&sandbox.bin());
         let output = sandbox
-            .command(&[sandbox.fake.path(), &bin])
+            .command(&[sandbox.fake.path(), &sandbox.bin()])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert!(!stdout(&output).contains("not on your PATH"));
+        assert!(!stdout(&output).contains("PATH"), "{}", stdout(&output));
+    }
+
+    #[test]
+    fn it_does_not_nag_when_the_path_reaches_the_bin_directory_through_a_symlink() {
+        let sandbox = Sandbox::new();
+        sandbox.fake_cargo(0);
+        put_tool(&sandbox.bin());
+        let links = tempfile::tempdir().unwrap();
+        let alias = links.path().join("alias");
+        symlink(sandbox.bin(), &alias).unwrap();
+        let output = sandbox
+            .command(&[sandbox.fake.path(), &alias])
+            .output()
+            .unwrap();
+        assert!(!stdout(&output).contains("PATH"), "{}", stdout(&output));
+    }
+
+    #[test]
+    fn it_says_when_another_team_watch_comes_first_on_the_path() {
+        let sandbox = Sandbox::new();
+        sandbox.fake_cargo(0);
+        put_tool(&sandbox.bin());
+        let old = tempfile::tempdir().unwrap();
+        let older = put_tool(old.path());
+        let output = sandbox
+            .command(&[sandbox.fake.path(), old.path(), &sandbox.bin()])
+            .output()
+            .unwrap();
+        let out = stdout(&output);
+        assert!(
+            out.contains(&fill(SHADOWED, Some(&older), &sandbox.bin())),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn it_stays_quiet_about_a_shadow_it_cannot_prove() {
+        let sandbox = Sandbox::new();
+        sandbox.fake_cargo(0);
+        let other = tempfile::tempdir().unwrap();
+        put_tool(other.path());
+        let output = sandbox
+            .command(&[sandbox.fake.path(), other.path()])
+            .output()
+            .unwrap();
+        assert!(!stdout(&output).contains("PATH"), "{}", stdout(&output));
     }
 
     #[test]
@@ -354,5 +519,247 @@ mod run {
             stdout(&output)
         );
         assert_eq!(sandbox.invocations().len(), 1);
+    }
+}
+
+mod powershell {
+    use super::*;
+
+    fn on_path(name: &str) -> Option<PathBuf> {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(name))
+            .find(|file| file.is_file())
+    }
+
+    fn shells() -> Vec<PathBuf> {
+        let names: &[&str] = if cfg!(windows) {
+            &["pwsh.exe", "powershell.exe"]
+        } else {
+            &["pwsh"]
+        };
+        let found: Vec<PathBuf> = names.iter().copied().filter_map(on_path).collect();
+        if found.is_empty() {
+            assert!(
+                std::env::var("TEAM_WATCH_REQUIRE_PWSH").as_deref() != Ok("1"),
+                "TEAM_WATCH_REQUIRE_PWSH=1 but no PowerShell is on PATH"
+            );
+            eprintln!(
+                "SKIPPED: no pwsh on PATH, so install.ps1 was not executed (CI requires it with TEAM_WATCH_REQUIRE_PWSH=1)"
+            );
+        }
+        found
+    }
+
+    impl Sandbox {
+        fn pwsh(&self, shell: &Path, path: &[&Path]) -> Command {
+            let mut command = Command::new(shell);
+            command.args(["-NoProfile", "-NonInteractive"]);
+            if cfg!(windows) {
+                command.args(["-ExecutionPolicy", "Bypass"]);
+            }
+            command
+                .arg("-File")
+                .arg(root().join("install.ps1"))
+                .current_dir(self.cwd.path())
+                .env("PATH", std::env::join_paths(path).unwrap())
+                .env("CARGO_HOME", self.cargo_home.path())
+                .env_remove("CARGO_INSTALL_ROOT")
+                .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
+                .env("POWERSHELL_UPDATECHECK", "Off")
+                .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+            command
+        }
+    }
+
+    #[test]
+    fn without_cargo_it_fails_with_the_rustup_message_on_stderr() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            let empty = tempfile::tempdir().unwrap();
+            let output = sandbox.pwsh(&shell, &[empty.path()]).output().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{shell:?}: {}",
+                stderr(&output)
+            );
+            assert_eq!(stderr(&output).trim_end(), MISSING_CARGO, "{shell:?}");
+            assert_eq!(stdout(&output), "", "{shell:?}");
+        }
+    }
+
+    #[test]
+    fn it_installs_from_the_repo_root_whatever_the_current_directory() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path()])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{shell:?}: {}",
+                stderr(&output)
+            );
+            assert_eq!(
+                sandbox.invocations(),
+                vec![(repo_root(), "install --locked --path .".to_string())],
+                "{shell:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn it_says_where_the_binary_landed_and_how_to_run_it() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path()])
+                .output()
+                .unwrap();
+            let out = stdout(&output);
+            assert!(
+                out.contains(&fill(LANDED, None, &sandbox.bin())),
+                "{shell:?}: {out}"
+            );
+            assert!(
+                out.contains(&fill(NOT_ON_PATH, None, &sandbox.bin())),
+                "{shell:?}: {out}"
+            );
+            assert!(out.trim_end().ends_with(RUN_HINT), "{shell:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn it_does_not_nag_about_the_path_when_the_bin_directory_is_on_it() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            put_tool(&sandbox.bin());
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path(), &sandbox.bin()])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{shell:?}: {}",
+                stderr(&output)
+            );
+            assert!(
+                !stdout(&output).contains("PATH"),
+                "{shell:?}: {}",
+                stdout(&output)
+            );
+        }
+    }
+
+    #[test]
+    fn it_says_when_another_team_watch_comes_first_on_the_path() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            put_tool(&sandbox.bin());
+            let old = tempfile::tempdir().unwrap();
+            let older = put_tool(old.path());
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path(), old.path(), &sandbox.bin()])
+                .output()
+                .unwrap();
+            let out = stdout(&output);
+            assert!(
+                out.contains(&fill(SHADOWED, Some(&older), &sandbox.bin())),
+                "{shell:?}: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn it_stays_quiet_about_a_shadow_it_cannot_prove() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            let other = tempfile::tempdir().unwrap();
+            put_tool(other.path());
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path(), other.path()])
+                .output()
+                .unwrap();
+            assert!(
+                !stdout(&output).contains("PATH"),
+                "{shell:?}: {}",
+                stdout(&output)
+            );
+        }
+    }
+
+    #[test]
+    fn cargo_install_root_wins_over_cargo_home() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            let install_root = tempfile::tempdir().unwrap();
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path()])
+                .env("CARGO_INSTALL_ROOT", install_root.path())
+                .output()
+                .unwrap();
+            let out = stdout(&output);
+            let bin = install_root.path().join("bin");
+            assert!(out.contains(&fill(LANDED, None, &bin)), "{shell:?}: {out}");
+            assert!(
+                !out.contains(&sandbox.cargo_home.path().display().to_string()),
+                "{shell:?}: {out}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn it_falls_back_to_the_home_cargo_directory() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(0);
+            let home = tempfile::tempdir().unwrap();
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path()])
+                .env_remove("CARGO_HOME")
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            let bin = home.path().join(".cargo").join("bin");
+            assert!(
+                stdout(&output).contains(&fill(LANDED, None, &bin)),
+                "{shell:?}: {}",
+                stdout(&output)
+            );
+        }
+    }
+
+    #[test]
+    fn a_failing_cargo_fails_the_installer_without_claiming_success() {
+        for shell in shells() {
+            let sandbox = Sandbox::new();
+            sandbox.fake_cargo(3);
+            let output = sandbox
+                .pwsh(&shell, &[sandbox.fake.path()])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(3),
+                "{shell:?}: {}",
+                stderr(&output)
+            );
+            assert!(
+                !stdout(&output).contains("installed in"),
+                "{shell:?}: {}",
+                stdout(&output)
+            );
+            assert_eq!(sandbox.invocations().len(), 1, "{shell:?}");
+        }
     }
 }

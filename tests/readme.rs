@@ -16,11 +16,13 @@ const SECTIONS: [&str; 8] = [
 ];
 
 fn readme() -> String {
-    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap()
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
+        .unwrap()
+        .replace("\r\n", "\n")
 }
 
-fn section(name: &str) -> String {
-    let text = readme();
+fn section_in(text: &str, name: &str) -> String {
+    let text = text.replace("\r\n", "\n");
     let heading = format!("\n## {name}\n");
     let start = text
         .find(&heading)
@@ -30,6 +32,33 @@ fn section(name: &str) -> String {
         .find("\n## ")
         .map_or(text.len(), |i| start + i);
     text[start..end].to_string()
+}
+
+fn section(name: &str) -> String {
+    section_in(&readme(), name)
+}
+
+#[test]
+fn a_crlf_checkout_has_the_same_sections() {
+    let lf = readme().replace("\r\n", "\n");
+    let crlf = lf.replace('\n', "\r\n");
+    for name in SECTIONS {
+        assert_eq!(section_in(&crlf, name), section_in(&lf, name), "{name}");
+    }
+}
+
+#[test]
+fn the_readme_holds_no_statement_the_code_has_outgrown() {
+    let text = readme();
+    for stale in [
+        "terminal view",
+        "only the scaffold is merged",
+        "planned v1",
+        "Sources and model are built",
+        "newest librarian and miner JSON",
+    ] {
+        assert!(!text.contains(stale), "README still says {stale:?}");
+    }
 }
 
 #[test]
@@ -44,6 +73,8 @@ fn the_install_section_names_both_installers_and_the_command_they_run() {
     let install = section("Install");
     for needle in [
         "./install.sh",
+        "powershell -ExecutionPolicy Bypass -File .\\install.ps1",
+        "pwsh -File .\\install.ps1",
         ".\\install.ps1",
         "cargo install --locked --path .",
         "https://rustup.rs",
