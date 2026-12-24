@@ -2,7 +2,7 @@
 Live local web view of the do-no-work software team: every job from every repo moving through the team loop. One Rust binary serves a read-only page on `127.0.0.1` and opens your browser.
 
 ## Status
-Groups 1 to 6 of `openspec/changes/feat-1-factory-view/` are built: the sources, the model, the server, the flow-line page, `--once`, `--snapshot` and the installers. Group 7, the do-no-work commands it reads, is a change in that repo.
+All seven task groups of `openspec/changes/feat-1-factory-view/` are built: the sources, the model, the server, the flow-line page, `--once`, `--snapshot`, the installers and, in the do-no-work repo, the `team-status --scope-json` and `team-schedule next` commands it reads (merged there as PR #131).
 
 ## Install
 From a checkout, with Rust installed ([rustup.rs](https://rustup.rs)):
@@ -11,7 +11,7 @@ From a checkout, with Rust installed ([rustup.rs](https://rustup.rs)):
 
 Both run `cargo install --locked --path .` from the repo root, whatever your current directory, then say where the binary landed and whether that directory is on your `PATH`. With no `cargo` on `PATH` they print where to get Rust (https://rustup.rs) and exit 1. They make no network call of their own, never use `sudo` and never pipe a download into a shell; cargo itself fetches the crates pinned in `Cargo.lock`.
 
-The binary goes to `$CARGO_INSTALL_ROOT/bin`, else `$CARGO_HOME/bin`, else `~/.cargo/bin` (an `install.root` in your cargo config moves it). At run time it needs `gh` logged in and do-no-work's `team-status` and `team-schedule` on `PATH`; whatever is missing shows as `?` with its reason, never as an empty board.
+The binary goes to `$CARGO_INSTALL_ROOT/bin`, else `$CARGO_HOME/bin`, else `~/.cargo/bin`. Unless `CARGO_INSTALL_ROOT` is set, an `install.root` in your cargo config moves it, and the installer then names the wrong directory. At run time it needs `gh` logged in and do-no-work's `team-status` and `team-schedule` on `PATH`; whatever is missing shows as `?` with its reason, never as an empty board.
 
 ## Run
 `team-watch` serves on `127.0.0.1:7341`, prints `team-watch on http://127.0.0.1:<port>` and opens your browser. `Ctrl-C` stops it. Flags, the SSH tunnel and the environment are below.
@@ -88,6 +88,6 @@ The `.html` files next to the SVGs are the editable sources, drawn with the diag
 
 The page tests (`tests/page/*.test.mjs`, Node 22 with `node:test` and `playwright-core`) build the binary, write `--snapshot` files, serve the page and drive it in a real browser. They need Chrome installed locally, which `playwright-core` finds as the `chrome` channel; with no Chrome, or to pick another, set `TEAM_WATCH_CHROME` to the executable.
 
-The `install.ps1` tests (`cargo test --test install`) run the script under every PowerShell on `PATH` (`pwsh` everywhere, plus `powershell.exe` on Windows) with a fake `cargo`. With no `pwsh` on `PATH` they skip and print `SKIPPED`, which `cargo test` hides unless you pass `-- --nocapture`. Set `TEAM_WATCH_REQUIRE_PWSH=1` to fail instead of skip; CI sets it on the ubuntu and windows jobs.
+The `install.ps1` tests (`cargo test --test install`) run the script under every PowerShell on `PATH` (`pwsh` everywhere, plus `powershell.exe` on Windows) with a fake `cargo`. With no `pwsh` on `PATH` they skip and print `SKIPPED`, which `cargo test` hides unless you pass `-- --nocapture`. Set `TEAM_WATCH_REQUIRE_PWSH=1` to fail instead of skip (on Windows that means `powershell.exe` itself must be on `PATH`); CI sets it on the ubuntu and windows jobs.
 
 CI runs these on ubuntu and macOS (GitHub's Intel runner, because its Apple silicon pool often has no free machine), builds and tests on windows, runs gitleaks, the page-test job and a public-safety scan that fails on any owner or org name in any tracked file outside `src/` (and in any snapshot directory) other than `example-owner` / `example-org`.
