@@ -9,13 +9,14 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 function Resolve-Real([string]$path) {
     $item = Get-Item -Force -LiteralPath $path
     if (-not ($item | Get-Member -Name ResolveLinkTarget)) { return $item.FullName }
-    $dir = Get-Item -Force -LiteralPath (Split-Path -Parent $item.FullName)
-    $realDir = $dir.ResolveLinkTarget($true)
-    $parent = if ($realDir) { $realDir.FullName } else { $dir.FullName }
-    $file = Get-Item -Force -LiteralPath (Join-Path $parent $item.Name)
-    $realFile = $file.ResolveLinkTarget($true)
-    if ($realFile) { return $realFile.FullName }
-    return $file.FullName
+    $resolved = [IO.Path]::GetPathRoot($item.FullName)
+    $names = $item.FullName.Substring($resolved.Length).Split([IO.Path]::DirectorySeparatorChar, [StringSplitOptions]::RemoveEmptyEntries)
+    foreach ($name in $names) {
+        $step = Get-Item -Force -LiteralPath (Join-Path $resolved $name)
+        $target = $step.ResolveLinkTarget($true)
+        $resolved = if ($target) { Resolve-Real $target.FullName } else { $step.FullName }
+    }
+    return $resolved
 }
 
 $onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
@@ -42,7 +43,11 @@ if ($env:CARGO_INSTALL_ROOT) {
 }
 $exe = if ($onWindows) { 'team-watch.exe' } else { 'team-watch' }
 $installed = Join-Path $bin $exe
-Write-Output "team-watch installed in $bin (cargo's default; an install.root in your cargo config moves it)."
+if ($env:CARGO_INSTALL_ROOT) {
+    Write-Output "team-watch installed in $bin (from CARGO_INSTALL_ROOT)."
+} else {
+    Write-Output "team-watch installed in $bin (cargo's default; an install.root in your cargo config moves it)."
+}
 $command = Get-Command team-watch -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 $found = if ($command) { $command.Source } else { '' }
 if (-not $found) {

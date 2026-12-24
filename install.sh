@@ -33,7 +33,11 @@ bin=${bin:-${HOME:+$HOME/.cargo/bin}}
 if [ -z "$bin" ]; then
   echo "team-watch installed. CARGO_INSTALL_ROOT, CARGO_HOME and HOME are all unset, so where cargo put it is unknown here."
 else
-  echo "team-watch installed in $bin (cargo's default; an install.root in your cargo config moves it)."
+  if [ -n "${CARGO_INSTALL_ROOT:-}" ]; then
+    echo "team-watch installed in $bin (from CARGO_INSTALL_ROOT)."
+  else
+    echo "team-watch installed in $bin (cargo's default; an install.root in your cargo config moves it)."
+  fi
   found=$(command -v team-watch || true)
   if [ -z "$found" ]; then
     echo "team-watch is not on your PATH. Add $bin to it."

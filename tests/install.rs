@@ -603,10 +603,10 @@ mod powershell {
         required: Option<&str>,
         find: impl Fn(&str) -> Option<PathBuf>,
     ) -> Result<Vec<PathBuf>, String> {
-        let found: Vec<PathBuf> = names.iter().copied().filter_map(find).collect();
-        if required.is_some() && found.is_empty() {
+        let found: Vec<PathBuf> = names.iter().copied().filter_map(&find).collect();
+        if let Some(name) = required.filter(|name| find(name).is_none()) {
             return Err(format!(
-                "TEAM_WATCH_REQUIRE_PWSH=1 but none of {names:?} is on PATH"
+                "TEAM_WATCH_REQUIRE_PWSH=1 but {name} is not on PATH"
             ));
         }
         Ok(found)
