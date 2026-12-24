@@ -231,7 +231,9 @@ fn send(stream: &mut TcpStream, reply: &Reply, within: Duration, linger: bool) {
         }
     } else if linger {
         if let Err(e) = stream.shutdown(Shutdown::Write) {
-            eprintln!("team-watch: closing a connection: {e}");
+            if !routine(&e) {
+                eprintln!("team-watch: closing a connection: {e}");
+            }
         }
         discard_input(stream);
     }
