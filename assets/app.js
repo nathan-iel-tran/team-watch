@@ -28,7 +28,7 @@
     ["← → ↑ ↓", "move the selection along the loop"],
     ["Enter", "focus this panel"],
     ["o", "open the PR, else the issue, in a new tab"],
-    ["/", "filter by repo"],
+    ["/", "filter by repo; Esc in the box clears the filter first"],
     ["Esc", "clear the selection and panel, then the filter"],
     ["?", "show or hide these keys"],
   ];

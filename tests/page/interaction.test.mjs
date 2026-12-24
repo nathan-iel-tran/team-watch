@@ -132,6 +132,7 @@ describe("selection and the detail panel", () => {
     const text = await panelText(page);
     for (const needle of ["Enter", "Esc", "o", "/", "?"]) assert.ok(text.includes(needle), needle);
     assert.ok(text.includes("clear the selection and panel, then the filter"), text);
+    assert.ok(text.includes("Esc in the box clears the filter first"), text);
     await page.keyboard.press("?");
     assert.match(await panelText(page), /Sources/);
     await context.close();
@@ -160,6 +161,20 @@ describe("selection and the detail panel", () => {
     await page.keyboard.press("Escape");
     assert.equal(await page.inputValue("#filter"), "");
     assert.equal(await page.$$eval('[data-dim="true"]', (e) => e.length), 0);
+    await context.close();
+  });
+
+  it("Esc in the filter box clears the filter first and leaves the selection and panel", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click('[data-station="review"] [data-job]');
+    await page.keyboard.press("/");
+    await page.keyboard.type("app");
+    assert.equal(await page.inputValue("#filter"), "app");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.$eval("#filter", (e) => e.hidden), true);
+    assert.equal(await page.inputValue("#filter"), "");
+    assert.equal(await page.getAttribute("#panel", "data-open"), "true");
+    assert.deepEqual(await selected(page), ["example-owner/web#4"]);
     await context.close();
   });
 
