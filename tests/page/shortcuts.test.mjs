@@ -42,6 +42,13 @@ async function turnOff(page) {
   await reload(page);
 }
 
+async function above(page, id) {
+  const button = await (await page.$(`#${id}`)).boundingBox();
+  const sheet = await (await page.$("#panel")).boundingBox();
+  assert.ok(button.y >= 0, `${id} starts at ${button.y}`);
+  assert.ok(button.y + button.height <= sheet.y, `${id} ends at ${button.y + button.height}, the sheet starts at ${sheet.y}`);
+}
+
 async function nothingHappens(page) {
   assert.deepEqual(await opened(page), [], "a tab opened");
   assert.equal(await filterHidden(page), true, "the filter box opened");
@@ -282,13 +289,45 @@ describe("a browser that refuses to store the setting", () => {
   });
 });
 
+describe("the Filter button", () => {
+  const { url } = snapshot("healthy");
+
+  it("shows the filter box with focus in it while the shortcuts are off, and typing filters", async () => {
+    const { page, context } = await open(browser, url);
+    await turnOff(page);
+    assert.equal(await filterHidden(page), true);
+    await page.focus("#filter-button");
+    await page.keyboard.press("Enter");
+    assert.equal(await filterHidden(page), false);
+    assert.equal(await active(page), "filter");
+    await page.keyboard.type("web");
+    assert.equal(await page.inputValue("#filter"), "web");
+    const dimmed = await page.$$eval('[data-dim="true"]', (e) => [...new Set(e.map((x) => x.dataset.repo))]);
+    assert.ok(dimmed.length > 0 && dimmed.every((repo) => !repo.includes("web")), `dimmed: ${dimmed}`);
+    assert.ok((await page.$$eval('[data-job]:not([data-dim="true"])', (e) => e.length)) > 0);
+    await context.close();
+  });
+
+  it("does the same with a click, and focuses the box again when it is already open", async () => {
+    const { page, context } = await open(browser, url);
+    await page.click("#filter-button");
+    assert.equal(await active(page), "filter");
+    await page.evaluate(() => document.activeElement.blur());
+    await page.click("#filter-button");
+    assert.equal(await active(page), "filter");
+    assert.equal(await filterHidden(page), false);
+    await context.close();
+  });
+});
+
 describe("the Keys button", () => {
-  it("is disabled until the first model arrives", async () => {
+  it("is disabled, with the Filter button, until the first model arrives", async () => {
     const fake = new Fake("hang", once("healthy"));
     const port = await fake.listen();
     const { page, context } = await open(browser, `http://127.0.0.1:${port}/`);
     try {
       assert.equal(await page.isDisabled("#keys-button"), true);
+      assert.equal(await page.isDisabled("#filter-button"), true);
     } finally {
       await context.close();
       await fake.stop();
@@ -311,14 +350,17 @@ describe("the Keys button", () => {
 describe("the keys view at phone width and in both themes", () => {
   const { url } = snapshot("healthy");
 
-  it("keeps the button and the checkbox 44 px tall with no sideways scroll at 390 px", async () => {
+  it("keeps both footer buttons and the checkbox 44 px tall with no sideways scroll at 390 px", async () => {
     const { page, context } = await open(browser, url, { width: 390, height: 844 });
     await page.click("#keys-button");
-    for (const selector of ["#keys-button", ".setting"]) {
+    for (const selector of ["#filter-button", "#keys-button", ".setting"]) {
       const box = await (await page.$(selector)).boundingBox();
       assert.ok(box && box.height >= 44, `${selector} is ${box?.height}px`);
     }
     assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 390);
+    const text = await (await page.$('[data-foot="today"]')).boundingBox();
+    const filter = await (await page.$("#filter-button")).boundingBox();
+    assert.ok(Math.abs(filter.x + 8 - text.x) <= 1, `Filter text starts at ${filter.x + 8}, the footer text at ${text.x}`);
     await context.close();
   });
 
@@ -326,19 +368,53 @@ describe("the keys view at phone width and in both themes", () => {
     [390, 844],
     [844, 390],
   ]) {
-    it(`scrolls the Keys button above the sheet when Tab reaches it at ${width}x${height}`, async () => {
+    it(`scrolls each footer button above the sheet when Tab reaches it at ${width}x${height}`, async () => {
       const { page, context } = await open(browser, url, { width, height });
       await page.keyboard.press("?");
       await page.focus("#panel");
-      for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
-      assert.equal(await active(page), "keys-button");
-      const button = await (await page.$("#keys-button")).boundingBox();
-      const sheet = await (await page.$("#panel")).boundingBox();
-      assert.ok(button.y >= 0, `the button starts at ${button.y}`);
-      assert.ok(button.y + button.height <= sheet.y, `the button ends at ${button.y + button.height}, the sheet starts at ${sheet.y}`);
+      for (let i = 0; i < 2; i++) await page.keyboard.press("Tab");
+      assert.equal(await active(page), "shortcuts");
+      for (const id of ["filter-button", "keys-button"]) {
+        await page.keyboard.press("Tab");
+        assert.equal(await active(page), id);
+        await above(page, id);
+      }
+      await context.close();
+    });
+
+    it(`keeps the Keys button above the sheet it just opened after a click at ${width}x${height}`, async () => {
+      const { page, context } = await open(browser, url, { width, height });
+      await page.click("#keys-button");
+      assert.equal(await showsKeys(page), true);
+      await above(page, "keys-button");
+      assert.equal(await page.evaluate(() => {
+        const b = document.getElementById("keys-button").getBoundingClientRect();
+        return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2).id;
+      }), "keys-button", "something covers the button");
       await context.close();
     });
   }
+
+  it("shows the Keys button as pressed while the keys view is open", async () => {
+    const { page, context } = await open(browser, url);
+    const look = async () => {
+      await page.mouse.move(0, 0);
+      return page.$eval("#keys-button", (b) => {
+        const s = getComputedStyle(b);
+        return { color: s.color, thickness: s.textDecorationThickness, expanded: b.getAttribute("aria-expanded") };
+      });
+    };
+    const closed = await look();
+    await page.click("#keys-button");
+    const showing = await look();
+    assert.equal(showing.expanded, "true");
+    assert.notEqual(showing.color, closed.color);
+    assert.equal(showing.thickness, "2px");
+    assert.notEqual(closed.thickness, "2px");
+    await page.click("#keys-button");
+    assert.deepEqual(await look(), closed);
+    await context.close();
+  });
 
   for (const scheme of ["dark", "light"]) {
     for (const width of [1280, 390]) {
@@ -351,7 +427,9 @@ describe("the keys view at phone width and in both themes", () => {
           const measured = await page.evaluate(measureText);
           await context.close();
           assert.ok(measured.some((m) => m.text === "Single-key shortcuts"), "the setting was not measured");
-          assert.ok(measured.some((m) => m.text === "Keys" && m.where.startsWith("button")), "the button was not measured");
+          for (const name of ["Keys", "Filter"]) {
+            assert.ok(measured.some((m) => m.text === name && m.where.startsWith("button")), `the ${name} button was not measured`);
+          }
           const low = measured.filter((m) => m.ratio < m.need).map((m) => `${m.where} "${m.text}" ${m.ratio.toFixed(2)}:1`);
           assert.deepEqual(low, []);
         });

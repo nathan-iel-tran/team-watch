@@ -36,7 +36,7 @@
   const NON_TEXT_INPUT = new Set(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
   const STORE_KEY = "team-watch.shortcuts";
   const SHORTCUTS_HINT =
-    "o, / and ? work from anywhere on the page, but not while you type in a field. Turn them off if voice or speech input sends those characters to the page. Arrows, Enter and Esc stay on.";
+    "o, / and ? work from anywhere on the page, but not while you type in a field. Turn them off if voice or speech input sends those characters to the page; the Filter and Keys buttons in the footer do the same jobs. Arrows, Enter and Esc stay on.";
   const NO_TITLE = "Title unavailable";
   const BOARD_CONTROL =".board [data-job], .board [data-more]";
   const LINK = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
@@ -528,9 +528,13 @@
     panel.replaceChildren(...(open ? [close] : []), ...views[state.view]());
     panel.dataset.open = String(open);
     panel.scrollTop = keep;
-    const keysButton = $("#keys-button");
-    keysButton.disabled = false;
-    keysButton.setAttribute("aria-expanded", String(state.view === "help"));
+  }
+
+  function paintFooterButtons() {
+    const keys = $("#keys-button");
+    keys.setAttribute("aria-expanded", String(state.view === "help"));
+    keys.disabled = false;
+    $("#filter-button").disabled = false;
   }
 
   const quote = (v) => CSS.escape(v);
@@ -660,6 +664,7 @@
     paintFooter(model);
     paintStrip(model);
     paintPanel(model);
+    paintFooterButtons();
     const chosen = entries(model).find((e) => e.key === state.sel);
     const busy = stations.engineers.slots.some((s) => s.job);
     root.dataset.active = chosen ? chosen.station : busy ? "engineers" : "";
@@ -827,7 +832,14 @@
   function pressKeysButton() {
     const opening = state.view !== "help";
     toggleHelp("#keys-button");
-    if (opening) $("#panel").focus();
+    if (!opening) return;
+    $("#panel").focus();
+    reveal();
+  }
+
+  function openFilter() {
+    filterBox.hidden = false;
+    filterBox.focus();
   }
 
   function readShortcuts() {
@@ -886,10 +898,7 @@
       },
       "?": toggleHelp,
       Escape: escape,
-      "/": () => {
-        filterBox.hidden = false;
-        filterBox.focus();
-      },
+      "/": openFilter,
     };
     const onAnchor = state.anchor && event.target.matches(state.anchor);
     if (event.key === "Enter" && state.view !== "overview" && (onAnchor || resting(event.target))) {
@@ -911,6 +920,7 @@
 
   function onClick(event) {
     if (event.target.closest("#keys-button")) return pressKeysButton();
+    if (event.target.closest("#filter-button")) return openFilter();
     const hit = event.target.closest("[data-job], [data-more], [data-list-job], .close");
     if (!hit) return;
     if (hit.dataset.job) select(hit.dataset.job);
@@ -927,7 +937,7 @@
   function onFocusIn(event) {
     const control = event.target;
     if (restoringFocus || !control.matches(":focus-visible")) return;
-    if (control.matches(`${BOARD_CONTROL}, #keys-button`)) scrollAboveSheet(control);
+    if (control.matches(`${BOARD_CONTROL}, .foot-button`)) scrollAboveSheet(control);
   }
 
   document.addEventListener("keydown", onKey);

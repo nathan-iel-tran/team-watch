@@ -233,7 +233,7 @@ Clicking a job SHALL select it; arrow keys SHALL move the selection in loop orde
 - **THEN** focus is on that station's `+<n>` in the first case and on the board in the second, and with the panel open it is on the panel
 
 ### Requirement: Character key shortcuts
-The single-character shortcuts (`o`, `/` and `?`) SHALL do nothing while keyboard focus is in a text field, a text area, a select or editable content, so typing there is never taken as a command (WCAG 2.1.4). They SHALL also do nothing, leaving the key press to the browser, while the `Single-key shortcuts` setting is off. The setting SHALL be a checkbox in the keys view, on by default, saved in the browser's `localStorage` and read again on load. The keys view SHALL be reachable without a character key, through a visible `Keys` button in the footer that shows and hides it and moves focus into it, so turning the shortcuts off never hides the way back to the setting, and the keys view SHALL mark `o`, `/` and `?` as off while the setting is off. Arrow keys, `Enter` and `Esc` are not character keys and SHALL work whatever the setting is, except in a text field, which keeps its own keys. When the browser refuses to store the setting, the checkbox SHALL still take effect until the page is reloaded and the keys view SHALL say the setting is not saved.
+The single-character shortcuts (`o`, `/` and `?`) SHALL do nothing while keyboard focus is in a text field, a text area, a select or editable content, so typing there is never taken as a command (WCAG 2.1.4). They SHALL also do nothing, leaving the key press to the browser, while the `Single-key shortcuts` setting is off. The setting SHALL be a checkbox in the keys view, on by default, saved in the browser's `localStorage` and read again on load. The keys view SHALL be reachable without a character key, through a visible `Keys` button in the footer that shows and hides it and moves focus into it and shows a pressed state while the keys view is open, so turning the shortcuts off never hides the way back to the setting, and the keys view SHALL mark `o`, `/` and `?` as off while the setting is off. The repo filter SHALL be reachable without a character key too, through a visible `Filter` button beside the `Keys` button that shows the filter box and moves focus into it. Both buttons SHALL be at least 44 px tall below 960 px and SHALL stay visible above an open sheet when they are tapped, clicked or reached with `Tab`. Arrow keys, `Enter` and `Esc` are not character keys and SHALL work whatever the setting is, except in a text field, which keeps its own keys. When the browser refuses to store the setting, the checkbox SHALL still take effect until the page is reloaded and the keys view SHALL say the setting is not saved.
 
 #### Scenario: Typing in the filter box
 - **WHEN** focus is in the repo filter box and `o`, `/` or `?` is typed
@@ -259,9 +259,17 @@ The single-character shortcuts (`o`, `/` and `?`) SHALL do nothing while keyboar
 - **WHEN** the setting is off and a keyboard user presses `Tab` to the footer's `Keys` button, `Enter`, `Tab` to the checkbox and `Space`
 - **THEN** the keys view is open, the checkbox is checked and `o`, `/` and `?` work again
 
-#### Scenario: Keys button above the sheet
-- **WHEN** the sheet is open at 390x844 or 844x390 and `Tab` moves focus from the checkbox to the footer's `Keys` button
+#### Scenario: Filtering with the shortcuts off
+- **WHEN** the setting is off and the footer's `Filter` button is pressed
+- **THEN** the filter box is shown with focus in it, and typing narrows the jobs to the matching repos
+
+#### Scenario: Footer buttons above the sheet
+- **WHEN** the sheet is open at 390x844 or 844x390 and `Tab` moves focus from the checkbox to the footer's `Filter` and `Keys` buttons, or the `Keys` button is tapped to open the sheet
 - **THEN** the button is scrolled fully above the sheet, never left under it
+
+#### Scenario: Keys button shows it is open
+- **WHEN** the keys view is open
+- **THEN** the `Keys` button has `aria-expanded="true"` and takes the full ink and a thicker underline, and closing the view puts it back
 
 #### Scenario: Storage refused
 - **WHEN** the browser refuses to store the setting
