@@ -36,6 +36,19 @@ export function record(repo, number, status, extra = {}) {
 
 const REPOS = ["example-owner/app", "example-owner/web", "example-owner/worker", "example-org/svc"];
 
+export const TICK_REASON = "launchd job com.example.dispatch is not loaded";
+export const SCHEDULE_ERROR = "no timer installed";
+
+const nextTick = (over = {}) =>
+  JSON.stringify({
+    scheduler: "cron",
+    dispatch: "2026-12-16T21:06:12Z",
+    librarian: "2026-12-17T14:00:00Z",
+    miner: null,
+    unknown: { miner: "not scheduled" },
+    ...over,
+  });
+
 function board(issues, openPrs = [], merged = []) {
   return JSON.stringify({
     data: { issues: { nodes: issues }, open_prs: { nodes: openPrs }, merged: { nodes: merged } },
@@ -123,6 +136,10 @@ function scenario(name) {
         ...base,
         scope: { ...base.scope, truncated: true, truncated_owners: ["example-owner"] },
       };
+    case "schedule-down":
+      return { ...base, scheduleFails: true };
+    case "tick-unknown":
+      return { ...base, next: nextTick({ dispatch: null, unknown: { dispatch: TICK_REASON, miner: "not scheduled" } }) };
     case "empty":
       return { ...base, records: [], issues: [], openPrs: [], merged: [] };
     case "hostile":
@@ -162,10 +179,7 @@ export function sources(name) {
   const data = (file, text) => writeFileSync(join(bin, file), text);
   data("records.json", JSON.stringify(s.records));
   data("scope.json", JSON.stringify(s.scope));
-  data(
-    "next.json",
-    '{"scheduler":"cron","dispatch":"2026-12-16T21:06:12Z","librarian":"2026-12-17T14:00:00Z","miner":null,"unknown":{"miner":"not scheduled"}}',
-  );
+  data("next.json", s.next ?? nextTick());
   data("owner.json", board(s.issues, s.openPrs, s.merged));
   executable(
     join(bin, "team-status"),
@@ -173,7 +187,10 @@ export function sources(name) {
       s.recordsFail ? "echo 'cannot read run records' >&2; exit 2" : `cat ${bin}/records.json`
     };; --scope-json) cat ${bin}/scope.json;; esac`,
   );
-  executable(join(bin, "team-schedule"), `cat ${bin}/next.json`);
+  executable(
+    join(bin, "team-schedule"),
+    s.scheduleFails ? `echo '${SCHEDULE_ERROR}' >&2\nexit 1` : `cat ${bin}/next.json`,
+  );
   data("org.json", board([]));
   executable(
     join(bin, "gh"),
@@ -192,7 +209,7 @@ export function sources(name) {
   writeFileSync(join(state, "librarian/2026-12-16.json"), "{}");
   return {
     dir,
-    expectedStatus: s.ghFails || s.recordsFail ? 1 : 0,
+    expectedStatus: s.ghFails || s.recordsFail || s.scheduleFails ? 1 : 0,
     env: {
       ...process.env,
       PATH: [bin, process.env.PATH].join(delimiter),

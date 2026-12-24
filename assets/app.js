@@ -422,7 +422,8 @@
       }
     });
     events.addEventListener("error", () => {
-      setConn("disconnected", "The event stream was lost.");
+      const known = state.conn === "disconnected" ? state.why : "";
+      setConn("disconnected", known || "The event stream was lost.");
       if (events.readyState === EventSource.CLOSED) setTimeout(connect, RETRY_MS);
     });
   }

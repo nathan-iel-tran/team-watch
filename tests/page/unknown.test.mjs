@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { launch, open } from "./browser.mjs";
 import { Fake } from "./fake.mjs";
-import { once } from "./fixtures.mjs";
+import { once, SCHEDULE_ERROR, TICK_REASON } from "./fixtures.mjs";
 
 let browser;
 before(async () => {
@@ -41,9 +41,33 @@ describe("unknown values are never drawn as known ones", () => {
       assert.equal(await text(page, '[data-station="review"] .caption'), "CI ? · review ?");
       assert.equal(await text(page, '[data-meta="tick"]'), "next tick ?");
       assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
+      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), "tick time unknown");
       assert.equal(await text(page, '[data-station="chief_answer"] .note'), "? answered today");
       assert.equal(await text(page, '[data-foot="today"]'), "Today 1 shipped · 1 failed · ? answered");
       assert.match(await text(page, '[data-station="librarian"] .note'), /last \?$/);
+    });
+  });
+
+  it("says why the next tick is unknown under the question mark", async () => {
+    const model = once("tick-unknown");
+    assert.equal(model.header.next_tick, null);
+    assert.equal(model.header.next_tick_reason, TICK_REASON);
+    await served(model, "manual", async (page) => {
+      await live(page);
+      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
+      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), TICK_REASON);
+    });
+  });
+
+  it("shows the schedule's own error there when the tick has no reason", async () => {
+    const model = once("schedule-down");
+    assert.equal(model.header.next_tick, null);
+    assert.equal(model.header.next_tick_reason, null);
+    assert.ok(model.sources.schedule.error.includes(SCHEDULE_ERROR), model.sources.schedule.error);
+    await served(model, "manual", async (page) => {
+      await live(page);
+      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
+      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), model.sources.schedule.error);
     });
   });
 
@@ -114,6 +138,22 @@ describe("a stream that never speaks", () => {
         assert.equal(await page.getAttribute("[data-conn]", "data-conn"), "connecting");
         await page.clock.fastForward(12000);
         await page.waitForSelector('[data-conn="disconnected"]');
+        assert.match(await text(page, "#notes"), /event stream went silent/);
+      },
+      { fakeClock: true },
+    );
+  });
+
+  it("keeps the reason it went silent when the retry is refused at once", async () => {
+    await served(
+      once("healthy"),
+      "silent",
+      async (page, fake) => {
+        await live(page);
+        fake.mode = "refuse";
+        await page.clock.fastForward(32000);
+        await page.waitForSelector('[data-conn="disconnected"]');
+        await page.waitForTimeout(500);
         assert.match(await text(page, "#notes"), /event stream went silent/);
       },
       { fakeClock: true },

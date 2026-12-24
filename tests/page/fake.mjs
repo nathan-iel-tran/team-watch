@@ -17,6 +17,7 @@ export class Fake {
     this.mode = mode;
     this.model = JSON.stringify(model);
     this.streams = new Set();
+    this.timers = new Set();
     this.sockets = new Set();
     this.server = createServer((req, res) => this.handle(req, res));
     this.server.on("connection", (s) => (this.sockets.add(s), s.on("close", () => this.sockets.delete(s))));
@@ -34,7 +35,14 @@ export class Fake {
       res.write(`event: model\ndata: ${this.model}\n\n`);
       this.streams.add(res);
       res.on("close", () => this.streams.delete(res));
-      if (this.mode === "healthy") this.timer = setInterval(() => res.write(`event: model\ndata: ${this.model}\n\n`), 1000);
+      if (this.mode === "healthy") {
+        const timer = setInterval(() => res.write(`event: model\ndata: ${this.model}\n\n`), 1000);
+        this.timers.add(timer);
+        res.on("close", () => {
+          clearInterval(timer);
+          this.timers.delete(timer);
+        });
+      }
     } else {
       const file = path === "/" ? "index.html" : path.slice(1);
       try {
@@ -56,7 +64,8 @@ export class Fake {
   }
 
   async stop() {
-    clearInterval(this.timer);
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers.clear();
     for (const s of this.sockets) s.destroy();
     await new Promise((done) => this.server.close(done));
   }

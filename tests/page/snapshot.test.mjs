@@ -8,8 +8,10 @@ const exits = {
   empty: 0,
   hostile: 0,
   truncated: 0,
+  "tick-unknown": 0,
   "github-down": 1,
   "records-down": 1,
+  "schedule-down": 1,
 };
 
 describe("snapshot exit status", () => {
