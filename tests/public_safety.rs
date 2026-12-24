@@ -237,3 +237,22 @@ fn repo_design_refs_and_tracked_files_are_clean() {
     let (ok, out) = result(out);
     assert!(ok, "{out}");
 }
+
+#[test]
+fn bare_slug_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-slug",
+        "fixtures.mjs",
+        &format!(r#"export const repo = "{c}/widgets";"#),
+    );
+}
+
+#[test]
+fn mime_types_and_paths_in_js_are_not_slugs() {
+    assert_clean(
+        "mime-mjs",
+        "types.mjs",
+        r#"export const t = ["text/html", "application/json", "../..", "Australia/Sydney"];"#,
+    );
+}

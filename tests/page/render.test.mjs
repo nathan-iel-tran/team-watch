@@ -116,10 +116,11 @@ describe("empty snapshot", () => {
 });
 
 describe("GitHub down snapshot", () => {
-  const { url, status } = snapshot("github-down");
+  const { url, status, stderr } = snapshot("github-down");
 
-  it("exits 1 but still writes the file", () => {
+  it("exits 1, names the failed source on stderr and still writes the file", () => {
     assert.equal(status, 1);
+    assert.match(stderr, /source failed, github: .*HTTP 502/);
   });
 
   it("marks GitHub stations with ? and keeps record stations", async () => {
@@ -229,14 +230,19 @@ describe("phone width", () => {
     assert.equal(nodes.length, 5);
     for (let i = 1; i < nodes.length; i++) assert.ok(nodes[i].top > nodes[i - 1].top + 20, "stacked");
     assert.equal(new Set(nodes.map((n) => Math.round(n.left))).size, 1, "one column");
-    for (const label of await page.$$('[data-station] .label')) {
-      const box = await label.boundingBox();
-      if (!box) continue;
-      assert.ok(box.x >= 0 && box.x + box.width <= 390, "label inside viewport");
+    const labels = await page.$$eval("[data-station] .label", (els) =>
+      els.map((e) => ({ text: e.textContent, ...e.getBoundingClientRect().toJSON() })),
+    );
+    assert.equal(labels.length, 9);
+    for (const box of labels) {
+      assert.ok(box.width > 0 && box.height > 0, `${box.text} is drawn`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, `${box.text} inside viewport`);
     }
-    for (const sel of ["[data-job]", ".more"]) {
-      for (const box of await Promise.all((await page.$$(sel)).map((h) => h.boundingBox()))) {
-        assert.ok(box.height >= 44, `${sel} ${box.height}px`);
+    for (const [sel, least] of [["[data-job]", 8], [".more", 1]]) {
+      const boxes = await Promise.all((await page.$$(sel)).map((h) => h.boundingBox()));
+      assert.ok(boxes.length >= least, `${sel}: ${boxes.length} found`);
+      for (const box of boxes) {
+        assert.ok(box && box.height >= 44, `${sel} ${box?.height}px`);
       }
     }
     await context.close();

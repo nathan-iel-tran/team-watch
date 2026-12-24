@@ -43,6 +43,21 @@ impl Model {
         let s = &self.sources;
         s.local.ok && s.github.ok && s.schedule.ok && s.scope.ok
     }
+
+    /// One `name: error` line per failed source.
+    pub fn failed_sources(&self) -> Vec<String> {
+        let s = &self.sources;
+        [
+            ("local", &s.local),
+            ("github", &s.github),
+            ("schedule", &s.schedule),
+            ("scope", &s.scope),
+        ]
+        .into_iter()
+        .filter(|(_, source)| !source.ok)
+        .map(|(name, source)| format!("{name}: {}", source.error.as_deref().unwrap_or("failed")))
+        .collect()
+    }
 }
 
 #[derive(Debug, Serialize)]

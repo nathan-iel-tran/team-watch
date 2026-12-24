@@ -67,32 +67,43 @@ fn inline_fonts(css: &str) -> String {
 
 /// One self-contained HTML file: the page, its CSS, JS and fonts inlined, the model embedded, no event stream.
 pub fn snapshot(model_json: &str) -> Result<String, String> {
+    snapshot_of(INDEX, APP_CSS, APP_JS, model_json)
+}
+
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// `snapshot` over explicit assets. Line endings are normalised to LF first, because a browser hashes
+/// inline script and style text after its own CRLF normalisation.
+pub fn snapshot_of(index: &str, css: &str, js: &str, model_json: &str) -> Result<String, String> {
+    let (index, css, js) = (lf(index), lf(css), lf(js));
     for marker in [STYLE_LINK, SCRIPT_TAG, ICON_HREF] {
-        if !INDEX.contains(marker) {
+        if !index.contains(marker) {
             return Err(format!("index.html lacks {marker}"));
         }
     }
-    if APP_JS.contains("</script") || APP_CSS.contains("</style") {
+    if js.contains("</script") || css.contains("</style") {
         return Err("app.js or app.css would end its own inline tag".to_owned());
     }
-    let style = inline_fonts(APP_CSS);
+    let style = inline_fonts(&css);
     let csp = format!(
         "default-src 'none'; script-src {}; style-src {}; font-src data:; img-src data:; base-uri 'none'; form-action 'none'",
-        hash(APP_JS),
+        hash(&js),
         hash(&style)
     );
     let head = format!(
         "<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n<style>{style}</style>"
     );
     let body = format!(
-        "<script type=\"application/json\" id=\"model-data\">{}</script>\n<script>{APP_JS}</script>",
+        "<script type=\"application/json\" id=\"model-data\">{}</script>\n<script>{js}</script>",
         escape_json(model_json)
     );
     let icon = format!(
         "href=\"data:image/svg+xml;base64,{}\"",
         STANDARD.encode(ICON)
     );
-    Ok(INDEX
+    Ok(index
         .replace(STYLE_LINK, &head)
         .replace(SCRIPT_TAG, &body)
         .replace(ICON_HREF, &icon))

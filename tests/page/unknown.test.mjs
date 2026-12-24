@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { launch, open } from "./browser.mjs";
+import { Fake } from "./fake.mjs";
+import { once } from "./fixtures.mjs";
+
+let browser;
+before(async () => {
+  browser = await launch();
+});
+after(async () => {
+  await browser.close();
+});
+
+async function served(model, mode, body, options) {
+  const fake = new Fake(mode, model);
+  const port = await fake.listen();
+  const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, options);
+  try {
+    await body(page, fake);
+  } finally {
+    await context.close();
+    await fake.stop();
+  }
+}
+
+const live = (page) => page.waitForSelector('[data-conn="live"]');
+const text = (page, selector) => page.textContent(selector);
+
+describe("unknown values are never drawn as known ones", () => {
+  it("shows unknown review, CI, answered count, tick time and librarian date as ?", async () => {
+    const model = once("healthy");
+    model.stations.review.jobs[0].ci = "unknown";
+    model.stations.review.jobs[0].reviewed = null;
+    model.header.next_tick = null;
+    model.header.next_tick_reason = null;
+    model.today.answered = null;
+    model.stations.librarian = { state: "unknown", error: "no librarian record", last: "2026-12-16" };
+    await served(model, "manual", async (page) => {
+      await live(page);
+      assert.equal(await text(page, '[data-station="review"] .caption'), "CI ? · review ?");
+      assert.equal(await text(page, '[data-meta="tick"]'), "next tick ?");
+      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
+      assert.equal(await text(page, '[data-station="chief_answer"] .note'), "? answered today");
+      assert.equal(await text(page, '[data-foot="today"]'), "Today 1 shipped · 1 failed · ? answered");
+      assert.match(await text(page, '[data-station="librarian"] .note'), /last \?$/);
+    });
+  });
+
+  it("shows known review and CI states in words", async () => {
+    const model = once("healthy");
+    model.stations.review.jobs[0].ci = "success";
+    model.stations.review.jobs[0].reviewed = false;
+    await served(model, "manual", async (page) => {
+      await live(page);
+      assert.equal(await text(page, '[data-station="review"] .caption'), "CI passed · not reviewed");
+    });
+  });
+
+  it("says GitHub is failing when it has a last good time but the latest fetch failed", async () => {
+    const model = once("healthy");
+    model.sources.github = { ok: false, error: "HTTP 502", at: model.now };
+    await served(model, "manual", async (page) => {
+      await live(page);
+      assert.match(await text(page, '[data-meta="github"]'), /failing$/);
+    });
+  });
+
+  it("shows an unknown engineer run time as ? and never ticks it", async () => {
+    const model = once("healthy");
+    model.stations.engineers.slots[0].elapsed_s = null;
+    await served(
+      model,
+      "manual",
+      async (page) => {
+        await live(page);
+        assert.equal(await text(page, ".card .elapsed"), "?");
+        await page.clock.fastForward(20000);
+        assert.equal(await text(page, ".card .elapsed"), "?");
+      },
+      { fakeClock: true },
+    );
+  });
+
+  it("wraps source errors in full instead of cutting them off", async () => {
+    const model = once("github-down");
+    model.sources.github.error = "x".repeat(400);
+    await served(model, "manual", async (page) => {
+      await live(page);
+      const line = await page.$eval("#notes .source", (n) => [n.scrollWidth, n.clientWidth, n.scrollHeight, n.clientHeight]);
+      assert.ok(line[0] <= line[1] && line[2] <= line[3], `note is clipped ${line}`);
+    }, { width: 390, height: 844 });
+  });
+
+  it("rebuilds the notes only when their text changes", async () => {
+    const model = once("github-down");
+    await served(model, "manual", async (page, fake) => {
+      await live(page);
+      await page.$eval("#notes .source", (n) => (n.dataset.mark = "same node"));
+      fake.send(model);
+      await page.waitForTimeout(300);
+      assert.equal(await page.$eval("#notes .source", (n) => n.dataset.mark), "same node");
+    });
+  });
+});
+
+describe("a stream that never speaks", () => {
+  it("says so after 30 s instead of staying connecting", async () => {
+    await served(
+      once("healthy"),
+      "hang",
+      async (page) => {
+        await page.clock.fastForward(20000);
+        assert.equal(await page.getAttribute("[data-conn]", "data-conn"), "connecting");
+        await page.clock.fastForward(12000);
+        await page.waitForSelector('[data-conn="disconnected"]');
+        assert.match(await text(page, "#notes"), /event stream went silent/);
+      },
+      { fakeClock: true },
+    );
+  });
+
+  it("keeps retrying a refused stream and goes live when it answers", async () => {
+    await served(
+      once("healthy"),
+      "refuse",
+      async (page, fake) => {
+        await page.waitForSelector('[data-conn="disconnected"]');
+        fake.mode = "manual";
+        await page.clock.fastForward(4000);
+        await page.waitForSelector('[data-conn="live"]');
+      },
+      { fakeClock: true },
+    );
+  });
+
+  it("does not call a live stream silent at 28 s", async () => {
+    await served(
+      once("healthy"),
+      "silent",
+      async (page, fake) => {
+        await live(page);
+        fake.mode = "hang";
+        await page.clock.fastForward(28000);
+        assert.equal(await page.getAttribute("[data-conn]", "data-conn"), "live");
+        await page.clock.fastForward(4000);
+        await page.waitForSelector('[data-conn="disconnected"]');
+      },
+      { fakeClock: true },
+    );
+  });
+
+  it("freezes every clock while disconnected", async () => {
+    await served(
+      once("healthy"),
+      "silent",
+      async (page, fake) => {
+        await live(page);
+        fake.mode = "hang";
+        await page.clock.fastForward(40000);
+        await page.waitForSelector('[data-conn="disconnected"]');
+        const read = () =>
+          page.$$eval("[data-elapsed], [data-countdown], [data-ago]", (els) => els.map((e) => e.textContent));
+        const before = await read();
+        assert.ok(before.length >= 3, `clocks found: ${before}`);
+        await page.clock.fastForward(60000);
+        assert.deepEqual(await read(), before);
+      },
+      { fakeClock: true },
+    );
+  });
+});

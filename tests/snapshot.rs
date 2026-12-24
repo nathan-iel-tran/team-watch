@@ -72,3 +72,29 @@ fn it_is_self_contained() {
     assert_eq!(html.matches("data:font/woff2;base64,").count(), 5);
     assert!(html.contains("data:image/svg+xml;base64,"));
 }
+
+#[test]
+fn a_crlf_checkout_still_hashes_what_the_browser_reads() {
+    let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+    let html = page::snapshot_of(
+        &crlf(page::INDEX),
+        &crlf(page::APP_CSS),
+        &crlf(page::APP_JS),
+        "{}",
+    )
+    .unwrap();
+    assert!(!html.contains('\r'), "line endings are normalised");
+    let meta = between(
+        &html,
+        "http-equiv=\"Content-Security-Policy\" content=\"",
+        "\"",
+    );
+    assert!(meta.contains(&format!(
+        "script-src {};",
+        hash(between(&html, "<script>", "</script>"))
+    )));
+    assert!(meta.contains(&format!(
+        "style-src {};",
+        hash(between(&html, "<style>", "</style>"))
+    )));
+}

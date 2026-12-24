@@ -3,6 +3,7 @@ set -u
 allowed='example-owner|example-org|\{[a-z_]+\}'
 upstream='gitleaks|rust-lang|rsms'
 slug='[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+not_slugs='text/(html|javascript|css|event-stream)|application/(json|octet-stream)|font/woff2|image/svg\+xml|\.\.?/[a-z.]+|\./[a-z.]+|Australia/Sydney|librarian/[0-9-]+\.json'
 status=0
 files=()
 
@@ -64,8 +65,8 @@ check_keyed() {
 
 check_bare_slugs() {
   local file=$1 hits line
-  case "$file" in *.rs | *.sh | *.toml | *.lock | *.mjs | *.js | package-lock.json) return ;; esac
-  hits=$(grep -nEo "\"$slug\"" "$file" | grep -vE "\"($allowed)/" || true)
+  case "$file" in *.rs | *.sh | *.toml | *.lock | package-lock.json) return ;; esac
+  hits=$(grep -nEo "\"$slug\"" "$file" | grep -vE "\"($allowed)/|\"($not_slugs)\"" || true)
   [ -z "$hits" ] && return
   while IFS= read -r line; do report "$file" "$line" 'owner/repo string'; done <<<"$hits"
 }

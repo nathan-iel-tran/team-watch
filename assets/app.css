@@ -98,7 +98,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 .notes:empty { display: none; }
 .notes { display: flex; flex-direction: column; gap: 4px; padding: 8px 22px; border-bottom: 1px solid var(--rule); color: var(--sec); font-size: 12px; }
-.note-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-line { overflow-wrap: anywhere; }
 .note-line.conn { color: var(--ink); font-weight: 500; }
 
 .body { display: flex; flex: 1; min-height: 0; }

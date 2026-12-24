@@ -64,6 +64,9 @@ fn snapshot(file: &Path) -> Result<bool, String> {
     let json = serde_json::to_string(&model).map_err(|e| format!("model: {e}"))?;
     let html = page::snapshot(&json)?;
     std::fs::write(file, html).map_err(|e| format!("{}: {e}", file.display()))?;
+    for line in model.failed_sources() {
+        eprintln!("team-watch: source failed, {line}");
+    }
     Ok(model.sources_ok())
 }
 

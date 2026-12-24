@@ -58,7 +58,8 @@
 
   function formatTime(ms) {
     const d = new Date(ms);
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    return d.toDateString() === new Date().toDateString() ? time : `${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`;
   }
 
   function repoOf(name) {
@@ -103,7 +104,8 @@
     } else {
       if (typeof slot.step === "string") run.append(el("span", "step", `${slot.step} · `));
       const elapsed = el("span", "elapsed");
-      elapsed.dataset.elapsed = String(slot.elapsed_s ?? 0);
+      if (typeof slot.elapsed_s === "number") elapsed.dataset.elapsed = String(slot.elapsed_s);
+      else elapsed.textContent = "?";
       run.append(elapsed);
     }
     card.append(who, run);
@@ -129,6 +131,7 @@
     if (st.state === "ok") return;
     const mark = el("span", "unknown-mark", "?");
     mark.title = st.error ?? "unknown";
+    mark.setAttribute("aria-label", `unknown: ${st.error ?? "no reason given"}`);
     head.append(mark);
     if (count > 0) head.append(el("span", "count", `≥${count}`));
   }
@@ -265,13 +268,11 @@
       const who = owners && owners.length ? ` for ${owners.join(", ")}` : "";
       notes.push(["cut", `The list may be cut off${who}: a search or the repo scope hit its limit.`]);
     }
-    $("#notes").replaceChildren(
-      ...notes.map(([kind, text]) => {
-        const note = el("p", `note-line ${kind}`, text);
-        note.title = text;
-        return note;
-      }),
-    );
+    const box = $("#notes");
+    const key = JSON.stringify(notes);
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.replaceChildren(...notes.map(([kind, text]) => el("p", `note-line ${kind}`, text)));
   }
 
   function paintFooter(model) {
@@ -428,6 +429,7 @@
 
   async function confirmSilence() {
     link.checking = true;
+    const startedAt = Date.now();
     let why;
     try {
       const reply = await fetch("/model", { cache: "no-store", signal: AbortSignal.timeout(CHECK_MS) });
@@ -436,15 +438,16 @@
       why = `team-watch cannot be reached (${error.message}).`;
     }
     link.checking = false;
+    if (state.receivedAt > startedAt) return;
     setConn("disconnected", why);
     connect();
   }
 
   function watchLink() {
-    const idle = Date.now() - (state.conn === "live" ? state.receivedAt : link.attemptedAt);
-    if (idle > STALE_MS && !link.checking) {
-      if (state.conn === "live") confirmSilence();
-      else connect();
+    const heard = state.conn === "live" ? state.receivedAt : link.attemptedAt;
+    if (Date.now() - heard > STALE_MS && !link.checking) {
+      if (state.conn === "disconnected") connect();
+      else confirmSilence();
     }
     paintTicks();
   }

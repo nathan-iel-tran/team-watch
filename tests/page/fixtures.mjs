@@ -210,7 +210,7 @@ export function snapshot(name) {
   if (run.status !== 0 && run.status !== 1) {
     throw new Error(`--snapshot exited ${run.status}: ${run.stderr}`);
   }
-  return { file, url: `file://${file}`, status: run.status };
+  return { file, url: `file://${file}`, status: run.status, stderr: run.stderr };
 }
 
 export function once(name) {
