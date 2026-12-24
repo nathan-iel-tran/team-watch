@@ -3,7 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { launch, open, settled } from "./browser.mjs";
 import { measureText } from "./contrast.mjs";
 import { Fake } from "./fake.mjs";
-import { once } from "./fixtures.mjs";
+import { once, snapshot } from "./fixtures.mjs";
 
 let browser;
 before(async () => {
@@ -32,6 +32,36 @@ describe("the contrast measure", () => {
     assert.equal(got.plain.need, 4.5);
     assert.equal(got.large.need, 3);
   });
+});
+
+describe("the filtered state", () => {
+  const viewports = [
+    { width: 1280, height: 800 },
+    { width: 390, height: 844 },
+  ];
+
+  for (const scheme of ["dark", "light"]) {
+    for (const viewport of viewports) {
+      it(`keeps every text element at AA contrast while a repo filter dims jobs (${scheme}, ${viewport.width}px)`, async () => {
+        const failures = [];
+        for (const name of ["healthy", "busy", "github-down"]) {
+          const { page, context } = await open(browser, snapshot(name).url, { ...viewport, scheme });
+          await page.keyboard.press("/");
+          await page.keyboard.type("web");
+          await page.keyboard.press("Enter");
+          assert.ok((await page.$$eval('[data-dim="true"]', (e) => e.length)) > 0, `${name}: nothing is dimmed`);
+          await settled(page);
+          const measured = await page.evaluate(measureText);
+          await context.close();
+          assert.ok(measured.length > 25, `${name}: only ${measured.length} text elements measured`);
+          for (const m of measured) {
+            if (m.ratio < m.need) failures.push(`${name}: ${m.where} "${m.text}" ${m.ratio.toFixed(2)}:1, needs ${m.need}:1`);
+          }
+        }
+        assert.deepEqual(failures, []);
+      });
+    }
+  }
 });
 
 describe("the disconnected state", () => {

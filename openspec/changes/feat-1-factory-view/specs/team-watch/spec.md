@@ -82,6 +82,10 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **WHEN** the page is disconnected, in the dark or the light theme, at desktop width or 390 px
 - **THEN** every text element measures at least 4.5:1 (3:1 for text of 24 px and up) once its opacity and its real background are applied, and the frozen look comes from dimmed lines, nodes and dots and quieter text colours, not from fading the text
 
+#### Scenario: Filtered text stays readable
+- **WHEN** a repo filter dims the jobs of other repos, in the dark or the light theme, at desktop width or 390 px
+- **THEN** every text element still measures at least 4.5:1, because a dimmed job drops its fill, border and dot and takes a quieter text colour instead of fading with opacity
+
 ### Requirement: Refresh and honest unknowns
 The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and schedule every 60 seconds. The model SHALL carry the time of the last good GitHub data and each source's error. When a source fails, the stations that depend on it SHALL have state `unknown` with the error and the page SHALL show them as `?`; no station SHALL be shown empty because of an error.
 

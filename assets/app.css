@@ -30,6 +30,7 @@
   --frozen-ink: #a19c96;
   --frozen-text: #938e88;
   --frozen-shu: #c98670;
+  --dim: var(--frozen-text);
   --mono: "IBM Plex Mono", ui-monospace, monospace;
   --sans: Inter, system-ui, sans-serif;
 }
@@ -133,8 +134,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row:hover { background: var(--surface); }
 .row .row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sec); }
 .keys dt { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+[data-job][data-dim="true"] { color: var(--dim); background: transparent; border-color: var(--rule); }
+[data-job][data-dim="true"] .run { color: var(--dim); }
+[data-job][data-dim="true"] .dot { opacity: 0.35; }
 .pill[data-selected="true"], .card[data-selected="true"] { border-color: var(--tetsu); }
-[data-job][data-dim="true"] { opacity: 0.35; }
 #filter { flex: 0 1 220px; min-width: 0; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
 #filter:focus-visible { outline-offset: 0; border-color: var(--tetsu); }
 
