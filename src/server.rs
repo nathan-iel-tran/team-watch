@@ -1,5 +1,6 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -281,6 +282,9 @@ fn read_head(stream: &mut TcpStream, within: Duration) -> Result<Vec<u8>, Early>
     let mut chunk = [0u8; 1024];
     loop {
         if let Some(end) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            if end + 4 > MAX_HEAD {
+                return Err(Early::Refuse(bad_reply("request head too large")));
+            }
             head.truncate(end);
             return Ok(head);
         }
@@ -417,6 +421,7 @@ struct Context {
     streams: Arc<Gate>,
     refusals: Arc<Gate>,
     failure: Mutex<Option<String>>,
+    accept_ended: AtomicBool,
 }
 
 impl Context {
@@ -551,7 +556,8 @@ fn out_of_resources(error: &io::Error) -> bool {
 
 /// Answers 503 off the accept thread, with the same lingering discard as every other
 /// response so the client sees the answer and not a reset (Windows drops the answer on a
-/// reset). Beyond `MAX_REFUSALS` in flight the connection is only closed.
+/// reset). Beyond `MAX_REFUSALS` in flight the 503 is written on the accept thread, within
+/// `REFUSAL_DEADLINE` and without the lingering discard, so that client may see a reset.
 fn refuse(context: &Arc<Context>, mut stream: TcpStream) {
     let refusal = Reply::text(503, "too many connections");
     let Some(permit) = context.refusals.acquire() else {
@@ -581,6 +587,11 @@ fn admit(context: &Arc<Context>, stream: TcpStream) {
 }
 
 fn accept_loop(mut incoming: impl Incoming, context: &Arc<Context>) {
+    accept_until_stopped(&mut incoming, context);
+    context.accept_ended.store(true, Ordering::SeqCst);
+}
+
+fn accept_until_stopped(incoming: &mut impl Incoming, context: &Arc<Context>) {
     while !context.shared.is_stopped() {
         match incoming.accept() {
             Ok(stream) if context.shared.is_stopped() => return close(&stream),
@@ -630,6 +641,7 @@ impl Server {
             config,
             port,
             failure: Mutex::new(None),
+            accept_ended: AtomicBool::new(false),
         });
         let accept = {
             let context = Arc::clone(&context);
@@ -675,7 +687,9 @@ impl Server {
     pub fn stop(self) {
         self.context.shared.stop();
         if let Err(e) = TcpStream::connect(("127.0.0.1", self.port)) {
-            eprintln!("team-watch: waking the accept thread: {e}");
+            if !self.context.accept_ended.load(Ordering::SeqCst) {
+                eprintln!("team-watch: waking the accept thread: {e}");
+            }
         }
         if self.accept.join().is_err() {
             eprintln!("team-watch: the accept thread had panicked");

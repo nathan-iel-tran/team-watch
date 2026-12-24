@@ -262,9 +262,15 @@ fn the_placeholder_page_has_no_inline_script_or_style() {
     assert!(!page.contains("style="));
     assert!(!page.contains("<style"));
     assert!(!page.contains("onclick"));
-    assert!(page
-        .matches("<script")
-        .all(|_| page.contains("src=\"/app.js\"")));
+    let tags: Vec<&str> = page
+        .split("<script")
+        .skip(1)
+        .map(|rest| rest.split('>').next().unwrap_or_default())
+        .collect();
+    assert!(!tags.is_empty());
+    for tag in tags {
+        assert!(tag.contains("src=\"/app.js\""), "{tag:?}");
+    }
     assert!(!page.contains("<script>"));
 }
 
@@ -674,6 +680,44 @@ fn malformed_requests_are_400_with_the_security_headers_and_a_closed_connection(
 }
 
 #[test]
+fn a_head_over_the_limit_is_400_however_its_bytes_arrive() {
+    let run = start();
+    let port = run.port;
+    let filler = "x".repeat(server::MAX_HEAD + 300);
+    let head = format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-A: {filler}\r\n\r\n");
+    let (first, rest) = head.as_bytes().split_at(server::MAX_HEAD - 100);
+    let mut writer = connect(port);
+    let reader = writer.try_clone().unwrap();
+    writer.write_all(first).unwrap();
+    thread::sleep(Duration::from_millis(150));
+    let _ = writer.write_all(rest);
+    let mut reader = BufReader::new(reader);
+    let mut reply = read_head(&mut reader);
+    reader.read_to_string(&mut reply.body).unwrap();
+    assert_eq!(reply.status, 400);
+    reply.assert_hardened("long head in pieces");
+}
+
+#[test]
+fn a_head_of_exactly_the_limit_is_served() {
+    let run = start();
+    let port = run.port;
+    let prefix = format!("GET /model HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-A: ");
+    let filler = "x".repeat(server::MAX_HEAD - prefix.len() - 4);
+    let head = format!("{prefix}{filler}\r\n\r\n");
+    assert_eq!(head.len(), server::MAX_HEAD);
+    let (first, rest) = head.as_bytes().split_at(server::MAX_HEAD - 100);
+    let mut writer = connect(port);
+    let reader = writer.try_clone().unwrap();
+    writer.write_all(first).unwrap();
+    thread::sleep(Duration::from_millis(150));
+    writer.write_all(rest).unwrap();
+    let mut reader = BufReader::new(reader);
+    let reply = read_head(&mut reader);
+    assert_eq!(reply.status, 200);
+}
+
+#[test]
 fn a_huge_announced_body_is_never_read_or_allocated() {
     let run = start();
     let port = run.port;
@@ -746,17 +790,38 @@ fn a_client_that_trickles_its_head_is_cut_off_at_the_total_deadline() {
     let mut config = config();
     config.head_deadline = Duration::from_millis(200);
     let run = start_with(config);
-    let mut stream = connect(run.port);
-    stream.write_all(b"GET /model HTTP/1.1\r\n").unwrap();
-    let mut cut = false;
-    for _ in 0..2000 {
+    let mut writer = connect(run.port);
+    let mut reader = writer.try_clone().unwrap();
+    let answer = thread::spawn(move || {
+        let mut got = Vec::new();
+        let _ = reader.read_to_end(&mut got);
+        got
+    });
+    writer.write_all(b"GET /model HTTP/1.1\r\n").unwrap();
+    let started = Instant::now();
+    let mut written = 0;
+    while written < 2 * server::MAX_HEAD && started.elapsed() < Duration::from_secs(15) {
         thread::sleep(Duration::from_millis(5));
-        if stream.write_all(b"X: y\r\n").is_err() {
-            cut = true;
+        if answer.is_finished() || writer.write_all(b"X: y\r\n").is_err() {
             break;
         }
+        written += 6;
     }
-    assert!(cut);
+    let elapsed = started.elapsed();
+    let got = answer.join().unwrap();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "{elapsed:?} and {written} bytes before the cut-off"
+    );
+    assert!(
+        written < server::MAX_HEAD / 4,
+        "{written} bytes before the cut-off, {elapsed:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&got).starts_with("HTTP/1.1 408"),
+        "{:?}",
+        String::from_utf8_lossy(&got)
+    );
 }
 
 #[test]
@@ -942,6 +1007,41 @@ fn a_listener_failure_stops_the_program_and_is_reported() {
     assert!(error.contains("listener is gone"), "{error}");
     assert!(shared.is_stopped());
     server.stop();
+}
+
+#[test]
+fn a_listener_that_failed_is_stopped_quietly() {
+    let closed = server::bind(0).unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let shared = Shared::new();
+    let broken = Broken(Some(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "listener is gone",
+    )));
+    let server = Server::start_with(broken, port, &shared, config());
+    assert!(server.wait().is_err());
+    server.stop();
+}
+
+#[test]
+fn stopping_after_a_listener_failure_prints_no_wake_up_error() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_listener_that_failed_is_stopped_quietly",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    assert!(!stderr.contains("waking the accept thread"), "{stderr}");
 }
 
 #[cfg(unix)]

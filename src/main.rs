@@ -98,8 +98,10 @@ fn serve(cli: &Cli) -> Result<(), String> {
     let served = server.wait();
     shared.stop();
     server.stop();
-    collectors.join()?;
-    served
+    match (served, collectors.join()) {
+        (Err(listener), Err(collectors)) => Err(format!("{listener}; {collectors}")),
+        (served, joined) => served.and(joined),
+    }
 }
 
 fn main() -> ExitCode {
