@@ -1163,3 +1163,70 @@ fn reviewed_is_null_unless_the_open_pr_labels_are_known() {
     assert_eq!(m.stations.shipped.jobs[0].reviewed, None);
     assert_eq!(m.stations.handoff.jobs[0].reviewed, Some(false));
 }
+
+#[test]
+fn a_failed_config_keeps_the_issue_jobs_of_a_good_board_at_unknown_stations() {
+    let mut sources = world(
+        vec![],
+        board(
+            vec![
+                issue("app", 5, &["ready"], "2026-12-10T00:00:00Z"),
+                issue("web", 6, &["needs-human"], "2026-12-11T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.config = Source::failed("config.json: missing");
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.intake), ["app#5"]);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert_eq!(refs(&m.stations.needs_you), ["web#6"]);
+    assert_eq!(m.needs_you_first.unwrap().reference, "example-owner/web#6");
+}
+
+#[test]
+fn an_empty_owner_list_with_a_failed_scope_is_not_a_good_github() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.config = Source::fetched(
+        serde_json::from_value(json!({"owners": []})).unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources.scope = Source::failed("team-status exited 2");
+    sources.boards.clear();
+    let m = build(&sources);
+    assert!(!m.sources.github.ok);
+    assert!(m
+        .sources
+        .github
+        .error
+        .unwrap()
+        .contains("nothing was queried"));
+    assert_eq!(m.stations.intake.state, State::Unknown);
+}
+
+#[test]
+fn an_open_pr_with_no_checks_is_none_and_an_unrecognised_state_is_unknown() {
+    let sources = world(
+        vec![
+            record("web", 1, "pr", json!({"pr": pr_url("web", 10)})),
+            record("web", 2, "pr", json!({"pr": pr_url("web", 20)})),
+        ],
+        board(
+            vec![],
+            vec![
+                open_pr("web", 10, &[], None),
+                open_pr("web", 20, &[], Some("STALE")),
+            ],
+            vec![],
+        ),
+    );
+    let ci: Vec<_> = build(&sources)
+        .stations
+        .review
+        .jobs
+        .iter()
+        .map(|j| j.ci)
+        .collect();
+    assert_eq!(ci, ["none", "unknown"]);
+}

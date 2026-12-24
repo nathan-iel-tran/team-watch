@@ -79,15 +79,19 @@ The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and
 
 #### Scenario: Truncated owner hides records
 - **WHEN** the scope is truncated for an owner and a running record of that owner is therefore dropped
-- **THEN** every station is `unknown` with a reason naming the owner, `header.engineers.busy` and the `today` counts are `null`, and the jobs that were placed still show
+- **THEN** every job station is `unknown` with a reason naming the owner, `header.engineers.busy` and the `today` counts are `null`, and the jobs that were placed still show
 
 #### Scenario: Last good GitHub time is kept
 - **WHEN** an owner's board fetched at 20:58 and the next refresh failed
 - **THEN** `header.github_at` and `sources.github.at` read 20:58, the owner's stations are `unknown` and `sources.github.ok` is false
 
 #### Scenario: Nothing queried
-- **WHEN** `config.json` is unreadable so no owner is known
-- **THEN** `sources.github.ok` is false with a reason naming the config
+- **WHEN** `config.json` is unreadable, or lists no owners and the scope fails, so no owner is known
+- **THEN** `sources.github.ok` is false with a reason naming the config or saying nothing was queried
+
+#### Scenario: Config unreadable, board good
+- **WHEN** `config.json` is unreadable, the scope is good and an owner's board is good
+- **THEN** that board's `ready` issue is at intake, the GitHub stations are `unknown`, and `engineers` is `unknown`
 
 #### Scenario: Reviewed is not guessed
 - **WHEN** a job's PR is merged, or GitHub is down

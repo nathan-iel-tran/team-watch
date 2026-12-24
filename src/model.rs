@@ -491,7 +491,11 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     if let Ok(c) = &config {
         owners.extend(c.owners.iter().map(|o| o.to_lowercase()));
     }
-    let view = github_view(src, scope_repos.as_ref(), &owners);
+    let mut view = github_view(src, scope_repos.as_ref(), &owners);
+    if owners.is_empty() && config.is_ok() {
+        view.unusable
+            .push("no owners known: nothing was queried".into());
+    }
 
     let mut common: Vec<String> = Vec::new();
     if let Err(e) = &scope {
