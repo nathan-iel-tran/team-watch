@@ -78,6 +78,10 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **WHEN** the connection to the server is lost
 - **THEN** the page shows itself as disconnected, not live, and goes live again by itself when the server is back
 
+#### Scenario: Disconnected text stays readable
+- **WHEN** the page is disconnected, in the dark or the light theme, at desktop width or 390 px
+- **THEN** every text element measures at least 4.5:1 (3:1 for text of 24 px and up) once its opacity and its real background are applied, and the frozen look comes from dimmed lines, nodes and dots and text inks chosen to keep 4.5:1, not from fading the text
+
 ### Requirement: Refresh and honest unknowns
 The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and schedule every 60 seconds. The model SHALL carry the time of the last good GitHub data and each source's error. When a source fails, the stations that depend on it SHALL have state `unknown` with the error and the page SHALL show them as `?`; no station SHALL be shown empty because of an error.
 
@@ -194,7 +198,7 @@ A station with more than 5 jobs SHALL show 4 pills and `+<n>`, and activating `+
 - **THEN** intake shows 4 pills and `+5`, and activating it lists 9 jobs
 
 ### Requirement: Interaction and layout
-Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the panel; `o` SHALL open the PR, else the issue, in a new tab; `/` SHALL filter by repo and `Esc` clear it; `?` SHALL list the keys. Every control SHALL be a button or link with visible focus. Below 960 px the panel SHALL become a bottom sheet, and below 600 px the line SHALL run vertically with no horizontal scroll.
+Clicking a job SHALL select it; arrow keys SHALL move the selection in loop order; `Enter` SHALL focus the open panel, whether it shows a job, a list or the keys, from the page, the board or the control the panel is anchored to; `o` SHALL open the PR, else the issue, in a new tab once per key press (a held key does not repeat it); `/` SHALL filter by repo; `Esc` SHALL clear the selection and panel, and a second press the filter, except that inside the filter box `Esc` SHALL clear the filter first and leave the selection and panel; `?` SHALL show or hide the keys (`o`, `/` and `?` also follow the next requirement). Opening a `+<n>` list SHALL clear the selection, and an arrow key that selects a job with no pill SHALL move focus to its `+<n>`. Every control SHALL be a button, link or input with visible focus. Below 960 px the panel SHALL become a bottom sheet; picking a job or `+<n>`, and while the sheet is open moving keyboard focus onto one, SHALL scroll that control above the sheet, and a live update SHALL NOT move the page. Below 600 px the line SHALL run vertically with no horizontal scroll. When the panel closes, keyboard focus SHALL return to the job that opened it (or to its `+<n>` button when the job has no pill), and focus the user has moved to another control SHALL stay where it is. When the control that has focus disappears in an update, focus SHALL move to the panel while it is open, to the `+<n>` of the station a focused job moved behind, or else to the board, and SHALL never be dropped to the document body.
 
 #### Scenario: Detail panel
 - **WHEN** a review job is selected
@@ -203,6 +207,73 @@ Clicking a job SHALL select it; arrow keys SHALL move the selection in loop orde
 #### Scenario: Phone width
 - **WHEN** the snapshot is opened at 390 px wide
 - **THEN** every station label is visible, the page does not scroll sideways and the panel opens as a sheet
+
+#### Scenario: Sheet keeps the tapped job in view
+- **WHEN** any job or `+<n>` is tapped at 390x844 and the sheet opens
+- **THEN** the job, with its caption, is scrolled into view above the sheet and nothing covers it
+
+#### Scenario: Tab keeps the focused job above the sheet
+- **WHEN** the sheet is open at 390x844 or 844x390 and `Tab` or `Shift+Tab` moves focus along the jobs and `+<n>` buttons
+- **THEN** each one that takes focus is scrolled fully above the sheet, never left under it
+
+#### Scenario: Filtered text stays readable
+- **WHEN** a repo filter dims the jobs of other repos, in the dark or the light theme, at desktop width or 390 px
+- **THEN** every text element still measures at least 4.5:1, because a dimmed job loses its fill, takes the quiet rule colour for its border, shows a fainter dot and uses a text colour chosen to keep 4.5:1, instead of fading with opacity
+
+#### Scenario: Filter placeholder stays readable
+- **WHEN** the filter box is open and empty, in the dark or the light theme
+- **THEN** its placeholder measures at least 4.5:1 against the box
+
+#### Scenario: Focus after closing the panel
+- **WHEN** the panel is closed with `Esc` or the Close button while focus is in the panel or nowhere
+- **THEN** focus is on the job that opened it, or on `+<n>` when that job has no pill, and when focus is on another control it is not moved
+
+#### Scenario: Focused job disappears
+- **WHEN** a job has keyboard focus and an update moves it behind a station's `+<n>`, or removes it, with the panel closed
+- **THEN** focus is on that station's `+<n>` in the first case and on the board in the second, and with the panel open it is on the panel
+
+### Requirement: Character key shortcuts
+The single-character shortcuts (`o`, `/` and `?`) SHALL do nothing while keyboard focus is in a text field, a text area, a select or editable content, so typing there is never taken as a command (WCAG 2.1.4). They SHALL also do nothing, leaving the key press to the browser, while the `Single-key shortcuts` setting is off. The setting SHALL be a checkbox in the keys view, on by default, saved in the browser's `localStorage` and read again on load. The keys view SHALL be reachable without a character key, through a visible `Keys` button in the footer that shows and hides it and moves focus into it and shows a pressed state while the keys view is open, so turning the shortcuts off never hides the way back to the setting, and the keys view SHALL mark `o`, `/` and `?` as off while the setting is off. The repo filter SHALL be reachable without a character key too, through a visible `Filter` button beside the `Keys` button that shows the filter box and moves focus into it. Both buttons SHALL be at least 44 px tall below 960 px and SHALL stay visible above an open sheet when they are tapped, clicked or reached with `Tab`. Arrow keys, `Enter` and `Esc` are not character keys and SHALL work whatever the setting is, except in a text field, which keeps its own keys. When the browser refuses to store the setting, the checkbox SHALL still take effect until the page is reloaded and the keys view SHALL say the setting is not saved.
+
+#### Scenario: Typing in the filter box
+- **WHEN** focus is in the repo filter box and `o`, `/` or `?` is typed
+- **THEN** the characters land in the box, no tab opens, no second filter opens and the panel does not change
+
+#### Scenario: Typing in any other field
+- **WHEN** focus is in a text area, a select or editable content and `o`, `/` or `?` is pressed
+- **THEN** no tab opens, the filter box does not open and the panel does not change
+
+#### Scenario: Shortcuts off
+- **WHEN** the setting is off and focus is on the page, the board or a job
+- **THEN** `o` opens no tab, `/` does not open the filter box and `?` does not show the keys, and the arrow keys, `Enter` and `Esc` still work
+
+#### Scenario: Shortcuts on by default
+- **WHEN** the page loads with nothing saved
+- **THEN** `o`, `/` and `?` work from the page, the board or a job
+
+#### Scenario: The setting is kept
+- **WHEN** the setting is turned off and the page is reloaded
+- **THEN** it is still off, and after it is turned on and the page reloaded it is on
+
+#### Scenario: The way back stays open
+- **WHEN** the setting is off and a keyboard user presses `Tab` to the footer's `Keys` button, `Enter`, `Tab` to the checkbox and `Space`
+- **THEN** the keys view is open, the checkbox is checked and `o`, `/` and `?` work again
+
+#### Scenario: Filtering with the shortcuts off
+- **WHEN** the setting is off and the footer's `Filter` button is pressed
+- **THEN** the filter box is shown with focus in it, and typing narrows the jobs to the matching repos
+
+#### Scenario: Footer buttons above the sheet
+- **WHEN** the sheet is open at 390x844 or 844x390 and `Tab` moves focus from the checkbox to the footer's `Filter` and `Keys` buttons, or the `Keys` button is tapped to open the sheet
+- **THEN** the button is scrolled fully above the sheet, never left under it
+
+#### Scenario: Keys button shows it is open
+- **WHEN** the keys view is open
+- **THEN** the `Keys` button has `aria-expanded="true"` and takes the full ink and a thicker underline, and closing the view puts it back
+
+#### Scenario: Storage refused
+- **WHEN** the browser refuses to store the setting
+- **THEN** the checkbox still changes what the keys do until the page is reloaded, and the keys view says the setting is not saved
 
 ### Requirement: One-shot modes
 `--once` SHALL run each collector once, print the model as JSON and exit 0, or 1 when any source failed. `--snapshot <file>` SHALL write one self-contained HTML file holding the page, its assets and the model, needing no server and no network, and exit.

@@ -177,9 +177,15 @@ function scenario(name) {
             alive: true,
             pr: "javascript:alert(1)",
           }),
+          record("example-owner/app", 33, "running", {
+            started: "2026-12-16T20:57:00Z",
+            alive: true,
+            pr: "https://github.com.evil.example/x/y/pull/1",
+          }),
         ],
         issues: [
           issue("example-owner/app", 31, ["claimed:eng"], "2026-12-10T00:00:00Z", "<img src=x onerror=alert(1)>"),
+          issue("example-owner/app", 33, ["claimed:eng"], "2026-12-10T00:00:00Z", "lookalike host"),
           issue("example-owner/app", 32, ["ready"], "2026-12-11T00:00:00Z", "</script><script>alert(1)</script>"),
         ],
         openPrs: [],

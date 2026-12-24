@@ -38,5 +38,5 @@ export async function open(
 
 export async function settled(page) {
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(450);
+  await page.waitForFunction(() => document.getAnimations().length === 0);
 }

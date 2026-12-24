@@ -11,11 +11,62 @@
   const SOURCE_NAMES = { local: "Run records", github: "GitHub", schedule: "Schedule", scope: "Scope" };
   const CI_TEXT = { pending: "CI running", success: "CI passed", failure: "CI failed", none: "no checks", unknown: "CI ?" };
 
+  const MOVE_MS = 400;
+  const SHEET_GAP = 12;
+  const LOOP = ["intake", "dispatch", "engineers", "review", "shipped", "chief_answer", "needs_you", "handoff"];
+  const STATION_LABELS = {
+    intake: "You + chief",
+    dispatch: "Dispatch",
+    engineers: "Engineers",
+    review: "Review",
+    shipped: "Shipped",
+    chief_answer: "Chief answer",
+    needs_you: "Needs you",
+    handoff: "Handoff",
+  };
+  const KEYS = [
+    ["← → ↑ ↓", "move the selection along the loop", false],
+    ["Enter", "focus this panel", false],
+    ["o", "open the PR, else the issue, in a new tab", true],
+    ["/", "filter by repo; Esc in the box clears the filter first", true],
+    ["Esc", "clear the selection and panel, then the filter", false],
+    ["?", "show or hide these keys", true],
+  ];
+  const CHARACTER_KEYS = new Set(["o", "/", "?"]);
+  const NON_TEXT_INPUT = new Set(["button", "checkbox", "color", "file", "image", "radio", "range", "reset", "submit"]);
+  const STORE_KEY = "team-watch.shortcuts";
+  const SHORTCUTS_HINT =
+    "o, / and ? work from anywhere on the page, but not while you type in a field. Turn them off if voice or speech input sends those characters to the page; the Filter and Keys buttons in the footer do the same jobs. Arrows, Enter and Esc stay on.";
+  const NO_TITLE = "Title unavailable";
+  const BOARD_CONTROL =".board [data-job], .board [data-more]";
+  const LINK = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.\.?\/)[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/;
+
   const root = document.querySelector(".app");
   const $ = (selector, scope = document) => scope.querySelector(selector);
   const station = (name) => $(`[data-station="${name}"]`);
+  const resting = (node) => node === document.body || node === $(".board");
 
-  const state = { model: null, receivedAt: 0, frozenAt: 0, conn: "connecting", fault: null, why: "" };
+  const state = {
+    model: null,
+    receivedAt: 0,
+    frozenAt: 0,
+    conn: "connecting",
+    fault: null,
+    why: "",
+    sel: null,
+    view: "overview",
+    helpFrom: "overview",
+    helpOpener: null,
+    shortcuts: true,
+    unsaved: null,
+    list: null,
+    filter: "",
+    shown: null,
+    placed: null,
+    anchor: null,
+  };
+
+  const safeUrl = (url) => (typeof url === "string" && LINK.test(url) ? url : null);
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -74,12 +125,23 @@
     return el("span", repo ? `dot c${repo.colour % HUES}` : "dot");
   }
 
-  function pill(job) {
-    const button = el("button", "pill");
+  const matchesFilter = (job) => !state.filter || job.repo.toLowerCase().includes(state.filter);
+
+  function jobButton(className, job) {
+    const button = el("button", className);
     button.type = "button";
     button.dataset.job = jobKey(job);
     button.dataset.repo = job.repo;
     button.title = [`${job.repo}#${job.issue}`, job.title].filter(Boolean).join(" ");
+    const selected = jobKey(job) === state.sel;
+    button.setAttribute("aria-pressed", String(selected));
+    if (selected) button.dataset.selected = "true";
+    if (!matchesFilter(job)) button.dataset.dim = "true";
+    return button;
+  }
+
+  function pill(job) {
+    const button = jobButton("pill", job);
     button.append(dot(job.repo), el("span", "ref", `#${job.issue}`), el("span", "short", shortName(job.repo)));
     return button;
   }
@@ -89,13 +151,16 @@
     return el("span", "caption", `${CI_TEXT[job.ci] ?? CI_TEXT.unknown} · ${review}`);
   }
 
+  function elapsedOf(slot) {
+    const elapsed = el("span", "elapsed");
+    if (typeof slot.elapsed_s === "number") elapsed.dataset.elapsed = String(slot.elapsed_s);
+    else elapsed.textContent = "?";
+    return elapsed;
+  }
+
   function engineerCard(slot) {
     const job = slot.job;
-    const card = el("button", "card");
-    card.type = "button";
-    card.dataset.job = jobKey(job);
-    card.dataset.repo = job.repo;
-    card.title = [`${job.repo}#${job.issue}`, job.title].filter(Boolean).join(" ");
+    const card = jobButton("card", job);
     const who = el("span", "who");
     who.append(dot(job.repo), el("span", "ref", `#${job.issue} ${shortName(job.repo)}`));
     const run = el("span", "run");
@@ -103,10 +168,7 @@
       run.append(el("span", "gone", "process gone"));
     } else {
       if (typeof slot.step === "string") run.append(el("span", "step", `${slot.step} · `));
-      const elapsed = el("span", "elapsed");
-      if (typeof slot.elapsed_s === "number") elapsed.dataset.elapsed = String(slot.elapsed_s);
-      else elapsed.textContent = "?";
-      run.append(elapsed);
+      run.append(elapsedOf(slot));
     }
     card.append(who, run);
     return card;
@@ -321,25 +383,270 @@
     );
   }
 
-  function paintPanel(model) {
-    const panel = $("#panel");
+  function entries(model) {
+    const found = [];
+    for (const name of LOOP) {
+      const st = model.stations[name];
+      if (name === "engineers") {
+        for (const slot of st.slots) if (slot.job) found.push({ station: name, job: slot.job, slot });
+      } else {
+        for (const job of st.jobs) found.push({ station: name, job });
+      }
+    }
+    return found.map((e) => ({ ...e, key: jobKey(e.job) }));
+  }
+
+  function fact(list, name, value) {
+    const dd = el("dd");
+    if (value instanceof Node) dd.append(value);
+    else dd.textContent = value;
+    list.append(el("dt", "", name), dd);
+  }
+
+  function linkOrText(url) {
+    if (url === null || url === undefined) return null;
+    const safe = safeUrl(url);
+    if (!safe) return el("span", "mono", String(url));
+    const a = el("a", "", safe.replace("https://github.com/", ""));
+    a.href = safe;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    return a;
+  }
+
+  function jobFacts(entry) {
+    const { job, slot, station: where } = entry;
+    const list = el("dl", "facts");
+    fact(list, "Station", slot ? `Engineer ${slot.slot}` : STATION_LABELS[where]);
+    if (slot) {
+      const step = el("span");
+      if (slot.alive === false) step.textContent = "process gone";
+      else step.append(typeof slot.step === "string" ? `${slot.step} · ` : "", elapsedOf(slot));
+      fact(list, "Step", step);
+    }
+    fact(list, "Labels", job.labels === null ? "?" : job.labels.length ? job.labels.join(", ") : "none");
+    const runs = job.runs === null ? "?" : String(job.runs);
+    const asked = job.questions ? ` · ${job.questions} question${job.questions === 1 ? "" : "s"}` : "";
+    fact(list, "Run", `${runs}${slot ? ` · ${slot.alive === false ? "gone" : "alive"}` : ""}${asked}`);
+    fact(list, "PR", linkOrText(job.pr_url) ?? "not yet");
+    if (job.pr_url !== null) {
+      fact(list, "CI", CI_TEXT[job.ci] ?? CI_TEXT.unknown);
+      fact(list, "Reviewed", job.reviewed === true ? "REVIEWED" : job.reviewed === false ? "not reviewed" : "?");
+    }
+    if (job.reason) fact(list, "Reason", job.reason);
+    if (job.flag) fact(list, "Flag", job.flag);
+    return list;
+  }
+
+  function openAction(job) {
+    const pr = safeUrl(job.pr_url);
+    const url = pr ?? safeUrl(job.url);
+    if (!url) return el("p", "empty", "No safe link for this job.");
+    const a = el("a", "btn", pr ? "Open PR" : "Open issue");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    return a;
+  }
+
+  function panelJob() {
+    const entry = entries(state.model).find((e) => e.key === state.sel);
+    if (!entry) return [el("p", "empty", `${state.sel} is no longer on the line. It moved on or finished.`)];
+    const { job } = entry;
+    const title = job.title === null ? el("p", "job-title unknown", NO_TITLE) : el("p", "job-title", job.title);
+    return [el("span", "mono ref-line", `${job.repo} #${job.issue}`), title, jobFacts(entry), openAction(job)];
+  }
+
+  function panelList() {
+    const name = state.list;
+    const jobs = state.model.stations[name].jobs;
+    const rows = jobs.map((job) => {
+      const row = el("button", "row");
+      row.type = "button";
+      row.dataset.listJob = jobKey(job);
+      row.append(dot(job.repo), el("span", "ref", `#${job.issue} ${shortName(job.repo)}`), el("span", "row-title", job.title ?? NO_TITLE));
+      return row;
+    });
+    const list = el("div", "rows");
+    list.append(...rows);
+    return [el("h2", "panel-title", `${STATION_LABELS[name]} · ${jobs.length} job${jobs.length === 1 ? "" : "s"}`), list];
+  }
+
+  function shortcutSetting() {
+    const box = el("input");
+    box.type = "checkbox";
+    box.id = "shortcuts";
+    box.checked = state.shortcuts;
+    box.setAttribute("aria-labelledby", "shortcuts-name");
+    box.setAttribute("aria-describedby", state.unsaved ? "shortcuts-hint shortcuts-fault" : "shortcuts-hint");
+    const name = el("span", "setting-name", "Single-key shortcuts");
+    name.id = "shortcuts-name";
+    const hint = el("span", "setting-hint", SHORTCUTS_HINT);
+    hint.id = "shortcuts-hint";
+    const label = el("label", "setting");
+    label.append(box, name, hint);
+    if (state.unsaved) {
+      const fault = el("span", "setting-fault", `Not saved (${state.unsaved}). The choice lasts until you reload.`);
+      fault.id = "shortcuts-fault";
+      label.append(fault);
+    }
+    return label;
+  }
+
+  function panelHelp() {
+    const list = el("dl", "facts keys");
+    for (const [key, what, character] of KEYS) fact(list, key, character && !state.shortcuts ? `${what} · off` : what);
+    return [el("h2", "panel-title", "Keys"), list, shortcutSetting()];
+  }
+
+  function panelOverview(model) {
     const list = el("dl", "facts");
     for (const [key, name] of Object.entries(SOURCE_NAMES)) {
       const source = model.sources[key];
-      list.append(el("dt", "", name), el("dd", source.ok ? "" : "bad", source.ok ? "ok" : source.error));
+      fact(list, name, source.ok ? "ok" : source.error);
     }
+    const out = [el("h2", "panel-title", "Sources"), list];
     const warnings = model.sources.local.warnings ?? [];
-    panel.replaceChildren(el("h2", "panel-title", "Sources"), list);
     if (warnings.length) {
-      const items = warnings.map((w) => el("li", "", w));
       const warn = el("ul", "warnings");
-      warn.append(...items);
-      panel.append(el("h3", "panel-sub", `${warnings.length} warning${warnings.length === 1 ? "" : "s"}`), warn);
+      warn.append(...warnings.map((w) => el("li", "", w)));
+      out.push(el("h3", "panel-sub", `${warnings.length} warning${warnings.length === 1 ? "" : "s"}`), warn);
     }
+    out.push(el("p", "empty", "Click a job, or use the arrow keys. The Keys button lists the keys."));
+    return out;
+  }
+
+  function paintPanel(model) {
+    const panel = $("#panel");
+    const subject = `${state.view}:${{ job: state.sel, list: state.list }[state.view] ?? ""}`;
+    const keep = subject === state.shown ? panel.scrollTop : 0;
+    state.shown = subject;
+    const views = { job: panelJob, list: panelList, help: panelHelp, overview: () => panelOverview(model) };
+    const open = state.view !== "overview";
+    const close = el("button", "close", "Close");
+    close.type = "button";
+    panel.replaceChildren(...(open ? [close] : []), ...views[state.view]());
+    panel.dataset.open = String(open);
+    panel.scrollTop = keep;
+  }
+
+  function paintFooterButtons() {
+    const keys = $("#keys-button");
+    keys.setAttribute("aria-expanded", String(state.view === "help"));
+    keys.disabled = false;
+    $("#filter-button").disabled = false;
+  }
+
+  const quote = (v) => CSS.escape(v);
+  const jobSelector = (key) => `[data-job="${quote(key)}"]`;
+
+  function focusToken() {
+    const a = document.activeElement;
+    if (!a || resting(a) || a.id === "panel" || a.id === "filter") return null;
+    if (a.id === "shortcuts") return "#shortcuts";
+    if (a.dataset.job) return jobSelector(a.dataset.job);
+    if (a.dataset.listJob) return `[data-list-job="${quote(a.dataset.listJob)}"]`;
+    if (a.dataset.more) return `[data-more="${quote(a.dataset.more)}"]`;
+    if (a.classList.contains("close")) return "#panel .close";
+    if (a.classList.contains("btn")) return "#panel a.btn";
+    if (a.tagName === "A" && a.closest("#panel dd")) return "#panel dd a";
+    return null;
+  }
+
+  function focusPlace() {
+    const panel = $("#panel");
+    const a = document.activeElement;
+    if (a === panel) return "panel";
+    if (panel.contains(a)) return "inside";
+    return resting(a) ? "nowhere" : "elsewhere";
+  }
+
+  function anchorSelector() {
+    if (state.view === "help" && state.helpOpener) return state.helpOpener;
+    const view = state.view === "help" ? state.helpFrom : state.view;
+    if (view === "list") return `[data-more="${quote(state.list)}"]`;
+    const entry = entries(state.model).find((e) => e.key === state.sel);
+    if (!entry) return null;
+    const pill = jobSelector(entry.key);
+    return $(pill) ? pill : `[data-more="${quote(entry.station)}"]`;
+  }
+
+  let restoringFocus = false;
+
+  function parkOnBoard(job) {
+    const entry = job && entries(state.model).find((e) => e.key === job);
+    const more = entry && $(`[data-more="${quote(entry.station)}"]`);
+    (more ?? $(".board")).focus({ preventScroll: true });
+  }
+
+  function settleFocus(place, wasOpen, held) {
+    const open = state.view !== "overview";
+    const lost = () => place !== "nowhere" && document.activeElement === document.body;
+    if (open && lost()) $("#panel").focus({ preventScroll: true });
+    if (!open && wasOpen && place !== "elsewhere" && state.anchor) $(state.anchor)?.focus();
+    if (!open && lost()) parkOnBoard(held);
+    state.anchor = open ? anchorSelector() : null;
+  }
+
+  function restoreFocus(token, place, wasOpen, held) {
+    restoringFocus = true;
+    try {
+      if (token) $(token)?.focus({ preventScroll: true });
+      settleFocus(place, wasOpen, held);
+    } finally {
+      restoringFocus = false;
+    }
+  }
+
+  function scrollAboveSheet(target) {
+    const panel = $("#panel");
+    if (!target || getComputedStyle(panel).position !== "fixed") return;
+    const sheetTop = panel.getBoundingClientRect().top;
+    const box = (target.closest(".unit, .need") ?? target).getBoundingClientRect();
+    const under = box.bottom + SHEET_GAP - sheetTop;
+    const dy = under > 0 ? Math.min(under, box.top - SHEET_GAP) : Math.min(0, box.top - SHEET_GAP);
+    if (dy !== 0) window.scrollBy({ top: dy, behavior: "instant" });
+  }
+
+  function reveal() {
+    if (state.anchor) scrollAboveSheet($(state.anchor));
+  }
+
+  function placements(model) {
+    const map = new Map();
+    for (const e of entries(model)) map.set(e.key, e.station);
+    return map;
+  }
+
+  function rectsOfJobs() {
+    const rects = new Map();
+    document.querySelectorAll(".board [data-job]").forEach((n) => rects.set(n.dataset.job, n.getBoundingClientRect()));
+    return rects;
+  }
+
+  function animateChanges(before, placedBefore, placedNow) {
+    document.querySelectorAll(".board [data-job]").forEach((n) => {
+      const key = n.dataset.job;
+      const was = placedBefore.get(key);
+      const rect = before.get(key);
+      if (was === placedNow.get(key)) return;
+      if (was === undefined || !rect) {
+        n.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOVE_MS, easing: "ease-out" });
+        return;
+      }
+      const now = n.getBoundingClientRect();
+      const from = `translate(${rect.left - now.left}px, ${rect.top - now.top}px)`;
+      n.animate([{ transform: from }, { transform: "none" }], { duration: MOVE_MS, easing: "ease-out" });
+    });
   }
 
   function paintAll() {
     const model = state.model;
+    const token = focusToken();
+    const place = focusPlace();
+    const held = document.activeElement?.dataset.job ?? null;
+    const wasOpen = $("#panel").dataset.open === "true";
+    const before = state.placed ? rectsOfJobs() : null;
     root.dataset.conn = state.conn;
     const { stations } = model;
     paintStation("intake", stations.intake, pill);
@@ -357,8 +664,14 @@
     paintFooter(model);
     paintStrip(model);
     paintPanel(model);
+    paintFooterButtons();
+    const chosen = entries(model).find((e) => e.key === state.sel);
     const busy = stations.engineers.slots.some((s) => s.job);
-    root.dataset.active = busy ? "engineers" : "";
+    root.dataset.active = chosen ? chosen.station : busy ? "engineers" : "";
+    restoreFocus(token, place, wasOpen, held);
+    const placed = placements(model);
+    if (before && state.conn !== "snapshot") animateChanges(before, state.placed, placed);
+    state.placed = placed;
     paintTicks();
   }
 
@@ -458,6 +771,185 @@
     connect();
     setInterval(watchLink, 1000);
   }
+
+  const filterBox = $("#filter");
+
+  function repaint() {
+    if (state.model) paintAll();
+  }
+
+  function select(key) {
+    state.sel = key;
+    state.view = "job";
+    repaint();
+    reveal();
+  }
+
+  function clearSelection() {
+    state.sel = null;
+    state.list = null;
+    state.view = "overview";
+    repaint();
+  }
+
+  function closeFilter() {
+    filterBox.value = "";
+    filterBox.hidden = true;
+    state.filter = "";
+  }
+
+  function move(step) {
+    const visible = entries(state.model).filter((e) => matchesFilter(e.job));
+    if (!visible.length) return;
+    const at = visible.findIndex((e) => e.key === state.sel);
+    const to = at < 0 ? (step > 0 ? 0 : visible.length - 1) : Math.min(visible.length - 1, Math.max(0, at + step));
+    const active = document.activeElement;
+    const follow = resting(active) || active.matches(BOARD_CONTROL);
+    select(visible[to].key);
+    const target = follow && state.anchor && $(state.anchor);
+    if (!target) return;
+    target.focus();
+    reveal();
+  }
+
+  function openSelected() {
+    const entry = entries(state.model).find((e) => e.key === state.sel);
+    if (!entry) return;
+    const url = safeUrl(entry.job.pr_url) ?? safeUrl(entry.job.url);
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  function toggleHelp(opener = null) {
+    if (state.view === "help") state.view = state.helpFrom;
+    else {
+      state.helpFrom = state.view;
+      state.helpOpener = opener;
+      state.view = "help";
+    }
+    repaint();
+  }
+
+  function pressKeysButton() {
+    const opening = state.view !== "help";
+    toggleHelp("#keys-button");
+    if (!opening) return;
+    $("#panel").focus();
+    reveal();
+  }
+
+  function openFilter() {
+    filterBox.hidden = false;
+    filterBox.focus();
+  }
+
+  function readShortcuts() {
+    try {
+      return localStorage.getItem(STORE_KEY) !== "off";
+    } catch (error) {
+      state.unsaved = error.message || String(error);
+      return true;
+    }
+  }
+
+  function saveShortcuts(on) {
+    try {
+      localStorage.setItem(STORE_KEY, on ? "on" : "off");
+      state.unsaved = null;
+    } catch (error) {
+      state.unsaved = error.message || String(error);
+    }
+  }
+
+  function typing(node) {
+    if (node instanceof HTMLInputElement) return !NON_TEXT_INPUT.has(node.type);
+    if (node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) return true;
+    return node instanceof HTMLElement && node.isContentEditable;
+  }
+
+  function escape() {
+    if (state.sel || state.view !== "overview") return clearSelection();
+    if (state.filter) {
+      closeFilter();
+      repaint();
+    }
+  }
+
+  function onFilterKey(event) {
+    if (event.key === "Escape") {
+      closeFilter();
+      filterBox.blur();
+      repaint();
+    } else if (event.key === "Enter") {
+      filterBox.blur();
+    }
+  }
+
+  function onKey(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey || !state.model) return;
+    if (event.target === filterBox) return onFilterKey(event);
+    if (typing(event.target)) return;
+    const keys = {
+      ArrowRight: () => move(1),
+      ArrowDown: () => move(1),
+      ArrowLeft: () => move(-1),
+      ArrowUp: () => move(-1),
+      o: () => {
+        if (!event.repeat) openSelected();
+      },
+      "?": toggleHelp,
+      Escape: escape,
+      "/": openFilter,
+    };
+    const onAnchor = state.anchor && event.target.matches(state.anchor);
+    if (event.key === "Enter" && state.view !== "overview" && (onAnchor || resting(event.target))) {
+      event.preventDefault();
+      return $("#panel").focus();
+    }
+    const run = keys[event.key];
+    if (!run || (CHARACTER_KEYS.has(event.key) && !state.shortcuts)) return;
+    event.preventDefault();
+    run();
+  }
+
+  function onChange(event) {
+    if (event.target.id !== "shortcuts") return;
+    state.shortcuts = event.target.checked;
+    saveShortcuts(state.shortcuts);
+    repaint();
+  }
+
+  function onClick(event) {
+    if (event.target.closest("#keys-button")) return pressKeysButton();
+    if (event.target.closest("#filter-button")) return openFilter();
+    const hit = event.target.closest("[data-job], [data-more], [data-list-job], .close");
+    if (!hit) return;
+    if (hit.dataset.job) select(hit.dataset.job);
+    else if (hit.dataset.listJob) select(hit.dataset.listJob);
+    else if (hit.dataset.more) {
+      state.sel = null;
+      state.list = hit.dataset.more;
+      state.view = "list";
+      repaint();
+      reveal();
+    } else clearSelection();
+  }
+
+  function onFocusIn(event) {
+    const control = event.target;
+    if (restoringFocus || !control.matches(":focus-visible")) return;
+    if (control.matches(`${BOARD_CONTROL}, .foot-button`)) scrollAboveSheet(control);
+  }
+
+  document.addEventListener("keydown", onKey);
+  document.addEventListener("click", onClick);
+  document.addEventListener("change", onChange);
+  document.addEventListener("focusin", onFocusIn);
+  filterBox.addEventListener("input", () => {
+    state.filter = filterBox.value.trim().toLowerCase();
+    repaint();
+  });
+
+  state.shortcuts = readShortcuts();
 
   const data = document.getElementById("model-data");
   if (data) startSnapshot(data);

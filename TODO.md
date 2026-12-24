@@ -3,6 +3,6 @@
 - [x] feat-1 group 2: sources (collectors, command runner)
 - [x] feat-1 group 3: model
 - [x] feat-1 group 4: server
-- [ ] feat-1 group 5: page, page tests, `--snapshot`
+- [x] feat-1 group 5: page, page tests, `--snapshot`
 - [ ] feat-1 group 6: installers, docs, proof
 - [ ] feat-1 group 7: do-no-work companion flags (other repo)
