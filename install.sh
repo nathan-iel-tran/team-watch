@@ -7,18 +7,33 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 source=${BASH_SOURCE[0]}
+while [ -L "$source" ]; do
+  target=$(readlink "$source")
+  case $target in
+    /*) source=$target ;;
+    *)
+      case $source in
+        */*) source=${source%/*}/$target ;;
+        *) source=$target ;;
+      esac
+      ;;
+  esac
+done
 case $source in
   */*) root=${source%/*} ;;
   *) root=. ;;
 esac
-cd -- "$root"
+cd -P -- "$root"
 
 cargo install --locked --path .
 
 bin=${CARGO_INSTALL_ROOT:+$CARGO_INSTALL_ROOT/bin}
 bin=${bin:-${CARGO_HOME:-${HOME:-}/.cargo}/bin}
 echo "team-watch installed in $bin (cargo's default; an install.root in your cargo config moves it)."
-if ! command -v team-watch >/dev/null 2>&1; then
+found=$(command -v team-watch || true)
+if [ -z "$found" ]; then
   echo "team-watch is not on your PATH. Add $bin to it."
+elif [ -e "$bin/team-watch" ] && ! [ "$found" -ef "$bin/team-watch" ]; then
+  echo "team-watch on your PATH is $found, not the one just installed in $bin. Put $bin before it on your PATH."
 fi
 echo "Run team-watch to start it, or team-watch --help for the flags."
