@@ -207,6 +207,27 @@ describe("overflow", () => {
   });
 });
 
+describe("a repo name that a plain selector cannot hold", () => {
+  it("still paints, selects and focuses its job without a page error", async () => {
+    const model = once("healthy");
+    model.stations.intake.jobs[0].repo = "example-owner/odd\nrepo";
+    const fake = new Fake("manual", model);
+    const port = await fake.listen();
+    const { page, context, problems } = await open(browser, `http://127.0.0.1:${port}/`);
+    try {
+      await page.waitForSelector('[data-conn="live"]');
+      await page.click('[data-station="intake"] [data-job]');
+      assert.deepEqual(await selected(page), ["example-owner/odd\nrepo#10"]);
+      assert.match(await panelText(page), /example-owner\/odd\nrepo #10/);
+      assert.equal(await active(page), "job example-owner/odd\nrepo#10");
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+      await fake.stop();
+    }
+  });
+});
+
 describe("hiding the keys", () => {
   const { url } = snapshot("busy");
 

@@ -499,7 +499,7 @@
     panel.scrollTop = keep;
   }
 
-  const quote = (v) => v.replace(/["\\]/g, "\\$&");
+  const quote = (v) => CSS.escape(v);
   const jobSelector = (key) => `[data-job="${quote(key)}"]`;
 
   function focusToken() {
