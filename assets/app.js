@@ -834,7 +834,7 @@
     try {
       return localStorage.getItem(STORE_KEY) !== "off";
     } catch (error) {
-      state.unsaved = error.message;
+      state.unsaved = error.message || String(error);
       return true;
     }
   }
@@ -844,7 +844,7 @@
       localStorage.setItem(STORE_KEY, on ? "on" : "off");
       state.unsaved = null;
     } catch (error) {
-      state.unsaved = error.message;
+      state.unsaved = error.message || String(error);
     }
   }
 
@@ -927,7 +927,7 @@
   function onFocusIn(event) {
     const control = event.target;
     if (restoringFocus || !control.matches(":focus-visible")) return;
-    if (control.matches(BOARD_CONTROL)) scrollAboveSheet(control);
+    if (control.matches(`${BOARD_CONTROL}, #keys-button`)) scrollAboveSheet(control);
   }
 
   document.addEventListener("keydown", onKey);

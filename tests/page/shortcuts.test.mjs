@@ -322,6 +322,24 @@ describe("the keys view at phone width and in both themes", () => {
     await context.close();
   });
 
+  for (const [width, height] of [
+    [390, 844],
+    [844, 390],
+  ]) {
+    it(`scrolls the Keys button above the sheet when Tab reaches it at ${width}x${height}`, async () => {
+      const { page, context } = await open(browser, url, { width, height });
+      await page.keyboard.press("?");
+      await page.focus("#panel");
+      for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+      assert.equal(await active(page), "keys-button");
+      const button = await (await page.$("#keys-button")).boundingBox();
+      const sheet = await (await page.$("#panel")).boundingBox();
+      assert.ok(button.y >= 0, `the button starts at ${button.y}`);
+      assert.ok(button.y + button.height <= sheet.y, `the button ends at ${button.y + button.height}, the sheet starts at ${sheet.y}`);
+      await context.close();
+    });
+  }
+
   for (const scheme of ["dark", "light"]) {
     for (const width of [1280, 390]) {
       for (const mode of ["on", "off"]) {

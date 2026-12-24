@@ -259,6 +259,10 @@ The single-character shortcuts (`o`, `/` and `?`) SHALL do nothing while keyboar
 - **WHEN** the setting is off and a keyboard user presses `Tab` to the footer's `Keys` button, `Enter`, `Tab` to the checkbox and `Space`
 - **THEN** the keys view is open, the checkbox is checked and `o`, `/` and `?` work again
 
+#### Scenario: Keys button above the sheet
+- **WHEN** the sheet is open at 390x844 or 844x390 and `Tab` moves focus from the checkbox to the footer's `Keys` button
+- **THEN** the button is scrolled fully above the sheet, never left under it
+
 #### Scenario: Storage refused
 - **WHEN** the browser refuses to store the setting
 - **THEN** the checkbox still changes what the keys do until the page is reloaded, and the keys view says the setting is not saved
