@@ -42,6 +42,8 @@ Environment: `BROWSER` names the program that opens the page (the program only, 
 - `Esc`: clear the selection and close the panel; with nothing selected it clears the repo filter (inside the filter box it does at once).
 - `?`: show or hide the key list.
 
+`o`, `/` and `?` do nothing while you type in a text field, and the `Single-key shortcuts` checkbox in the keys view turns all three off (on by default, kept in the browser's `localStorage`). The footer `Keys` and `Filter` buttons open the key list and the repo filter without a character key. Arrows, `Enter` and `Esc` are not affected.
+
 ## Data sources
 Four sources, each with its own fetch time and last error. A failed source keeps its last good data and shows the stations that depend on it as `?` with the reason in the panel; nothing is drawn as empty because of an error.
 - local, every 5 s: `team-status --json` (the run records), `config.json` for `owners`, `concurrency` and `dispatch_every_minutes` only, and the file names (not the contents) of the newest `librarian/*.json` and `miner/*.json`. `config.json` is in `$TEAM_CONFIG_DIR`, default `${XDG_CONFIG_HOME:-~/.config}/do-no-work/team`; the report directories are in `$TEAM_STATE_DIR`, default `${XDG_STATE_HOME:-~/.local/state}/do-no-work/team`.

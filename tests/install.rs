@@ -1,3 +1,6 @@
+#[cfg(unix)]
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -49,20 +52,21 @@ fn tool_name() -> &'static str {
 
 fn put_tool(dir: &Path) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
-    let tool = dir.join(tool_name());
-    fs::write(&tool, "#!/bin/bash\n").unwrap();
-    make_executable(&tool);
-    tool
+    #[cfg(unix)]
+    common::fake(dir, tool_name(), "");
+    #[cfg(not(unix))]
+    fs::write(dir.join(tool_name()), "").unwrap();
+    dir.join(tool_name())
 }
 
-#[cfg(unix)]
-fn make_executable(file: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+fn put_other_tool(dir: &Path) -> PathBuf {
+    fs::create_dir_all(dir).unwrap();
+    #[cfg(unix)]
+    common::fake_apart(dir, tool_name(), "");
+    #[cfg(not(unix))]
+    fs::write(dir.join(tool_name()), "other").unwrap();
+    dir.join(tool_name())
 }
-
-#[cfg(not(unix))]
-fn make_executable(_file: &Path) {}
 
 fn fill(template: &str, found: Option<&Path>, bin: &Path) -> String {
     let found = found.map(|p| p.display().to_string()).unwrap_or_default();
@@ -113,16 +117,17 @@ impl Sandbox {
 
     #[cfg_attr(windows, allow(dead_code))]
     fn fake_cargo_bash(&self, status: i32) {
-        let cargo = self.fake.path().join("cargo");
-        fs::write(
-            &cargo,
-            format!(
-                "#!/bin/bash\necho '   Compiling team-watch' >&2\necho \"$PWD|$*\" >> '{}'\nexit {status}\n",
+        #[cfg(unix)]
+        common::fake(
+            self.fake.path(),
+            "cargo",
+            &format!(
+                "echo '   Compiling team-watch' >&2\necho \"$PWD|$*\" >> '{}'\nexit {status}",
                 self.log().display()
             ),
-        )
-        .unwrap();
-        make_executable(&cargo);
+        );
+        #[cfg(not(unix))]
+        let _ = status;
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -474,7 +479,7 @@ mod run {
         sandbox.fake_cargo(0);
         put_tool(&sandbox.bin());
         let old = tempfile::tempdir().unwrap();
-        let older = put_tool(old.path());
+        let older = put_other_tool(old.path());
         let output = sandbox
             .command(&[sandbox.fake.path(), old.path(), &sandbox.bin()])
             .output()
@@ -491,7 +496,7 @@ mod run {
         let sandbox = Sandbox::new();
         sandbox.fake_cargo(0);
         let other = tempfile::tempdir().unwrap();
-        put_tool(other.path());
+        put_other_tool(other.path());
         let output = sandbox
             .command(&[sandbox.fake.path(), other.path()])
             .output()
@@ -765,7 +770,7 @@ mod powershell {
             sandbox.fake_cargo(0);
             put_tool(&sandbox.bin());
             let old = tempfile::tempdir().unwrap();
-            let older = put_tool(old.path());
+            let older = put_other_tool(old.path());
             let output = sandbox
                 .pwsh(&shell, &[sandbox.fake.path(), old.path(), &sandbox.bin()])
                 .output()
@@ -784,7 +789,7 @@ mod powershell {
             let sandbox = Sandbox::new();
             sandbox.fake_cargo(0);
             let other = tempfile::tempdir().unwrap();
-            put_tool(other.path());
+            put_other_tool(other.path());
             let output = sandbox
                 .pwsh(&shell, &[sandbox.fake.path(), other.path()])
                 .output()
