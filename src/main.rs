@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
@@ -10,6 +11,7 @@ use team_watch::collect::collect_once;
 use team_watch::launch;
 use team_watch::live::{Collectors, Now, Shared};
 use team_watch::model::{self, Clock};
+use team_watch::page;
 use team_watch::runner::Runner;
 use team_watch::server::{self, Config, Server};
 use team_watch::sources::Dirs;
@@ -19,8 +21,11 @@ use team_watch::sources::Dirs;
 #[command(version)]
 struct Cli {
     /// Run every collector once, print the model as JSON, exit 0, or 1 when a source failed.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "snapshot")]
     once: bool,
+    /// Run every collector once, write one self-contained HTML page to FILE, exit 0, or 1 when a source failed.
+    #[arg(long, value_name = "FILE")]
+    snapshot: Option<PathBuf>,
     /// Port to serve on, at 127.0.0.1.
     #[arg(long, default_value_t = server::DEFAULT_PORT)]
     port: u16,
@@ -39,14 +44,29 @@ fn instant() -> Result<Timestamp, String> {
     }
 }
 
-fn once() -> Result<bool, String> {
+fn collected_model() -> Result<model::Model, String> {
     let zone = TimeZone::try_system().map_err(|e| format!("host time zone: {e}"))?;
     let sources = collect_once(&Runner::new(), &Dirs::from_env(), instant()?);
     let now = instant()?.to_zoned(zone);
     let clock = Clock::new(&now).map_err(|e| format!("clock: {e}"))?;
-    let model = model::build(&sources, &clock);
+    Ok(model::build(&sources, &clock))
+}
+
+fn once() -> Result<bool, String> {
+    let model = collected_model()?;
     let json = serde_json::to_string_pretty(&model).map_err(|e| format!("model: {e}"))?;
     writeln!(std::io::stdout().lock(), "{json}").map_err(|e| format!("stdout: {e}"))?;
+    Ok(model.sources_ok())
+}
+
+fn snapshot(file: &Path) -> Result<bool, String> {
+    let model = collected_model()?;
+    let json = serde_json::to_string(&model).map_err(|e| format!("model: {e}"))?;
+    let html = page::snapshot(&json)?;
+    std::fs::write(file, html).map_err(|e| format!("{}: {e}", file.display()))?;
+    for line in model.failed_sources() {
+        eprintln!("team-watch: source failed, {line}");
+    }
     Ok(model.sources_ok())
 }
 
@@ -106,8 +126,13 @@ fn serve(cli: &Cli) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if cli.once {
-        return match once() {
+    let one_shot = match &cli.snapshot {
+        Some(file) => Some(snapshot(file)),
+        None if cli.once => Some(once()),
+        None => None,
+    };
+    if let Some(result) = one_shot {
+        return match result {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(e) => {

@@ -70,6 +70,14 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **WHEN** a page is connected to `/events` and a collector produces new data
 - **THEN** the page receives one `model` event with the new model without a reload
 
+#### Scenario: Silent stream
+- **WHEN** an open `/events` stream delivers no `model` event for 30 seconds
+- **THEN** the page fetches `/model`, shows itself as disconnected with the reason, freezes its clocks, and opens a new stream, returning to live on the next `model` event
+
+#### Scenario: Server gone
+- **WHEN** the connection to the server is lost
+- **THEN** the page shows itself as disconnected, not live, and goes live again by itself when the server is back
+
 ### Requirement: Refresh and honest unknowns
 The collectors SHALL refresh local sources every 5 seconds and GitHub, scope and schedule every 60 seconds. The model SHALL carry the time of the last good GitHub data and each source's error. When a source fails, the stations that depend on it SHALL have state `unknown` with the error and the page SHALL show them as `?`; no station SHALL be shown empty because of an error.
 
@@ -160,11 +168,11 @@ The engineers station SHALL hold `concurrency` slots. Each busy slot SHALL carry
 - **THEN** its slot has `alive` false and the page shows `process gone` instead of the elapsed ticker
 
 ### Requirement: Flow line view
-The page SHALL draw the loop as one horizontal line with the stations intake, dispatch, engineers, review and shipped as nodes; jobs as pills with their repo's colour, issue number and short repo name; the countdown at dispatch; one card per engineer slot; the review job's CI state and REVIEWED; return paths (handoff, question to chief answer, escalation to needs you, librarian, miner) below the line, dashed and faint when empty; a detail panel for the selected job; a legend; and a footer with `Needs you <n>`, the first reason and today's shipped, failed and answered counts. Needs you SHALL be the only element in vermillion. Text from GitHub or run records SHALL be inserted as text, never as HTML, and a URL SHALL become a link only when it is `https://github.com/<owner>/<repo>/(issues|pull)/<n>`. Jobs inside a station SHALL be ordered oldest first, and the footer's first reason SHALL be the first needs you job in that order.
+The page SHALL draw the loop as one horizontal line with the stations intake, dispatch, engineers, review and shipped as nodes; jobs as pills with their repo's colour, issue number and short repo name; the countdown at dispatch; one card per engineer slot; the review job's CI state and REVIEWED; return paths (handoff, question to chief answer, escalation to needs you, librarian, miner) below the line, dashed, with the stroke faint when empty and its words always at full strength; a detail panel for the selected job; a legend; and a footer with `Needs you <n>`, the first reason and today's shipped, failed and answered counts. Needs you SHALL be the only element in vermillion. Text from GitHub or run records SHALL be inserted as text, never as HTML, and a URL SHALL become a link only when it is `https://github.com/<owner>/<repo>/(issues|pull)/<n>`. Jobs inside a station SHALL be ordered oldest first, and the footer's first reason SHALL be the first needs you job in that order.
 
 #### Scenario: Each return path occupied
 - **WHEN** the model holds a handoff job, a chief answer job and a needs you job
-- **THEN** those three paths are drawn at full opacity with their jobs, and with none they are drawn faint
+- **THEN** those three paths are drawn at full opacity with their jobs, and with none only their dashed strokes are drawn at half opacity while their words stay at full strength with at least 4.5:1 contrast
 
 #### Scenario: Hostile title
 - **WHEN** an issue title is `<img src=x onerror=alert(1)>`

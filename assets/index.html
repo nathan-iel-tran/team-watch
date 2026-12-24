@@ -4,12 +4,103 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>team-watch</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+<div class="app" data-conn="connecting">
+<header class="bar">
 <h1>team-watch</h1>
-<p id="status">connecting</p>
-<pre id="model"></pre>
+<div class="meta" id="meta">
+<span data-meta="engineers"></span>
+<span data-meta="tick"></span>
+<span data-meta="github"></span>
+<span data-meta="conn"></span>
+</div>
+</header>
+<div class="notes" id="notes" role="status"></div>
+<div class="body">
+<main class="board" aria-label="Flow line">
+<div class="flow">
+<div class="rail" aria-hidden="true"></div>
+
+<section class="station" data-station="intake">
+<div class="jobs"></div>
+<span class="node"></span>
+<div class="head"><h2 class="label">You + chief</h2></div>
+</section>
+
+<section class="station" data-station="dispatch">
+<div class="jobs"></div>
+<span class="node"></span>
+<div class="head"><h2 class="label">Dispatch</h2></div>
+</section>
+
+<section class="station" data-station="engineers">
+<div class="jobs"></div>
+<span class="node"></span>
+<div class="head"><h2 class="label">Engineers</h2></div>
+</section>
+
+<section class="ret ret-handoff" data-return="handoff" data-station="handoff">
+<span class="u" aria-hidden="true"></span>
+<div class="head"><h2 class="label">Handoff</h2></div>
+<div class="jobs"></div>
+</section>
+
+<div class="ret ret-question" data-return="question">
+<span class="drop" aria-hidden="true"></span>
+<span class="note">question</span>
+</div>
+
+<section class="chief" data-station="chief_answer">
+<span class="ring" aria-hidden="true"></span>
+<div class="head"><h2 class="label">Chief answer</h2></div>
+<span class="note"></span>
+<div class="jobs"></div>
+</section>
+
+<div class="ret ret-escalated" data-return="escalated">
+<span class="stroke" aria-hidden="true"></span>
+<span class="note">escalated</span>
+</div>
+
+<section class="needs" data-station="needs_you">
+<div class="head"><h2 class="label">Needs you</h2></div>
+<div class="jobs"></div>
+</section>
+
+<section class="station" data-station="review">
+<div class="jobs"></div>
+<span class="node"></span>
+<div class="head"><h2 class="label">Review</h2></div>
+</section>
+
+<section class="station" data-station="shipped">
+<div class="jobs"></div>
+<span class="node"></span>
+<div class="head"><h2 class="label">Shipped</h2></div>
+</section>
+
+<div class="ret ret-librarian" aria-hidden="true"><span class="drop"></span></div>
+
+<section class="aux" data-station="librarian">
+<div class="head"><h2 class="label">Librarian</h2></div>
+<span class="note"></span>
+</section>
+</div>
+<div class="strip">
+<span data-station="miner"><span class="note"></span></span>
+<ul class="legend" id="legend"></ul>
+</div>
+</main>
+<aside class="panel" id="panel" tabindex="-1" aria-label="Detail"></aside>
+</div>
+<footer class="foot">
+<span data-foot="needs"></span>
+<span data-foot="today"></span>
+</footer>
+</div>
 <script src="/app.js"></script>
 </body>
 </html>

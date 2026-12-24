@@ -1,0 +1,3 @@
+assets/** text eol=lf
+assets/fonts/OFL-IBM-Plex-Mono.txt -text
+*.woff2 binary

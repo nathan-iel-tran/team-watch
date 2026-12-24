@@ -237,3 +237,174 @@ fn repo_design_refs_and_tracked_files_are_clean() {
     let (ok, out) = result(out);
     assert!(ok, "{out}");
 }
+
+#[test]
+fn bare_slug_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-slug",
+        "fixtures.mjs",
+        &format!(r#"export const repo = "{c}/widgets";"#),
+    );
+}
+
+#[test]
+fn mime_types_and_paths_in_js_are_not_slugs() {
+    assert_clean(
+        "mime-mjs",
+        "types.mjs",
+        r#"export const t = ["text/html", "application/json", "../..", "Australia/Sydney"];"#,
+    );
+}
+
+#[test]
+fn quote_styles_of_mime_types_and_paths_in_js_are_not_slugs() {
+    assert_clean(
+        "mime-quotes-mjs",
+        "types.mjs",
+        "export const t = ['text/html', `application/json`, './app.js', `../x`, 'Australia/Sydney'];",
+    );
+}
+
+#[test]
+fn unquoted_owners_key_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-owners",
+        "fixtures.mjs",
+        &format!(r#"const scope = {{ owners: ["{c}"] }};"#),
+    );
+}
+
+#[test]
+fn unquoted_owners_key_with_one_bad_entry_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-owners-mixed",
+        "fixtures.mjs",
+        &format!(r#"const scope = {{ owners: ["{c}", "example-org"] }};"#),
+    );
+}
+
+#[test]
+fn single_quoted_owners_in_a_js_fixture_fail() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-owners-single",
+        "fixtures.mjs",
+        &format!("const scope = {{ owners: ['example-owner', '{c}'] }};"),
+    );
+}
+
+#[test]
+fn unquoted_owner_key_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-owner",
+        "fixtures.mjs",
+        &format!("const o = {{ owner: '{c}' }};"),
+    );
+}
+
+#[test]
+fn unquoted_repo_key_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-repo",
+        "fixtures.mjs",
+        &format!(r#"const r = {{ nameWithOwner: "{c}" }};"#),
+    );
+}
+
+#[test]
+fn truncated_owners_values_are_checked() {
+    let c = corp();
+    assert_flagged(
+        "bad-truncated-owners",
+        "a.json",
+        &format!(r#"{{"truncated_owners": ["{c}"]}}"#),
+    );
+}
+
+#[test]
+fn incomplete_owners_values_are_checked_in_a_js_fixture() {
+    let c = corp();
+    assert_flagged(
+        "bad-incomplete-owners",
+        "fixtures.mjs",
+        &format!("const scope = {{ incomplete_owners: ['example-owner', '{c}'] }};"),
+    );
+}
+
+#[test]
+fn example_names_in_the_truncation_lists_pass() {
+    assert_clean(
+        "safe-truncation",
+        "fixtures.mjs",
+        r#"const scope = { truncated_owners: ["example-owner"], incomplete_owners: ['example-org'] };
+const none = { truncated_owners: [], incomplete_owners: [] };
+"#,
+    );
+}
+
+#[test]
+fn single_quoted_slug_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-single",
+        "fixtures.mjs",
+        &format!("export const repo = '{c}/widgets';"),
+    );
+}
+
+#[test]
+fn backtick_slug_in_a_js_fixture_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-mjs-backtick",
+        "fixtures.mjs",
+        &format!("export const repo = `{c}/widgets`;"),
+    );
+}
+
+#[test]
+fn backtick_slug_in_a_page_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-html-backtick",
+        "page.html",
+        &format!("<script>const r = `{c}/widgets`;</script>"),
+    );
+}
+
+#[test]
+fn example_names_in_js_fixtures_pass() {
+    assert_clean(
+        "safe-mjs",
+        "fixtures.mjs",
+        r#"const scope = { owners: ["example-owner", 'example-org'], owner: `example-owner`, repos: ['example-owner/app'] };
+const r = { nameWithOwner: "example-org/svc", repo: 'example-owner/web', name: `example-owner/worker` };
+const a = 'example-owner/app'; const b = `example-org/api`; const c = "example-org/x";
+const t = { name: 'team-watch', login: undefined, owners: owners, repo };
+"#,
+    );
+}
+
+#[test]
+fn backtick_paths_and_protocols_in_markdown_are_not_slugs() {
+    assert_clean(
+        "md-paths",
+        "notes.md",
+        "see `assets/index.html`, `design/refs`, `scripts/public-safety-scan.sh`, `.github/workflows` and `HTTP/1.0`\n",
+    );
+}
+
+#[test]
+fn backtick_slug_in_markdown_fails() {
+    let c = corp();
+    assert_flagged(
+        "bad-md-backtick",
+        "notes.md",
+        &format!("see `{c}/widgets` for details\n"),
+    );
+}

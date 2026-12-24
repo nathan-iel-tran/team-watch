@@ -15,3 +15,4 @@ PUBLIC repo. Live local web view of the do-no-work team (flow line, direction B)
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo fmt --check`
 - `openspec validate feat-1-factory-view --strict`
+- `npm ci` once, then `npm test` (page tests; needs local Chrome or `TEAM_WATCH_CHROME=/path/to/chrome`)

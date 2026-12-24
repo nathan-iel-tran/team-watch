@@ -183,6 +183,38 @@ fn a_failing_opener_is_reported_on_stderr_and_the_server_keeps_running() {
     assert!(child.0.try_wait().unwrap().is_none());
 }
 
+fn snapshot_to(sandbox: &Sandbox, target: &Path) -> std::process::Output {
+    team_watch(sandbox, &["--snapshot", target.to_str().unwrap()])
+        .env("TEAM_WATCH_NOW", "2026-12-16T21:00:00Z")
+        .env("TZ", "Australia/Sydney")
+        .output()
+        .unwrap()
+}
+
+fn assert_exits_two_naming(output: std::process::Output, target: &Path) {
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("team-watch: "), "{stderr}");
+    assert!(stderr.contains(&target.display().to_string()), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn a_snapshot_into_a_missing_directory_exits_two_naming_the_path() {
+    let sandbox = sandbox();
+    let target = sandbox.state.path().join("no-such-dir/page.html");
+    assert_exits_two_naming(snapshot_to(&sandbox, &target), &target);
+    assert!(!target.exists());
+}
+
+#[test]
+fn a_snapshot_onto_a_directory_exits_two_naming_the_path() {
+    let sandbox = sandbox();
+    let target = sandbox.state.path().to_path_buf();
+    assert_exits_two_naming(snapshot_to(&sandbox, &target), &target);
+}
+
 #[test]
 fn help_names_the_default_port() {
     let output = team_watch(&sandbox(), &["--help"]).output().unwrap();

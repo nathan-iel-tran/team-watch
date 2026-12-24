@@ -59,21 +59,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: cargo build --locked
+      - run: npm ci
+      - name: Browser in use
+        run: google-chrome --version
       - name: Page tests
-        run: |
-          if [ ! -f package.json ] && [ ! -d tests/page ]; then
-            echo "no page tests yet (added in group 5)"
-            exit 0
-          fi
-          if [ ! -f package-lock.json ]; then
-            echo "page tests exist but package-lock.json is missing" >&2
-            exit 1
-          fi
-          npm ci
-          npm test
+        run: npm test
 
   public-safety:
     runs-on: ubuntu-latest
