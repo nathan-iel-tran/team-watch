@@ -503,16 +503,23 @@ fn closed_streams_free_their_slots() {
 #[test]
 fn stopping_does_not_wait_for_open_streams() {
     let mut config = config();
-    config.heartbeat = Duration::from_secs(3600);
+    config.stall = Duration::from_secs(3600);
     let run = start_with(config);
-    let streams = open_streams(run.port, 2);
+    huge_model(&run.shared, 8 << 20);
+    let streams: Vec<Events> = (0..2).map(|_| Events::open(run.port)).collect();
+    for events in &streams {
+        assert_eq!(events.head.status, 200);
+    }
+    eventually("both streams are open", || run.server.open_streams() == 2);
     let (done, stopped) = mpsc::channel();
     let shared = run.shared.clone();
     let stopper = thread::spawn(move || {
         run.server.stop();
         done.send(()).unwrap();
     });
-    stopped.recv_timeout(LONG).unwrap();
+    stopped
+        .recv_timeout(Duration::from_secs(5))
+        .expect("stop waited for streams that cannot end");
     stopper.join().unwrap();
     assert!(shared.is_stopped());
     drop(streams);
@@ -885,6 +892,45 @@ fn a_client_that_never_reads_its_answer_is_dropped_after_the_stall_window() {
 }
 
 #[test]
+fn a_client_that_reads_slowly_but_steadily_is_cut_off_at_the_total_write_deadline() {
+    let mut config = config();
+    config.stall = Duration::from_millis(500);
+    let run = start_with(config);
+    huge_model(&run.shared, 16 << 20);
+    let mut stream = connect(run.port);
+    stream
+        .write_all(
+            format!(
+                "GET /model HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+                run.port
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut reader = BufReader::new(stream);
+    let head = read_head(&mut reader);
+    let announced: usize = head.header("Content-Length").unwrap().parse().unwrap();
+    let started = Instant::now();
+    let (mut received, mut cut_off) = (0, false);
+    let mut chunk = vec![0u8; 64 * 1024];
+    while received < announced && started.elapsed() < Duration::from_secs(30) {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => {
+                cut_off = true;
+                break;
+            }
+            Ok(n) => received += n,
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        cut_off && received < announced,
+        "{received} of {announced} bytes in {:?}, cut off: {cut_off}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn stalled_streams_free_their_slots_and_their_sockets_again_and_again() {
     let mut config = config();
     config.heartbeat = Duration::from_secs(3600);
@@ -1011,7 +1057,9 @@ fn a_listener_failure_stops_the_program_and_is_reported() {
 
 #[test]
 fn a_listener_that_failed_is_stopped_quietly() {
-    for _ in 0..300 {
+    // A connect to a closed loopback port takes 1-2 s on Windows, where the accept thread also always wins.
+    let rounds = if cfg!(windows) { 1 } else { 300 };
+    for _ in 0..rounds {
         let closed = server::bind(0).unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);

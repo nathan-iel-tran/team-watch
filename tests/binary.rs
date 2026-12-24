@@ -72,17 +72,22 @@ fn url_port(line: &str) -> u16 {
     line.rsplit(':').next().unwrap().trim().parse().unwrap()
 }
 
-fn next_line(stream: impl Read + Send + 'static) -> String {
+fn within_30_s<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut line = String::new();
-        let outcome = BufReader::new(stream).read_line(&mut line).map(|_| line);
-        let _ = sender.send(outcome);
+        let _ = sender.send(work());
     });
     received
         .recv_timeout(std::time::Duration::from_secs(30))
-        .expect("no line within 30 s")
-        .unwrap()
+        .unwrap_or_else(|_| panic!("{what} did not happen within 30 s"))
+}
+
+fn next_line(stream: impl Read + Send + 'static) -> String {
+    within_30_s("a line on the stream", move || {
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).map(|_| line)
+    })
+    .unwrap()
 }
 
 struct Killed(Child);
@@ -153,10 +158,8 @@ fn on_a_desktop_it_opens_the_browser_at_the_url() {
     let mut first = String::new();
     stdout.read_line(&mut first).unwrap();
     let port = url_port(&first);
-    assert_eq!(
-        fs::read_to_string(&fifo).unwrap(),
-        format!("http://127.0.0.1:{port}\n")
-    );
+    let opened = within_30_s("the opener running", move || fs::read_to_string(&fifo)).unwrap();
+    assert_eq!(opened, format!("http://127.0.0.1:{port}\n"));
 }
 
 #[test]
