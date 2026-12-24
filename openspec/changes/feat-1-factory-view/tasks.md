@@ -24,9 +24,9 @@ Each group below is one issue and one PR, built by the do-no-work team in this o
 - [x] 5.4 Character key shortcuts (WCAG 2.1.4, #29): tests that `o`, `/` and `?` do nothing while typing in a field or with the setting off and work with it on; the `Single-key shortcuts` checkbox in the keys view, kept in `localStorage`; the footer `Keys` and `Filter` buttons; 390 px and desktop screenshots in the PR
 
 ## 6. Install, docs and proof
-- [ ] 6.1 Test: both installers hold `cargo install --locked --path .` and a missing-cargo message
-- [ ] 6.2 `install.sh`, `install.ps1`, README (install, run, SSH tunnel, flags, keys, data sources, GitHub cost, what it never does), CHANGELOG
-- [ ] 6.3 The PR shows a browser screenshot of a `--snapshot` built from the fixture sources (desktop and 390 px); a live-data snapshot goes in only if the owner reviews it and says so
+- [x] 6.1 Test: both installers hold `cargo install --locked --path .` and a missing-cargo message
+- [x] 6.2 `install.sh`, `install.ps1`, README (install, run, SSH tunnel, flags, keys, data sources, GitHub cost, what it never does), CHANGELOG
+- [x] 6.3 The PR shows a browser screenshot of a `--snapshot` built from the fixture sources (desktop and 390 px); a live-data snapshot goes in only if the owner reviews it and says so
 
 ## 7. do-no-work companion (separate change and PR in that repo, before group 2 can show scope and tick)
-- [ ] 7.1 OpenSpec change there: `team-status --scope-json` and `team-schedule next`, read-only, with tests; docs/team.md Day to day points at team-watch
+- [x] 7.1 OpenSpec change there: `team-status --scope-json` and `team-schedule next`, read-only, with tests; docs/team.md Day to day points at team-watch (do-no-work change `feat-171-team-watch-flags`, merged as do-no-work PR #131)

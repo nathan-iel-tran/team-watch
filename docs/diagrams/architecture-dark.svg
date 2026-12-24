@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 1000 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-dark-title architecture-dark-desc" id="architecture-dark-root">
-<title id="architecture-dark-title">team-watch: planned v1 architecture</title>
+<title id="architecture-dark-title">team-watch: v1 architecture</title>
 <desc id="architecture-dark-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a std-only HTTP/1.1 server on 127.0.0.1:7341 serves GET-only routes behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
 <defs>
       <style>#architecture-dark-root { --color-paper: #1C1B19; --color-ink: #E8E5E1; --color-muted: #C4BFB8; }
@@ -10,7 +10,7 @@
 #architecture-dark-root .diagram-container { overflow-x: visible; }
 }</style><marker id="architecture-dark-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#C4BFB8"/></marker><marker id="architecture-dark-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#D06A4C"/></marker><marker id="architecture-dark-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#6B8B9E"/></marker></defs>
 <rect width="100%" height="100%" fill="#1C1B19"/>
-<text x="20" y="24" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.14em">PLANNED V1 · ONLY THE SCAFFOLD IS MERGED · FROM OPENSPEC FEAT-1-FACTORY-VIEW</text>
+<text x="20" y="24" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.14em">V1 · FROM OPENSPEC FEAT-1-FACTORY-VIEW</text>
 <rect x="20" y="48" width="960" height="368" rx="8" fill="#e8e5e1" stroke="#e8e5e1" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
 <rect x="36" y="52" width="268" height="12" rx="2" fill="#1C1B19"/><text x="170" y="61" fill="#9A9590" font-size="7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle" letter-spacing="0.14em">TEAM-WATCH · ONE RUST BINARY · READS, NEVER ACTS</text>
 <path d="M236,124 H256 Q264,124 264,132 V195 Q264,203 272,203 H292" fill="none" stroke="#C4BFB8" stroke-width="1.2" marker-end="url(#architecture-dark-arrow)"/>
@@ -29,7 +29,7 @@
 <text x="50" y="96" fill="#9A9590" font-size="8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" letter-spacing="0.1em">COLLECTOR · EVERY 5 S</text>
 <text x="138" y="116" fill="#E8E5E1" font-size="12" font-weight="600" font-family="system-ui, -apple-system, &#x27;Segoe UI&#x27;, Roboto, &#x27;Helvetica Neue&#x27;, sans-serif" text-anchor="middle">local</text>
 <text x="138" y="132" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">team-status --json</text>
-<text x="138" y="144" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">newest $TEAM_STATE_DIR JSON</text>
+<text x="138" y="144" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">newest report file names</text>
 <text x="138" y="156" fill="#C4BFB8" font-size="9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace" text-anchor="middle">config.json · 10 s timeout</text>
 <rect x="40" y="184" width="196" height="88" rx="6" fill="#1C1B19"/>
 <rect x="40" y="184" width="196" height="88" rx="6" fill="#242320" stroke="#E8E5E1" stroke-width="1"/>

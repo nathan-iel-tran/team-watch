@@ -5,6 +5,8 @@ use std::path::Path;
 
 const SHIM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/fake.sh");
 
+const SHIM_APART: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/fake_apart.sh");
+
 /// Installs `dir/name` as an executable that runs `body` with bash.
 ///
 /// The name is a symlink to one checked-in script and the body is plain data beside it, so no
@@ -12,9 +14,20 @@ const SHIM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/fake.sh");
 /// running it while another thread forks fails with ETXTBSY: the forked child inherits the
 /// descriptor until it execs.
 pub fn fake(dir: &Path, name: &str, body: &str) {
+    link_fake(SHIM, dir, name, body);
+}
+
+/// Like `fake`, but linked to a second script, so the result is a different file from every
+/// `fake`: `-ef` and `Resolve-Path` see two tools, not one.
+#[allow(dead_code)]
+pub fn fake_apart(dir: &Path, name: &str, body: &str) {
+    link_fake(SHIM_APART, dir, name, body);
+}
+
+fn link_fake(shim: &str, dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
     fs::write(dir.join(format!("{name}.body")), format!("{body}\n")).unwrap();
-    match symlink(SHIM, &path) {
+    match symlink(shim, &path) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         Err(e) => panic!("cannot link {}: {e}", path.display()),
