@@ -35,20 +35,19 @@ describe("idle default panel on the empty board", () => {
   ];
 
   for (const [label, width, height] of sizes) {
-    it(`shows Sources with four ok rows and fills no ring at ${label}`, async () => {
+    it(`shows Up next with no Sources section while every source is ok and fills no ring at ${label}`, async () => {
       const filled = await filledBackground();
       const { page, context } = await open(browser, url, { width, height });
       try {
-        assert.equal(await page.textContent("#panel .panel-title"), "Sources");
+        assert.equal(await page.textContent("#panel .panel-title"), "Up next");
         const rows = await page.$$eval("#panel dl.facts dt", (dts) =>
           dts.map((dt) => [dt.textContent, dt.nextElementSibling.textContent]),
         );
-        assert.deepEqual(rows, [
-          ["Run records", "ok"],
-          ["GitHub", "ok"],
-          ["Schedule", "ok"],
-          ["Scope", "ok"],
-        ]);
+        assert.deepEqual(
+          rows.map(([name]) => name),
+          ["Librarian", "Miner"],
+        );
+        assert.equal(await page.locator("#panel .panel-sub", { hasText: "Sources" }).count(), 0);
         assert.equal(await page.getAttribute(".app", "data-active"), "");
         const nodes = await page.$$eval(".station .node", (all) => all.map((n) => getComputedStyle(n).backgroundColor));
         assert.ok(nodes.length > 0, "the board has station nodes");
