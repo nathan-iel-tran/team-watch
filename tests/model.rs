@@ -1420,3 +1420,181 @@ fn an_open_pr_with_no_checks_is_none_and_an_unrecognised_state_is_unknown() {
         .collect();
     assert_eq!(ci, ["none", "unknown"]);
 }
+
+fn claim_refs(model: &Model) -> Vec<String> {
+    model
+        .up_next
+        .claims
+        .as_ref()
+        .expect("claims known")
+        .iter()
+        .map(|c| {
+            format!(
+                "{}#{} {}",
+                c.repo.rsplit('/').next().unwrap(),
+                c.issue,
+                c.how
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn up_next_lists_resumes_oldest_end_first_then_ready_issues_oldest_created_first() {
+    let mut sources = world(
+        vec![
+            record(
+                "app",
+                3,
+                "handoff",
+                json!({"ended": "2026-12-15T00:00:00Z"}),
+            ),
+            record(
+                "web",
+                9,
+                "answered",
+                json!({"ended": "2026-12-14T00:00:00Z"}),
+            ),
+            record("app", 1, "running", json!({"alive": true})),
+        ],
+        board(
+            vec![
+                issue("app", 3, &["claimed:eng"], "2026-12-01T00:00:00Z"),
+                issue("web", 9, &["claimed:eng"], "2026-12-01T00:00:00Z"),
+                issue("app", 10, &["ready"], "2026-12-12T00:00:00Z"),
+                issue("app", 8, &["ready"], "2026-12-11T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.config = Source::fetched(config(3), at("2026-12-16T21:00:00Z"));
+    let m = build(&sources);
+    assert_eq!(
+        claim_refs(&m),
+        ["web#9 resume", "app#3 resume", "app#8 new", "app#10 new"]
+    );
+    assert_eq!(m.up_next.free_slots, Some(2));
+    assert_eq!(m.up_next.claims.as_ref().unwrap()[0].title, "title 9");
+}
+
+#[test]
+fn up_next_breaks_equal_creation_times_by_repo_then_issue_number_as_text() {
+    let sources = world(
+        vec![],
+        board(
+            vec![
+                issue("web", 2, &["ready"], "2026-12-10T00:00:00Z"),
+                issue("app", 9, &["ready"], "2026-12-10T00:00:00Z"),
+                issue("app", 10, &["ready"], "2026-12-10T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    assert_eq!(
+        claim_refs(&build(&sources)),
+        ["app#10 new", "app#9 new", "web#2 new"]
+    );
+}
+
+#[test]
+fn up_next_skips_ready_issues_dispatch_refuses_and_says_why() {
+    let sources = world(
+        vec![],
+        board(
+            vec![
+                issue("app", 14, &["ready", "epic"], "2026-12-10T00:00:00Z"),
+                issue("web", 13, &["ready", "needs-human"], "2026-12-10T00:00:00Z"),
+                issue("web", 15, &["ready", "question"], "2026-12-10T00:00:00Z"),
+                issue("app", 16, &["ready", "claimed:eng"], "2026-12-10T00:00:00Z"),
+                issue("app", 17, &["needs-human"], "2026-12-10T00:00:00Z"),
+            ],
+            vec![],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(claim_refs(&m), Vec::<String>::new());
+    let skipped: Vec<_> = m
+        .up_next
+        .skipped
+        .iter()
+        .map(|s| (s.issue, s.reason))
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (14, "an epic"),
+            (16, "already claimed"),
+            (13, "needs you"),
+            (15, "has a question"),
+        ]
+    );
+}
+
+#[test]
+fn up_next_is_unknown_when_github_failed_but_keeps_the_slots_and_times() {
+    let mut sources = world(
+        vec![record("app", 1, "running", json!({"alive": true}))],
+        board(vec![], vec![], vec![]),
+    );
+    failed_github(&mut sources, "HTTP 502");
+    let m = build(&sources);
+    assert!(m.up_next.claims.is_none());
+    assert!(m.up_next.skipped.is_empty());
+    assert_eq!(m.up_next.free_slots, Some(1));
+    assert_eq!(
+        m.up_next.librarian.at.as_deref(),
+        Some("2026-12-17T14:00:00Z")
+    );
+}
+
+#[test]
+fn up_next_has_no_slot_count_when_the_records_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.records = Source::failed("team-status exited 1");
+    let m = build(&sources);
+    assert_eq!(m.up_next.free_slots, None);
+    assert!(m.up_next.claims.is_none());
+}
+
+#[test]
+fn up_next_has_no_slot_count_when_the_config_failed_and_never_goes_below_zero() {
+    let mut sources = world(
+        vec![
+            record("app", 1, "running", json!({"alive": true})),
+            record("app", 2, "running", json!({"alive": true})),
+            record("app", 3, "running", json!({"alive": true})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    assert_eq!(build(&sources).up_next.free_slots, Some(0));
+    sources.config = Source::failed("config.json: missing");
+    assert_eq!(build(&sources).up_next.free_slots, None);
+}
+
+#[test]
+fn up_next_carries_the_librarian_and_miner_times_or_their_reasons() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    let m = build(&sources);
+    assert_eq!(
+        m.up_next.librarian.at.as_deref(),
+        Some("2026-12-17T14:00:00Z")
+    );
+    assert_eq!(m.up_next.librarian.reason, None);
+    assert_eq!(m.up_next.miner.at, None);
+    assert_eq!(m.up_next.miner.reason.as_deref(), Some("not scheduled"));
+
+    sources.next_tick = Source::failed("no timer installed");
+    let m = build(&sources);
+    assert_eq!(m.up_next.librarian.at, None);
+    assert_eq!(
+        m.up_next.librarian.reason.as_deref(),
+        Some("no timer installed")
+    );
+    assert_eq!(
+        m.up_next.miner.reason.as_deref(),
+        Some("no timer installed")
+    );
+}

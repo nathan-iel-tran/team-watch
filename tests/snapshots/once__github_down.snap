@@ -201,5 +201,18 @@ expression: model(&output)
     "answered": 1,
     "failed": 1,
     "shipped": null
+  },
+  "up_next": {
+    "claims": null,
+    "free_slots": 1,
+    "librarian": {
+      "at": "2026-12-17T14:00:00Z",
+      "reason": null
+    },
+    "miner": {
+      "at": null,
+      "reason": "not scheduled"
+    },
+    "skipped": []
   }
 }
