@@ -98,6 +98,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .bar h1 { font-size: 14px; font-weight: 600; }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 22px; color: var(--sec); }
 .meta .v { color: var(--ink); }
+.meta [data-meta="needs"] { color: var(--ink); font-weight: 600; }
+.meta [data-meta="needs"][data-hot="true"] { color: var(--shu-text); }
+.meta [data-meta="stuck"] { color: var(--ink); font-weight: 600; }
 .meta .pip { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--tetsu); }
 .app[data-conn="disconnected"] .pip,
 .app[data-conn="connecting"] .pip { background: none; border: 1.5px solid var(--faint); }
@@ -143,6 +146,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 .foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 22px; padding: 12px 22px; border-top: 1px solid var(--rule); color: var(--sec); }
 .foot b { font-weight: 400; color: var(--ink); }
+[data-foot="needs"] { min-width: 0; overflow-wrap: anywhere; }
 [data-foot="needs"][data-hot="true"] .lead { color: var(--shu-text); }
 .foot-end { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 22px; }
 .foot-actions { display: flex; gap: 22px; }
@@ -223,6 +227,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .card .who { display: flex; align-items: center; gap: 6px; min-width: 0; font-family: var(--mono); }
 .card .ref { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .run { min-width: 0; color: var(--sec); overflow-wrap: anywhere; }
+.stuck-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--ink); border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 16px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); }
+.stuck-text, .caption.stuck { font-size: 12px; font-weight: 600; color: var(--ink); }
+.card[data-stuck]:not([data-dim="true"]) { border-color: var(--ink); }
+[data-job][data-dim="true"] :is(.stuck-text, .stuck-tag) { color: var(--dim); border-color: var(--rule); }
 .idle { padding: 6px 10px; border: 1px dashed var(--border); border-radius: 8px; font-size: 11px; color: var(--faint); }
 
 .ret { color: var(--sec); }
@@ -250,14 +258,17 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ret-escalated .note { position: absolute; left: 20%; top: 7px; font-size: 11px; }
 .ret-escalated[data-occupied="true"] .note { color: var(--shu-text); }
 
-.needs { grid-column: 1 / 4; grid-row: 6 / 8; align-self: start; margin-top: 8px; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: transparent; }
+.needs { min-width: 0; grid-column: 1 / 4; grid-row: 6 / 8; align-self: start; margin-top: 8px; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: transparent; }
 .needs[data-hot="true"] { border-color: var(--shu); background: var(--shu-tint); }
 .needs .head { justify-content: flex-start; }
 .needs[data-hot="true"] .label, .needs[data-hot="true"] .count { color: var(--shu-text); }
 .needs[data-hot="true"] :is(.empty-mark, .more) { color: var(--ink); }
 .needs .jobs { align-items: flex-start; padding-bottom: 0; gap: 10px; }
-.need { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
-.need .reason { font-size: 12px; color: var(--ink); }
+.needs .jobs { width: 100%; }
+.need { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; min-width: 0; }
+.need .need-title, .need .reason { max-width: 100%; font-size: 12px; line-height: 18px; color: var(--ink); }
+.need .need-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.need .reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .empty { font-size: 12px; color: var(--faint); }
 
 .ret-librarian { grid-column: 9 / 11; grid-row: 4 / 7; position: relative; }

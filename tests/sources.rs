@@ -43,6 +43,22 @@ fn records_parse_and_ignore_extras() {
     assert_eq!(records[1].ended.as_deref(), Some("2026-12-22T02:00:00Z"));
 }
 
+#[test]
+fn a_record_keeps_the_engineers_question() {
+    let dir = tempfile::tempdir().unwrap();
+    printing(
+        dir.path(),
+        "team-status",
+        r#"[{"repo":"example-owner/app","issue":3,"status":"question","question":"Which button style do you want?"},{"repo":"example-owner/app","issue":4,"status":"running"}]"#,
+    );
+    let records = sources::records(&runner(dir.path())).unwrap().records;
+    assert_eq!(
+        records[0].question.as_deref(),
+        Some("Which button style do you want?")
+    );
+    assert_eq!(records[1].question, None);
+}
+
 fn exiting_with(dir: &Path, code: i32, stdout: &str, stderr: &str) {
     fake(
         dir,
