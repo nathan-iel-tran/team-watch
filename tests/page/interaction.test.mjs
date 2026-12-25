@@ -134,7 +134,7 @@ describe("selection and the detail panel", () => {
     assert.ok(text.includes("clear the selection and panel, then the filter"), text);
     assert.ok(text.includes("Esc in the box clears the filter first"), text);
     await page.keyboard.press("?");
-    assert.match(await panelText(page), /Sources/);
+    assert.match(await panelText(page), /Up next/);
     await context.close();
   });
 

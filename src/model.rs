@@ -4,7 +4,7 @@ use jiff::{Timestamp, Zoned};
 use serde::Serialize;
 
 use crate::collect::{Source, Sources};
-use crate::sources::{BoardIssue, BoardPr, MergedPr, Record, Tick};
+use crate::sources::{BoardIssue, BoardPr, MergedPr, NextTick, Record, Tick};
 
 const COLOURS: usize = 6;
 const NOT_READY: [&str; 4] = ["epic", "claimed:eng", "question", "needs-human"];
@@ -35,6 +35,7 @@ pub struct Model {
     pub stations: Stations,
     pub today: Today,
     pub needs_you_first: Option<NeedsFirst>,
+    pub up_next: UpNext,
 }
 
 impl Model {
@@ -158,6 +159,38 @@ pub struct Today {
     pub shipped: Option<usize>,
     pub failed: Option<usize>,
     pub answered: Option<usize>,
+}
+
+/// What the next dispatcher tick will claim, in dispatch's own order, and when the other timers fire.
+#[derive(Debug, Serialize)]
+pub struct UpNext {
+    pub free_slots: Option<usize>,
+    pub claims: Option<Vec<Claim>>,
+    pub skipped: Vec<Skip>,
+    pub librarian: Next,
+    pub miner: Next,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Claim {
+    pub repo: String,
+    pub issue: u64,
+    pub title: String,
+    pub how: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Skip {
+    pub repo: String,
+    pub issue: u64,
+    pub title: String,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Next {
+    pub at: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -478,6 +511,100 @@ fn stuck_of(at: Where, job: &Job, timing: &Timing) -> Option<Stuck> {
     }
 }
 
+type Sorted<T> = Vec<((String, String, String), T)>;
+
+#[derive(Default)]
+struct Candidates {
+    resumes: Sorted<Claim>,
+    fresh: Sorted<Claim>,
+    skipped: Sorted<Skip>,
+}
+
+const SKIP_REASONS: [(&str, &str); 4] = [
+    ("epic", "an epic"),
+    ("needs-human", "needs you"),
+    ("question", "has a question"),
+    ("claimed:eng", "already claimed"),
+];
+
+impl Candidates {
+    /// Mirrors `team-dispatch`: handed-off and answered runs resume first, oldest end first; then
+    /// `ready` issues, oldest creation first, ties by repo then issue number as text.
+    fn note(&mut self, at: Option<Where>, record: Option<&Record>, issue: &BoardIssue) {
+        let has = |label: &str| issue.labels.iter().any(|l| l == label);
+        let claim = |how| Claim {
+            repo: issue.repo.clone(),
+            issue: issue.number,
+            title: issue.title.clone(),
+            how,
+        };
+        let key = |time: &str| {
+            (
+                time.to_string(),
+                issue.repo.clone(),
+                issue.number.to_string(),
+            )
+        };
+        match at {
+            Some(Where::Intake) => self.fresh.push((key(&issue.created_at), claim("new"))),
+            Some(Where::Handoff | Where::ChiefAnswer)
+                if has("claimed:eng") && !has("needs-human") =>
+            {
+                let ended = record.and_then(|r| r.ended.as_deref()).unwrap_or_default();
+                self.resumes.push((key(ended), claim("resume")));
+            }
+            _ if has("ready") => {
+                let why = SKIP_REASONS.iter().find(|(label, _)| has(label));
+                if let Some((_, reason)) = why {
+                    let skip = Skip {
+                        repo: issue.repo.clone(),
+                        issue: issue.number,
+                        title: issue.title.clone(),
+                        reason,
+                    };
+                    self.skipped.push((
+                        (
+                            String::new(),
+                            issue.repo.clone(),
+                            format!("{:020}", issue.number),
+                        ),
+                        skip,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn claims(mut self) -> (Vec<Claim>, Vec<Skip>) {
+        self.resumes.sort_by(|a, b| a.0.cmp(&b.0));
+        self.fresh.sort_by(|a, b| a.0.cmp(&b.0));
+        self.skipped.sort_by(|a, b| a.0.cmp(&b.0));
+        let claims = self.resumes.into_iter().chain(self.fresh).map(|(_, c)| c);
+        (
+            claims.collect(),
+            self.skipped.into_iter().map(|(_, s)| s).collect(),
+        )
+    }
+}
+
+fn next_of(source: &Source<NextTick>, pick: impl Fn(&NextTick) -> &Tick) -> Next {
+    match source.good().map(pick) {
+        Ok(Tick::At(at)) => Next {
+            at: Some(iso(*at)),
+            reason: None,
+        },
+        Ok(Tick::Unknown(reason)) => Next {
+            at: None,
+            reason: Some(reason.clone()),
+        },
+        Err(e) => Next {
+            at: None,
+            reason: Some(e),
+        },
+    }
+}
+
 fn station(jobs: Vec<Entry>, gap: &Option<String>) -> Station {
     Station {
         state: if gap.is_some() {
@@ -599,6 +726,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     keys.extend(view.issues.keys().cloned());
     let max_run_minutes = config.as_ref().ok().map(|c| c.max_run_minutes);
     let mut buckets: [Vec<Entry>; PLACES] = Default::default();
+    let mut candidates = Candidates::default();
     if records_gap.is_none() {
         for (key, number) in keys {
             let record = latest.get(&(key.clone(), number)).copied();
@@ -609,7 +737,11 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
                 .unwrap_or(&key);
             let usable = scope_repos.is_some() && view.ok_owners.contains(&owner_of(repo));
             let view_for = usable.then_some(&view);
-            let Some((at, fallback)) = place(record, issue, view_for, clock, &mut warnings) else {
+            let placed = place(record, issue, view_for, clock, &mut warnings);
+            if let (true, Some(i)) = (usable, issue) {
+                candidates.note(placed.map(|(at, _)| at), record, i);
+            }
+            let Some((at, fallback)) = placed else {
                 continue;
             };
             let flag = (at == Where::Dispatch).then_some("claimed, no run here");
@@ -682,7 +814,8 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
 
     let busy = record_station_gap.is_none().then_some(engineers.len());
     let wanted = config.as_ref().ok().map(|c| c.concurrency as usize);
-    let total = wanted.unwrap_or(0).max(engineers.len());
+    let busy_now = engineers.len();
+    let total = wanted.unwrap_or(0).max(busy_now);
     let mut slots: Vec<Slot> = Vec::new();
     let mut running = engineers.into_iter();
     for n in 1..=total {
@@ -747,6 +880,21 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         Ok(Tick::At(at)) => (Some(iso(*at)), None),
         Ok(Tick::Unknown(reason)) => (None, Some(reason.clone())),
         Err(_) => (None, None),
+    };
+
+    let (claims, skipped_ready) = candidates.claims();
+    let up_next = UpNext {
+        free_slots: wanted
+            .filter(|_| record_station_gap.is_none())
+            .map(|w| w.saturating_sub(busy_now)),
+        claims: github_gap.is_none().then_some(claims),
+        skipped: if github_gap.is_none() {
+            skipped_ready
+        } else {
+            Vec::new()
+        },
+        librarian: next_of(&src.next_tick, |t| &t.librarian),
+        miner: next_of(&src.next_tick, |t| &t.miner),
     };
 
     let mut local_error: Vec<String> = Vec::new();
@@ -820,5 +968,6 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         },
         today,
         needs_you_first,
+        up_next,
     }
 }

@@ -9,6 +9,7 @@
   const CHECK_MS = 5000;
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const SOURCE_NAMES = { local: "Run records", github: "GitHub", schedule: "Schedule", scope: "Scope" };
+  const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
   const CI_TEXT = { pending: "CI running", success: "CI passed", failure: "CI failed", none: "no checks", unknown: "CI ?" };
 
   const MOVE_MS = 400;
@@ -556,20 +557,81 @@
     return [el("h2", "panel-title", "Keys"), list, shortcutSetting()];
   }
 
-  function panelOverview(model) {
-    const list = el("dl", "facts");
-    for (const [key, name] of Object.entries(SOURCE_NAMES)) {
-      const source = model.sources[key];
-      fact(list, name, source.ok ? "ok" : source.error);
+  function queueNote(text, bad) {
+    return el("p", bad ? "queue-note bad" : "queue-note", text);
+  }
+
+  function claimRow(claim, rank) {
+    const row = el("div", "queue-item");
+    const title = el("span", "queue-title");
+    title.append(dot(claim.repo), `#${claim.issue} ${shortName(claim.repo)} ${claim.title}`);
+    const place = ordinal(rank + 1);
+    row.append(title, el("span", "mono queue-rank", claim.how === "resume" ? `${place} · resume` : place));
+    return row;
+  }
+
+  function queueBlock(model) {
+    const { claims, free_slots: free } = model.up_next;
+    if (claims === null) {
+      const why = model.sources.github.error ?? model.sources.local.error ?? "a source failed";
+      return [queueNote(`The queue is unknown: ${why}. The tick may still claim work.`, true)];
     }
-    const out = [el("h2", "panel-title", "Sources"), list];
+    if (claims.length === 0) return [queueNote("Nothing is waiting. The next tick will not claim anything.")];
+    if (free === 0) {
+      return [
+        el("h3", "panel-sub", "Waiting for a slot"),
+        queueNote(`All engineer slots are busy. ${claims.length} waiting.`),
+      ];
+    }
+    const shown = free === null ? claims : claims.slice(0, free);
+    const out = [el("h3", "panel-sub", "Will be claimed, in order")];
+    const list = el("div", "queue");
+    list.append(...shown.map((claim, rank) => claimRow(claim, rank)));
+    out.push(list);
+    if (shown.length < claims.length) out.push(el("p", "caption", `+${claims.length - shown.length} waiting for a slot`));
+    return out;
+  }
+
+  function nextRun(next) {
+    if (next.at) return formatTime(Date.parse(next.at));
+    return el("span", "unknown-mark", `? ${next.reason ?? "unknown"}`);
+  }
+
+  function panelOverview(model) {
+    const { header, up_next: next } = model;
+    const slots = header.engineers.slots;
+    const free = next.free_slots;
+    const slotText = free === null || slots === null ? "slots unknown" : `${free} of ${slots} slots free`;
+    const clock = el("p", "big mono");
+    if (header.next_tick) {
+      clock.dataset.countdown = header.next_tick;
+      clock.textContent = formatClock((Date.parse(header.next_tick) - nowMs()) / 1000);
+    } else {
+      clock.textContent = "?";
+    }
+    const caption = header.next_tick
+      ? `to the next claim · ${slotText}`
+      : `${header.next_tick_reason ?? model.sources.schedule.error ?? "tick time unknown"} · ${slotText}`;
+    const out = [el("h2", "panel-title", "Up next"), clock, el("p", "caption", caption), ...queueBlock(model)];
+    if (next.skipped.length) {
+      out.push(el("p", "caption", `Skipped: ${next.skipped.map((s) => `#${s.issue} ${s.reason}`).join(" · ")}`));
+    }
+    const runs = el("dl", "facts");
+    fact(runs, "Librarian", nextRun(next.librarian));
+    fact(runs, "Miner", nextRun(next.miner));
+    out.push(runs);
+    const failed = Object.entries(SOURCE_NAMES).filter(([key]) => !model.sources[key].ok);
+    if (failed.length) {
+      const list = el("dl", "facts");
+      for (const [key, name] of failed) fact(list, name, model.sources[key].error);
+      out.push(el("h3", "panel-sub", "Sources"), list);
+    }
     const warnings = model.sources.local.warnings ?? [];
     if (warnings.length) {
       const warn = el("ul", "warnings");
       warn.append(...warnings.map((w) => el("li", "", w)));
       out.push(el("h3", "panel-sub", `${warnings.length} warning${warnings.length === 1 ? "" : "s"}`), warn);
     }
-    out.push(el("p", "empty", "Click a job, or use the arrow keys. The Keys button lists the keys."));
     return out;
   }
 

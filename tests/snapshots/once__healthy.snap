@@ -326,5 +326,38 @@ expression: model(&output)
     "answered": 1,
     "failed": 1,
     "shipped": 1
+  },
+  "up_next": {
+    "claims": [
+      {
+        "how": "new",
+        "issue": 1,
+        "repo": "example-org/svc",
+        "title": "issue 1"
+      },
+      {
+        "how": "new",
+        "issue": 10,
+        "repo": "example-owner/app",
+        "title": "issue 10"
+      }
+    ],
+    "free_slots": 1,
+    "librarian": {
+      "at": "2026-12-17T14:00:00Z",
+      "reason": null
+    },
+    "miner": {
+      "at": null,
+      "reason": "not scheduled"
+    },
+    "skipped": [
+      {
+        "issue": 14,
+        "reason": "an epic",
+        "repo": "example-owner/worker",
+        "title": "issue 14"
+      }
+    ]
   }
 }
