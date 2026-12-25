@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>team-watch · default panel A · Up next</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#141311;color:#E8E5E1;font-family:Inter,system-ui,sans-serif;font-size:13px}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.frame{min-height:100vh;display:flex;flex-direction:column;background:#1C1B19}
+.head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 22px;padding:14px 22px;border-bottom:1px solid #2C2B28;color:#A19C96}
+.head b{color:#E8E5E1;font-weight:600}
+.main{display:flex;flex-grow:1;min-height:0}
+.line{flex-grow:1;padding:24px;display:flex;flex-direction:column;gap:14px;color:#A19C96}
+.line .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.st{padding:8px 12px;border:1px solid #333130;border-radius:8px;font-size:11px;letter-spacing:.1em;text-transform:uppercase}
+.st.hot{border-color:#D06A4C;color:#E8937A}
+.bar{height:2px;background:#5C5650}
+.panel{width:310px;flex:none;border-left:1px solid #2C2B28;padding:20px;display:flex;flex-direction:column;gap:14px}
+.foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 22px;padding:12px 22px;border-top:1px solid #2C2B28}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
+h2{margin:0;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#A19C96;font-weight:500}
+.big{font-size:28px;line-height:1.1}
+.muted{color:#A19C96}.dim{color:#8A8580}.hot{color:#E8937A}
+.item{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid #2C2B28}
+.item:first-of-type{border-top:0}
+.item .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.note{padding:10px 12px;border:1px solid #333130;border-radius:8px;background:#242320}
+.note.bad{border-color:#D06A4C;background:#2A1F1B}
+.grid{display:grid;grid-template-columns:90px minmax(0,1fr);row-gap:8px}
+.grid span:nth-child(odd){color:#A19C96}
+p{margin:0}
+@media (max-width:760px){.main{flex-direction:column}.panel{width:auto;border-left:0;border-top:1px solid #2C2B28}.line{padding:16px}}
+</style></head><body><div data-state="healthy" hidden><div class="frame">
+<div class="head"><b>team-watch</b><span>engineers <b>2 of 4</b> · next tick <b class="mono">6:12</b> · GitHub 12s ago</span></div>
+<div class="main">
+<div class="line"><div class="row"><span class="st">Intake</span><span class="st">Dispatch</span><span class="st">Engineers</span><span class="st">Review</span><span class="st">Shipped</span></div><div class="bar"></div><div class="row"><span class="st hot">Needs you 2</span><span class="st">Chief answer</span></div></div>
+<div class="panel"><h2>Up next</h2><div><p class="big mono">6:12</p><p class="muted">to the next claim · 2 of 4 slots free</p></div>
+<div><h2>Will be claimed, in order</h2><div class="item"><span class="t"><span class="dot" style="background:#6B8B9E"></span>#10 app Add open-source cards to the project deck</span><span class="muted mono">1st</span></div><div class="item"><span class="t"><span class="dot" style="background:#C2A66A"></span>#14 worker issue 14</span><span class="muted mono">2nd</span></div></div>
+<p class="dim">Skipped: #14 is an epic · #13 needs you</p></div>
+</div>
+<div class="foot"><span><span class="hot">Needs you 2</span> · web #6 failed: tests red</span><span class="muted">Today 1 shipped · 1 failed · 1 answered</span></div>
+</div></div><div data-state="empty" hidden><div class="frame">
+<div class="head"><b>team-watch</b><span>engineers <b>0 of 4</b> · next tick <b class="mono">6:12</b> · GitHub 12s ago</span></div>
+<div class="main">
+<div class="line"><div class="row"><span class="st">Intake</span><span class="st">Dispatch</span><span class="st">Engineers</span><span class="st">Review</span><span class="st">Shipped</span></div><div class="bar"></div><div class="row"><span class="st">Needs you 0</span><span class="st">Chief answer</span></div></div>
+<div class="panel"><h2>Up next</h2><div><p class="big mono">6:12</p><p class="muted">to the next claim · 4 of 4 slots free</p></div><p class="note">Nothing is waiting. The next tick will not claim anything.</p></div>
+</div>
+<div class="foot"><span>Needs you 0</span><span class="muted">Today 0 shipped · 0 failed · 0 answered</span></div>
+</div></div><div data-state="github-down" hidden><div class="frame">
+<div class="head"><b>team-watch</b><span>engineers <b>2 of 4</b> · next tick <b class="mono">6:12</b> · GitHub <span class="hot">?</span></span></div>
+<div class="main">
+<div class="line"><div class="row"><span class="st">Intake</span><span class="st">Dispatch</span><span class="st">Engineers</span><span class="st">Review</span><span class="st">Shipped</span></div><div class="bar"></div><div class="row"><span class="st hot">Needs you ≥1 ?</span><span class="st">Chief answer</span></div></div>
+<div class="panel"><h2>Up next</h2><div><p class="big mono">6:12</p><p class="muted">to the next claim · 2 of 4 slots free</p></div><p class="note bad">The queue is unknown: GitHub failed (HTTP 502: bad gateway). The tick may still claim work.</p></div>
+</div>
+<div class="foot"><span><span class="hot">Needs you ≥1 ?</span> · web #6 failed: tests red</span><span class="muted">Today 1 shipped · 1 failed · 1 answered</span></div>
+</div></div>
+<script>const s=new URLSearchParams(location.search).get("state")||"healthy";document.querySelector('[data-state="'+s+'"]').hidden=false;</script>
+</body></html>
