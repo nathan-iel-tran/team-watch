@@ -59,10 +59,13 @@ function healthyIssues() {
   return [
     issue("example-owner/app", 10, ["ready"], "2026-12-10T00:00:00Z", "Add open-source cards to the project deck"),
     issue("example-owner/app", 11, ["claimed:eng"], "2026-12-11T00:00:00Z"),
-    issue("example-owner/web", 13, ["needs-human"], "2026-12-12T00:00:00Z"),
+    issue("example-owner/web", 13, ["needs-human"], "2026-12-12T00:00:00Z", "Rotate the signing key"),
     issue("example-owner/worker", 14, ["ready", "epic"], "2026-12-13T00:00:00Z"),
+    issue("example-owner/app", 7, ["question"], "2026-12-14T00:00:00Z", "Pick the hero image"),
   ];
 }
+
+export const QUESTION = "Which of the two button styles do you want?";
 
 function healthyRecords() {
   return [
@@ -74,7 +77,7 @@ function healthyRecords() {
     record("example-owner/web", 4, "pr", { pr: "https://github.com/example-owner/web/pull/40" }),
     record("example-owner/web", 5, "pr", { pr: "https://github.com/example-owner/web/pull/50" }),
     record("example-owner/web", 6, "failed", { ended: "2026-12-16T20:00:00Z", reason: "tests red" }),
-    record("example-owner/app", 7, "question", { started: "2026-12-15T00:00:00Z", questions: 2 }),
+    record("example-owner/app", 7, "question", { started: "2026-12-15T00:00:00Z", questions: 2, question: QUESTION }),
   ];
 }
 
@@ -86,6 +89,16 @@ function openPr() {
     repository: { nameWithOwner: "example-owner/web" },
     labels: labels(["REVIEWED"]),
     commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] },
+  };
+}
+
+function checkedPr(number, state, names) {
+  return {
+    ...openPr(),
+    number,
+    url: `https://github.com/example-owner/web/pull/${number}`,
+    labels: labels(names),
+    commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] },
   };
 }
 
@@ -135,6 +148,27 @@ function scenario(name) {
           issue("example-owner/app", 100 + i, ["ready"], `2026-12-0${i + 1}T00:00:00Z`),
         ),
         openPrs: [],
+        merged: [],
+      };
+    case "stuck":
+      return {
+        ...base,
+        concurrency: 4,
+        records: [
+          record("example-owner/app", 51, "running", { started: "2026-12-16T20:32:00Z", alive: false }),
+          record("example-owner/web", 52, "running", { started: "2026-12-16T18:02:00Z", alive: true }),
+          record("example-owner/worker", 53, "running", { started: "2026-12-16T20:41:00Z", alive: true }),
+          record("example-owner/web", 54, "pr", {
+            pr: "https://github.com/example-owner/web/pull/54",
+            ended: "2026-12-16T18:00:00Z",
+          }),
+          record("example-owner/web", 55, "pr", {
+            pr: "https://github.com/example-owner/web/pull/55",
+            ended: "2026-12-16T20:00:00Z",
+          }),
+        ],
+        issues: [],
+        openPrs: [checkedPr(54, "FAILURE", []), checkedPr(55, "SUCCESS", ["REVIEWED"])],
         merged: [],
       };
     case "durations":

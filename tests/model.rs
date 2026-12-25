@@ -305,7 +305,176 @@ fn needs_human_takes_its_reason_from_the_record() {
         .iter()
         .map(|j| j.reason.as_deref())
         .collect();
-    assert_eq!(reasons, [Some("needs a key"), Some("needs-human")]);
+    assert_eq!(reasons, [Some("needs a key"), None]);
+}
+
+#[test]
+fn a_question_record_carries_the_question_and_the_footer_gets_the_title() {
+    let sources = world(
+        vec![record(
+            "app",
+            3,
+            "question",
+            json!({"question": "Which button style do you want?"}),
+        )],
+        board(
+            vec![issue("app", 3, &["question"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    let job = &m.stations.needs_you.jobs[0];
+    assert_eq!(
+        job.question.as_deref(),
+        Some("Which button style do you want?")
+    );
+    assert_eq!(job.reason, None);
+    let first = m.needs_you_first.unwrap();
+    assert_eq!(first.title.as_deref(), Some("title 3"));
+}
+
+fn stuck_kinds(model: &Model) -> Vec<(String, &'static str, Option<String>)> {
+    let engineers = model
+        .stations
+        .engineers
+        .slots
+        .iter()
+        .filter_map(|s| s.job.as_ref());
+    engineers
+        .chain(&model.stations.review.jobs)
+        .filter_map(|j| {
+            j.stuck.as_ref().map(|s| {
+                (
+                    format!("{}#{}", j.repo.rsplit('/').next().unwrap(), j.issue),
+                    s.kind,
+                    s.since.clone(),
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_dead_or_overlong_run_is_stuck_and_a_young_one_is_not() {
+    let sources = world(
+        vec![
+            record(
+                "app",
+                1,
+                "running",
+                json!({"started": "2026-12-16T20:32:00Z", "alive": false}),
+            ),
+            record(
+                "app",
+                2,
+                "running",
+                json!({"started": "2026-12-16T18:02:00Z", "alive": true}),
+            ),
+            record(
+                "app",
+                3,
+                "running",
+                json!({"started": "2026-12-16T20:41:00Z", "alive": true}),
+            ),
+            record("app", 4, "running", json!({"alive": false})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    let m = build(&sources);
+    assert_eq!(
+        stuck_kinds(&m),
+        [
+            (
+                "app#2".to_string(),
+                "overrun",
+                Some("2026-12-16T18:02:00Z".to_string())
+            ),
+            (
+                "app#1".to_string(),
+                "process_gone",
+                Some("2026-12-16T20:32:00Z".to_string())
+            ),
+            ("app#4".to_string(), "process_gone", None),
+        ]
+    );
+    assert_eq!(m.header.stuck, Some(3));
+}
+
+#[test]
+fn the_run_limit_comes_from_the_config() {
+    let mut sources = world(
+        vec![record(
+            "app",
+            3,
+            "running",
+            json!({"started": "2026-12-16T20:41:00Z", "alive": true}),
+        )],
+        board(vec![], vec![], vec![]),
+    );
+    sources.config = Source::fetched(
+        serde_json::from_value(json!({"owners": [OWNER], "max_run_minutes": 10})).unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    let m = build(&sources);
+    assert_eq!(stuck_kinds(&m)[0].1, "overrun");
+    let job = m.stations.engineers.slots[0].job.as_ref().unwrap();
+    assert_eq!(job.stuck.as_ref().unwrap().limit_minutes, Some(10));
+}
+
+#[test]
+fn a_failed_ci_at_review_is_stuck_since_the_record_ended() {
+    let sources = world(
+        vec![
+            record(
+                "web",
+                4,
+                "pr",
+                json!({"pr": pr_url("web", 40), "ended": "2026-12-16T18:00:00Z"}),
+            ),
+            record(
+                "web",
+                5,
+                "pr",
+                json!({"pr": pr_url("web", 50), "ended": "2026-12-16T18:00:00Z"}),
+            ),
+        ],
+        board(
+            vec![],
+            vec![
+                open_pr("web", 40, &[], Some("FAILURE")),
+                open_pr("web", 50, &["REVIEWED"], Some("SUCCESS")),
+            ],
+            vec![],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(
+        stuck_kinds(&m),
+        [(
+            "web#4".to_string(),
+            "ci_failed",
+            Some("2026-12-16T18:00:00Z".to_string())
+        )]
+    );
+    assert_eq!(m.header.stuck, Some(1));
+}
+
+#[test]
+fn nothing_stuck_counts_zero_and_unknown_records_count_null() {
+    let healthy = world(
+        vec![record(
+            "app",
+            3,
+            "running",
+            json!({"started": "2026-12-16T20:41:00Z", "alive": true}),
+        )],
+        board(vec![], vec![], vec![]),
+    );
+    assert_eq!(build(&healthy).header.stuck, Some(0));
+    let mut down = world(vec![], board(vec![], vec![], vec![]));
+    down.records = Source::failed("cannot read run records");
+    assert_eq!(build(&down).header.stuck, None);
 }
 
 #[test]
@@ -443,7 +612,8 @@ fn jobs_are_ordered_oldest_first_then_repo_and_issue() {
     );
     let first = m.needs_you_first.unwrap();
     assert_eq!(first.reference, "example-owner/worker#1");
-    assert_eq!(first.reason.as_deref(), Some("question"));
+    assert_eq!(first.reason, None);
+    assert_eq!(first.title.as_deref(), Some("title 1"));
 }
 
 #[test]

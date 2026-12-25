@@ -22,6 +22,7 @@ else
   cd "$top" || exit 1
   while IFS= read -r f; do
     case "$f" in
+      *.png | *.woff2) continue ;;
       src/*/snapshots/* | src/snapshots/* | */snapshots/* | snapshots/*) ;;
       src/*) continue ;;
     esac
