@@ -568,6 +568,54 @@ fn font_files_are_not_scanned_as_text() {
 }
 
 #[test]
+fn a_tracked_file_with_a_non_ascii_name_is_scanned() {
+    let c = corp();
+    let (ok, out) = scan_repo(
+        "git-non-ascii-name",
+        &[("docs/caf\u{e9}.md", &format!("see `{c}/widgets`\n"))],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("docs/caf\u{e9}.md"), "{out}");
+}
+
+#[test]
+fn a_tracked_file_with_a_quote_in_its_name_is_scanned() {
+    let c = corp();
+    let (ok, out) = scan_repo(
+        "git-quote-name",
+        &[("docs/say \"hi\".md", &format!("see `{c}/widgets`\n"))],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("docs/say \"hi\".md"), "{out}");
+}
+
+#[test]
+fn a_git_that_cannot_list_files_fails_the_scan() {
+    let dir = sample_dir("git-ls-fails", "notes.md", "see `example-owner/app`\n");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    common::fake(
+        &bin,
+        "git",
+        "case \"$1\" in rev-parse) echo \"$PWD\" ;; *) echo 'fatal: broken index' >&2; exit 128 ;; esac",
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let (ok, out) = result(
+        Command::new("bash")
+            .arg(script())
+            .current_dir(&dir)
+            .env("PATH", path)
+            .output()
+            .expect("run scan script"),
+    );
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("public-safety: git ls-files exited 128"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_file_name_with_a_colon_fails_the_scan() {
     let dir = sample_dir("colon-name", "a:b.md", "nothing to see\n");
     let (ok, out) = scan(&[&dir]);

@@ -20,14 +20,22 @@ if [ "$#" -gt 0 ]; then
 else
   top=$(git rev-parse --show-toplevel) || exit 1
   cd "$top" || exit 1
-  while IFS= read -r f; do
+  listing=$(mktemp) || exit 1
+  trap 'rm -f "$listing"' EXIT
+  git ls-files -z >"$listing"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "public-safety: git ls-files exited $rc"
+    exit 1
+  fi
+  while IFS= read -r -d '' f; do
     case "$f" in
       *.png | *.woff2) continue ;;
       src/*/snapshots/* | src/snapshots/* | */snapshots/* | snapshots/*) ;;
       src/*) continue ;;
     esac
     [ -f "$f" ] && files+=("$f")
-  done < <(git ls-files)
+  done <"$listing"
 fi
 
 [ "${#files[@]}" -gt 0 ] || exit 0

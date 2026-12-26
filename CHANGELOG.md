@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- fix-4: `scripts/public-safety-scan.sh` prints the findings it already collected before it reports that a later check's `grep` failed, instead of exiting with only the grep error (backlog T1, from the perf-5 review). Tests in `tests/public_safety.rs` pin that order and add the missing cases: a file name with a space (scanned on a path and in a git repo) and a tracked `.woff2` file being skipped (T2).
+- fix-4: `scripts/public-safety-scan.sh` prints the findings it already collected before it reports that a later check's `grep` failed, instead of exiting with only the grep error (backlog T1, from the perf-5 review). Tests in `tests/public_safety.rs` pin that order and add the missing cases: a file name with a space (scanned on a path and in a git repo) and a tracked `.woff2` file being skipped (T2). The repo-mode scan also reads `git ls-files -z`, so a tracked name with non-ASCII bytes or a quote is opened instead of silently dropped (git C-quotes such names without `-z`), and a failing `git ls-files` now fails the scan instead of scanning nothing.
 
 - fix-3: leaving the repo filter box with `Esc` or `Enter` returns focus to the selected job when the control that had focus as the box opened is gone (a live update removed it), instead of the board (issue #28; the case where it still exists was fixed in feat-2). Page tests in `tests/page/needs.test.mjs` pin the issue's repro (busy fixture at 390x844, `Tab` x6, `/`, `app`, `Esc`, `Tab`) and the gone-opener case.
 
