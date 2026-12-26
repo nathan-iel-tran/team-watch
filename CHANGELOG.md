@@ -4,6 +4,8 @@
 
 - perf-4: `TEAM_WATCH_LOCAL_EVERY_MS` sets the server's local collector period (default 5 s, unchanged); a value that is not a whole number of milliseconds above 0 stops the server with exit 1 before it listens. The reset-client test in `tests/binary.rs` runs at 500 ms instead of waiting for two 5 s ticks, so the `binary` test binary goes from a median 10.6 s to 2.1 s, and it still fails if a reset client is logged. New tests: a bad period is refused, and a 200 ms period delivers five events in under 4 s.
 
+- perf-3: CI page tests run on Chromium's headless shell (the build the locked `playwright-core` names, cached by `package-lock.json`) instead of full Chrome. The suite ran in a median 23.9 s instead of 35.2 s on the dev machine. `tests/workflows.rs` checks the cache key and step order.
+
 - perf-2: CI runs the Rust tests with `cargo nextest run --locked` (nextest 0.9.154) plus `cargo test --locked --doc` on ubuntu, macOS and windows, so the 21 test binaries run in one pool instead of one after another. `tests/workflows.rs` fails if a job goes back to `cargo test --locked` or drops the doc tests.
 
 - perf-1: a GitHub refresh runs `team-status --scope-json` and every owner's `gh api graphql` at the same time instead of one after another, and `--once` and `--snapshot` run the local, GitHub and schedule collectors at the same time. A two-owner `--once` went from a median 4.9 s to 2.3 s; the live board's GitHub data lands as soon as the slowest query answers. Each source still fails on its own.

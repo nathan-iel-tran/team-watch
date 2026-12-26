@@ -93,7 +93,7 @@ The `.html` files next to the SVGs are the editable sources, drawn with the diag
 - `npm ci`, once, then `npm test` for the page tests
 - `TEAM_WATCH_CHROME=/path/to/chrome npm test` to use a specific Chrome or Chromium binary
 
-The page tests (`tests/page/*.test.mjs`, Node 22 with `node:test` and `playwright-core`) build the binary, write `--snapshot` files, serve the page and drive it in a real browser. They need Chrome installed locally, which `playwright-core` finds as the `chrome` channel; with no Chrome, or to pick another, set `TEAM_WATCH_CHROME` to the executable.
+The page tests (`tests/page/*.test.mjs`, Node 22 with `node:test` and `playwright-core`) build the binary, write `--snapshot` files, serve the page and drive it in a real browser. They need Chrome installed locally, which `playwright-core` finds as the `chrome` channel; with no Chrome, or to pick another, set `TEAM_WATCH_CHROME` to the executable. CI runs them on Chromium's headless shell (`npx playwright-core install --only-shell chromium`, the build the locked `playwright-core` names), which runs the suite about a third faster than full Chrome; the same binary works locally.
 
 The `install.ps1` tests (`cargo test --test install`) run the script under every PowerShell on `PATH` (`pwsh` everywhere, plus `powershell.exe` on Windows) with a fake `cargo`. With no `pwsh` on `PATH` they skip and print `SKIPPED`, which `cargo test` hides unless you pass `-- --nocapture`. Set `TEAM_WATCH_REQUIRE_PWSH=1` to fail instead of skip (on Windows that means `powershell.exe` itself must be on `PATH`); CI sets it on the ubuntu and windows jobs.
 
