@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use common::fake;
 use jiff::Timestamp;
-use team_watch::collect::{collect_once, fetch_github, fetch_local, read_owners, Sources};
+use team_watch::collect::{
+    collect_once, fetch_github, fetch_local, read_owners, Collector, Sources,
+};
 use team_watch::live::{Collectors, Now, Shared, Wake};
 use team_watch::runner::Runner;
 use team_watch::sources::Dirs;
@@ -91,8 +93,13 @@ fn wait_until(shared: &Shared, ready: impl Fn(&Sources) -> bool) {
 fn the_three_collectors_fill_the_shared_sources_once_each() {
     let world = world(&status_script());
     let shared = Shared::new();
-    let collectors =
-        Collectors::start(&shared, world.runner(), Ok(world.dirs.clone()), fixed_now());
+    let collectors = Collectors::start(
+        &shared,
+        world.runner(),
+        Ok(world.dirs.clone()),
+        fixed_now(),
+        Collector::Local.every(),
+    );
     wait_until(&shared, |s| {
         s.records.good().is_ok()
             && s.config.good().is_ok()
@@ -129,8 +136,13 @@ fn no_lock_is_held_while_a_command_runs() {
     );
     let world = world(&blocked);
     let shared = Shared::new();
-    let collectors =
-        Collectors::start(&shared, world.runner(), Ok(world.dirs.clone()), fixed_now());
+    let collectors = Collectors::start(
+        &shared,
+        world.runner(),
+        Ok(world.dirs.clone()),
+        fixed_now(),
+        Collector::Local.every(),
+    );
     assert_eq!(fs::read_to_string(&started).unwrap(), "up\n");
     let (done, finished) = mpsc::channel();
     let probe = {
