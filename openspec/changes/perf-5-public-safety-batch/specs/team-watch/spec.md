@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Public-safety scan fails closed
-`scripts/public-safety-scan.sh` SHALL report every finding as `public-safety: <file>:<line>:<match> (<check>)`, grouped by file in scan order, and SHALL exit 1 when `grep` itself fails or a scanned file name contains a colon.
+`scripts/public-safety-scan.sh` SHALL report every finding as `public-safety: <file>:<line>:<match> (<check>)`, grouped by file in scan order, and SHALL exit 1 when `grep` itself fails, when `grep` prints a line that names no scanned file, when a scanned file name contains a colon, and when a scanned file is named `-`.
 
 #### Scenario: Several files
 - **WHEN** a scan covers several files with findings from different checks and a clean file among them

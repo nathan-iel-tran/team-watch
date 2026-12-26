@@ -32,10 +32,15 @@ fi
 
 [ "${#files[@]}" -gt 0 ] || exit 0
 for f in "${files[@]}"; do
-  case "$f" in *:*)
-    echo "public-safety: $f (a file name with a colon cannot be scanned)"
-    exit 1
-    ;;
+  case "$f" in
+    *:*)
+      echo "public-safety: $f (a file name with a colon cannot be scanned)"
+      exit 1
+      ;;
+    -)
+      echo "public-safety: - (grep reads a file named - as standard input, so it cannot be scanned)"
+      exit 1
+      ;;
   esac
 done
 

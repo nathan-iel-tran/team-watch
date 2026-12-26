@@ -451,6 +451,53 @@ fn every_file_of_a_scan_is_reported_on_its_own_in_file_order() {
 }
 
 #[test]
+fn a_tracked_file_named_dash_fails_the_scan() {
+    let c = corp();
+    let (ok, out) = scan_repo("dash-name", &[("-", &format!("\"{c}/widgets\"\n"))]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("public-safety: - (grep reads"), "{out}");
+}
+
+fn scan_with_grep(name: &str, grep_body: &str) -> (bool, String) {
+    let dir = sample_dir(name, "notes.md", "see `example-owner/app`\n");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("grep"), format!("#!/bin/sh\n{grep_body}\n")).unwrap();
+    assert!(Command::new("chmod")
+        .arg("+x")
+        .arg(bin.join("grep"))
+        .status()
+        .unwrap()
+        .success());
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    result(
+        Command::new("bash")
+            .arg(script())
+            .arg(dir.join("notes.md").parent().unwrap())
+            .env("PATH", path)
+            .output()
+            .expect("run scan script"),
+    )
+}
+
+#[test]
+fn a_grep_that_errors_fails_the_scan() {
+    let (ok, out) = scan_with_grep("grep-error", "exit 2");
+    assert!(!ok, "{out}");
+    assert!(out.contains("public-safety: grep exited 2"), "{out}");
+}
+
+#[test]
+fn grep_output_without_a_scanned_file_fails_the_scan() {
+    let (ok, out) = scan_with_grep("grep-stray", "echo 'Binary file x matches'");
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("public-safety: unexpected grep output: Binary file x matches"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_file_name_with_a_colon_fails_the_scan() {
     let dir = sample_dir("colon-name", "a:b.md", "nothing to see\n");
     let (ok, out) = scan(&[&dir]);

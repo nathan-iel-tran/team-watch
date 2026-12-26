@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- perf-5: `scripts/public-safety-scan.sh` runs each of its eight checks as one `grep` over every file instead of about 16 processes per file, and prints the same findings in the same per-file order. A scan of this repo went from a median 3.59 s to 0.87 s. It now also fails, instead of skipping, when `grep` itself errors or a file name holds a colon, which its `file:line` output cannot carry. Tests in `tests/public_safety.rs` pin the per-file order across several files and the colon refusal.
+- perf-5: `scripts/public-safety-scan.sh` runs each of its eight checks as one `grep` over every file instead of about 16 processes per file, and prints the same findings in the same per-file order. A scan of this repo went from a median 3.59 s to 0.87 s. It now also fails, instead of skipping, when `grep` itself errors or prints a line for no scanned file, when a file name holds a colon (its `file:line` output cannot carry one) and when a tracked file is named `-` (grep would read standard input instead). Tests in `tests/public_safety.rs` pin the per-file order across several files and each refusal.
 
 - perf-2: CI runs the Rust tests with `cargo nextest run --locked` (nextest 0.9.154) plus `cargo test --locked --doc` on ubuntu, macOS and windows, so the 21 test binaries run in one pool instead of one after another. `tests/workflows.rs` fails if a job goes back to `cargo test --locked` or drops the doc tests.
 

@@ -1,5 +1,5 @@
 ## 1. Batched scan
-- [x] 1.1 Tests first (`tests/public_safety.rs`): findings across several files come out per file in file order (passes on the old script too); a file name with a colon fails the scan
+- [x] 1.1 Tests first (`tests/public_safety.rs`): findings across several files come out per file in file order (passes on the old script too); a file name with a colon, a file named `-`, a grep error and stray grep output each fail the scan
 - [x] 1.2 `scripts/public-safety-scan.sh`: one `grep -H` per check over every file; a `grep` error or a colon file name fails the scan
 - [x] 1.3 Old and new script give byte-identical output on the repo, on a corpus of bad and allowed strings and on the repo's `tests`, `docs`, `design`, `assets`, `openspec` and `src` as scan roots
 
