@@ -3,7 +3,7 @@
 - `cargo test` runs the 21 test binaries one after another. Most finish in milliseconds, but `binary` (about 11 s), `public_safety` (about 9 s on macOS), `server` (about 8 s) and `install` (about 5 s) each wait for the one before.
 
 ## What Changes
-- The ubuntu, macOS and windows test jobs run `cargo nextest run --locked`. It runs every test of every binary in one pool, each in its own process, so the binaries no longer wait for each other. nextest is installed with `taiki-e/install-action`, pinned to 0.9.154 and checked against that action's checksums.
+- The ubuntu, macOS and windows test jobs run `cargo nextest run --locked`. It runs every test of every binary in one pool, each in its own process, so the binaries no longer wait for each other. nextest is installed by the install-action step, pinned to 0.9.154 and checked against that action's checksums.
 - nextest does not run doc tests, so each of those jobs also runs `cargo test --locked --doc`. No test is skipped.
 - `tests/workflows.rs` fails if either job goes back to `cargo test --locked` or drops the doc tests.
 
