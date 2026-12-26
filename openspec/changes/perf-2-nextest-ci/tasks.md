@@ -4,5 +4,5 @@
 
 ## 2. Docs and gates
 - [x] 2.1 CHANGELOG perf-2
-- [ ] 2.2 CI before and after timings (n >= 3) in the PR proof
+- [x] 2.2 CI before and after timings (n >= 3) in the PR proof
 - [x] 2.3 `openspec validate perf-2-nextest-ci --strict` clean; `cargo test`, clippy, fmt
