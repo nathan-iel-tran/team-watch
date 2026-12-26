@@ -417,7 +417,7 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
     let [method, target, version] = parts[..] else {
         return Err("bad request line");
     };
-    if !is_token(method) || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+    if !is_token(method) {
         return Err("bad method");
     }
     if !matches!(version, "HTTP/1.1" | "HTTP/1.0") {

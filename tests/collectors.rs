@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use team_watch::collect::{
     collect_once, fetch_github, fetch_local, read_owners, Collector, Sources,
 };
-use team_watch::live::{Collectors, Now, Shared, Wake};
+use team_watch::live::{finish_run, Collectors, Now, Shared, Wake};
 use team_watch::runner::Runner;
 use team_watch::sources::Dirs;
 
@@ -221,6 +221,59 @@ fn an_unreadable_config_queries_no_owner_and_is_recorded() {
     assert!(sources.boards.is_empty());
     assert!(sources.config.good().unwrap_err().contains("config.json"));
     assert!(!world.bin.path().join("gh-calls").exists());
+}
+
+#[test]
+fn a_listener_failure_is_reported_before_the_collectors_finish_their_running_fetch() {
+    let release = tempfile::tempdir().unwrap();
+    let gate = release.path().join("go");
+    let started = release.path().join("started");
+    let blocked = format!(
+        "case \"$1\" in --json) touch '{started}'; while [ ! -e '{gate}' ]; do sleep 0.02; done; echo '[]';; --scope-json) echo '{SCOPE}';; esac",
+        started = started.display(),
+        gate = gate.display(),
+    );
+    let world = world(&blocked);
+    let shared = Shared::new();
+    let collectors = Collectors::start(
+        &shared,
+        world.runner(),
+        Ok(world.dirs.clone()),
+        fixed_now(),
+        Collector::Local.every(),
+    );
+    while !started.exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    shared.stop();
+    let (reports, reported) = mpsc::channel();
+    let finishing = thread::spawn(move || {
+        finish_run(Err("listener is gone".into()), collectors, |line| {
+            reports.send(line.to_string()).unwrap();
+        })
+    });
+    assert_eq!(reported.recv_timeout(LONG).unwrap(), "listener is gone");
+    assert!(!finishing.is_finished());
+    fs::write(&gate, "").unwrap();
+    assert!(!finishing.join().unwrap());
+    assert!(reported.try_recv().is_err());
+}
+
+#[test]
+fn a_clean_run_reports_nothing_and_succeeds() {
+    let world = world(&status_script());
+    let shared = Shared::new();
+    let collectors = Collectors::start(
+        &shared,
+        world.runner(),
+        Ok(world.dirs.clone()),
+        fixed_now(),
+        Collector::Local.every(),
+    );
+    shared.stop();
+    let mut lines = Vec::new();
+    assert!(finish_run(Ok(()), collectors, |line| lines.push(line.to_string())));
+    assert!(lines.is_empty(), "{lines:?}");
 }
 
 fn gated(gate: &std::path::Path, parties: usize, then: &str) -> String {
