@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf-5: `scripts/public-safety-scan.sh` runs each of its eight checks as one `grep` over every file instead of about 16 processes per file, and prints the same findings in the same per-file order. A scan of this repo went from a median 3.59 s to 0.87 s. It now also fails, instead of skipping, when `grep` itself errors or prints a line for no scanned file, when a file name holds a colon (its `file:line` output cannot carry one) and when a tracked file is named `-` (grep would read standard input instead). Tests in `tests/public_safety.rs` pin the per-file order across several files and each refusal.
+
 - perf-4: `TEAM_WATCH_LOCAL_EVERY_MS` sets the server's local collector period (default 5 s, unchanged); a value that is not a whole number of milliseconds above 0 stops the server with exit 1 before it listens. The reset-client test in `tests/binary.rs` runs at 500 ms instead of waiting for two 5 s ticks, so the `binary` test binary goes from a median 10.6 s to 2.1 s, and it still fails if a reset client is logged. New tests: a bad period is refused, and a 200 ms period delivers five events in under 4 s.
 
 - perf-3: CI page tests run on Chromium's headless shell (the build the locked `playwright-core` names, cached by `package-lock.json`) instead of full Chrome. The suite ran in a median 23.9 s instead of 35.2 s on the dev machine. `tests/workflows.rs` checks the cache key and step order.

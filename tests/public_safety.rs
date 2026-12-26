@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -416,5 +418,88 @@ fn backtick_slug_in_markdown_fails() {
         "bad-md-backtick",
         "notes.md",
         &format!("see `{c}/widgets` for details\n"),
+    );
+}
+
+#[test]
+fn every_file_of_a_scan_is_reported_on_its_own_in_file_order() {
+    let c = corp();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("many-files");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.md"), format!("see `{c}/one`\n")).unwrap();
+    fs::write(dir.join("b.md"), "see `example-owner/two`\n").unwrap();
+    fs::write(dir.join("c.json"), format!(r#"{{"owner": "{c}"}}"#)).unwrap();
+    fs::write(
+        dir.join("d.rs"),
+        format!("let u = \"https://github.com/{c}/x\";\n"),
+    )
+    .unwrap();
+    let (ok, out) = scan(&[&dir]);
+    assert!(!ok, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    let a = dir.join("a.md").display().to_string();
+    let c_json = dir.join("c.json").display().to_string();
+    let d = dir.join("d.rs").display().to_string();
+    assert_eq!(
+        lines,
+        [
+            format!("public-safety: {a}:1:`{c}/one` (owner/repo string)"),
+            format!("public-safety: {c_json}:1:{c} (owner field)"),
+            format!("public-safety: {d}:1:github.com/{c} (github url owner)"),
+        ],
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tracked_file_named_dash_fails_the_scan() {
+    let c = corp();
+    let (ok, out) = scan_repo("dash-name", &[("-", &format!("\"{c}/widgets\"\n"))]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("public-safety: - (grep reads"), "{out}");
+}
+
+fn scan_with_grep(name: &str, grep_body: &str) -> (bool, String) {
+    let dir = sample_dir(name, "notes.md", "see `example-owner/app`\n");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    common::fake(&bin, "grep", grep_body);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    result(
+        Command::new("bash")
+            .arg(script())
+            .arg(dir.join("notes.md").parent().unwrap())
+            .env("PATH", path)
+            .output()
+            .expect("run scan script"),
+    )
+}
+
+#[test]
+fn a_grep_that_errors_fails_the_scan() {
+    let (ok, out) = scan_with_grep("grep-error", "exit 2");
+    assert!(!ok, "{out}");
+    assert!(out.contains("public-safety: grep exited 2"), "{out}");
+}
+
+#[test]
+fn grep_output_without_a_scanned_file_fails_the_scan() {
+    let (ok, out) = scan_with_grep("grep-stray", "echo 'Binary file x matches'");
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("public-safety: unexpected grep output: Binary file x matches"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_file_name_with_a_colon_fails_the_scan() {
+    let dir = sample_dir("colon-name", "a:b.md", "nothing to see\n");
+    let (ok, out) = scan(&[&dir]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("a:b.md (a file name with a colon cannot be scanned)"),
+        "{out}"
     );
 }
