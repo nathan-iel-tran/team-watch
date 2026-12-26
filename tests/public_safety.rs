@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -462,13 +464,7 @@ fn scan_with_grep(name: &str, grep_body: &str) -> (bool, String) {
     let dir = sample_dir(name, "notes.md", "see `example-owner/app`\n");
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("grep"), format!("#!/bin/sh\n{grep_body}\n")).unwrap();
-    assert!(Command::new("chmod")
-        .arg("+x")
-        .arg(bin.join("grep"))
-        .status()
-        .unwrap()
-        .success());
+    common::fake(&bin, "grep", grep_body);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     result(
         Command::new("bash")
