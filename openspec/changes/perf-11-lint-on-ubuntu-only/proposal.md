@@ -4,7 +4,7 @@
 
 ## What Changes
 - In the `test` job of `.github/workflows/ci.yml`, the clippy and `cargo fmt --check` steps run only when `matrix.os == 'ubuntu-latest'`.
-- `tests/workflows.rs` checks that both steps appear once with that guard, and fails if any file in `src/`, `tests/` or `build.rs` has a `#[cfg]`, `#![cfg]` or `cfg_attr` attribute naming `target_os = "macos"` or `target_vendor = "apple"` (also inside `any()` / `all()`). `cfg!()` expressions pass.
+- `tests/workflows.rs` checks that both steps appear once with that guard, and fails if any file in `src/`, `tests/` or `build.rs` has a `#[cfg]`, `#![cfg]` or `cfg_attr` attribute naming `target_os = "macos"` or `target_vendor = "apple"` (also inside `any()` / `all()`, and when rustfmt wraps the attribute over several lines) or `not(target_os = "linux")`, which would keep code on macOS only. `cfg!()` expressions pass.
 
 ## Non-goals
 - No lint is dropped: clippy and fmt still gate every PR on ubuntu.

@@ -213,16 +213,30 @@ fn no_source_or_test_file_has_a_macos_only_cfg() {
     );
 }
 
-fn macos_only_attributes(text: &str) -> Vec<&str> {
+fn macos_only_attributes(text: &str) -> Vec<String> {
     let banned = [
         ["target_os = \"", "macos\""].concat(),
         ["target_vendor = \"", "apple\""].concat(),
+        ["not(target_os = \"", "linux\")"].concat(),
     ];
-    text.lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with("#[") || line.starts_with("#!["))
-        .filter(|line| banned.iter().any(|word| line.contains(word.as_str())))
-        .collect()
+    let mut found = Vec::new();
+    let mut open: Option<(String, i32)> = None;
+    for line in text.lines().map(str::trim) {
+        let (mut attribute, mut depth) = match open.take() {
+            Some(pending) => pending,
+            None if line.starts_with("#[") || line.starts_with("#![") => (String::new(), 0),
+            None => continue,
+        };
+        attribute.push_str(line);
+        attribute.push(' ');
+        depth += line.matches('[').count() as i32 - line.matches(']').count() as i32;
+        if depth > 0 {
+            open = Some((attribute, depth));
+        } else if banned.iter().any(|word| attribute.contains(word.as_str())) {
+            found.push(attribute.trim_end().to_string());
+        }
+    }
+    found
 }
 
 #[test]
@@ -244,5 +258,18 @@ fn a_cfg_attribute_for_macos_is_found_but_a_cfg_expression_is_not() {
         macos_only_attributes(&format!("#[cfg_attr(any(windows, {vendor}), ignore)]")).len(),
         1
     );
+    assert_eq!(
+        macos_only_attributes(&format!(
+            "#[cfg_attr(\n    {os},\n    ignore = \"a long reason\"\n)]\nfn a() {{}}"
+        ))
+        .len(),
+        1
+    );
+    let not_linux = ["not(target_os = \"", "linux\")"].concat();
+    assert_eq!(
+        macos_only_attributes(&format!("#[cfg({not_linux})]")).len(),
+        1
+    );
     assert!(macos_only_attributes("#[cfg(unix)]").is_empty());
+    assert!(macos_only_attributes("#[cfg(target_os = \"linux\")]").is_empty());
 }
