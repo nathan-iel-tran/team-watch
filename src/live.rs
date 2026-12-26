@@ -164,6 +164,30 @@ pub fn run_collector_every(
     })
 }
 
+/// Ends a run after `Shared::stop`: a listener failure goes to `report` at once, before the wait for
+/// the collectors, whose running fetch can take a minute; a collector failure follows. True when
+/// nothing failed.
+pub fn finish_run(
+    served: Result<(), String>,
+    collectors: Collectors,
+    mut report: impl FnMut(&str),
+) -> bool {
+    let listener_ok = match &served {
+        Ok(()) => true,
+        Err(failure) => {
+            report(failure);
+            false
+        }
+    };
+    match collectors.join() {
+        Ok(()) => listener_ok,
+        Err(failure) => {
+            report(&failure);
+            false
+        }
+    }
+}
+
 /// The three collector threads of the design.
 pub struct Collectors {
     threads: Vec<JoinHandle<()>>,

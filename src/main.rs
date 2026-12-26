@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use team_watch::collect::{collect_once, Collector};
 use team_watch::launch;
-use team_watch::live::{Collectors, Now, Shared};
+use team_watch::live::{finish_run, Collectors, Now, Shared};
 use team_watch::model::{self, Clock};
 use team_watch::page;
 use team_watch::runner::Runner;
@@ -111,7 +111,7 @@ fn open_browser(opener: &launch::Opener) {
     }
 }
 
-fn serve(cli: &Cli) -> Result<(), String> {
+fn serve(cli: &Cli) -> Result<bool, String> {
     let local_every = local_every()?;
     let listener = server::bind(cli.port)?;
     let port = listener
@@ -141,10 +141,9 @@ fn serve(cli: &Cli) -> Result<(), String> {
     let served = server.wait();
     shared.stop();
     server.stop();
-    match (served, collectors.join()) {
-        (Err(listener), Err(collectors)) => Err(format!("{listener}; {collectors}")),
-        (served, joined) => served.and(joined),
-    }
+    Ok(finish_run(served, collectors, |failure| {
+        eprintln!("team-watch: {failure}");
+    }))
 }
 
 fn main() -> ExitCode {
@@ -165,7 +164,8 @@ fn main() -> ExitCode {
         };
     }
     match serve(&cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("team-watch: {e}");
             ExitCode::FAILURE
