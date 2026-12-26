@@ -64,6 +64,62 @@ expression: model(&output)
       "ok": true
     }
   },
+  "sprites": {
+    "cols": 10,
+    "error": null,
+    "frames": {
+      "chief": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      },
+      "designer": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      },
+      "eng": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      },
+      "librarian": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      },
+      "mechanic": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      },
+      "miner": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      },
+      "reviewer": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      },
+      "security": {
+        "blocked": 2,
+        "done": 2,
+        "idle": 2,
+        "working": 4
+      }
+    },
+    "sheet": "/sprites/38b2d6b827f7d14c.png",
+    "source": "default"
+  },
   "stations": {
     "chief_answer": {
       "error": null,
@@ -214,12 +270,14 @@ expression: model(&output)
     "librarian": {
       "error": null,
       "last": "2026-12-16",
-      "state": "ok"
+      "state": "ok",
+      "today": false
     },
     "miner": {
       "error": null,
       "last": null,
-      "state": "ok"
+      "state": "ok",
+      "today": false
     },
     "needs_you": {
       "error": null,

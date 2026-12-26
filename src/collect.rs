@@ -5,6 +5,7 @@ use jiff::Timestamp;
 
 use crate::runner::Runner;
 use crate::sources::{self, Board, Config, Dirs, NextTick, Records, Scope, SourceError};
+use crate::sprites::Sheet;
 
 /// The three collector threads of the design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +139,7 @@ pub struct Sources {
     pub config: Source<Config>,
     pub librarian: Source<Option<String>>,
     pub miner: Source<Option<String>>,
+    pub sprites: Sheet,
     pub boards: BTreeMap<String, Source<Board>>,
 }
 
@@ -151,6 +153,7 @@ impl Sources {
             config: Source::empty(),
             librarian: Source::empty(),
             miner: Source::empty(),
+            sprites: Sheet::default_sheet(),
             boards: BTreeMap::new(),
         }
     }
@@ -160,6 +163,7 @@ impl Sources {
         self.config.update(fetch.config, at);
         self.librarian.update(fetch.librarian, at);
         self.miner.update(fetch.miner, at);
+        self.sprites = fetch.sprites;
     }
 
     pub fn apply_github(&mut self, fetch: GithubFetch, at: Timestamp) {
@@ -210,6 +214,7 @@ pub struct LocalFetch {
     config: Fetch<Config>,
     librarian: Fetch<Option<String>>,
     miner: Fetch<Option<String>>,
+    sprites: Sheet,
 }
 
 /// What one run of the GitHub collector read: the scope and one board per owner.
@@ -232,9 +237,18 @@ fn in_dirs<T>(dirs: &Fetch<Dirs>, read: impl FnOnce(&Dirs) -> Fetch<T>) -> Fetch
 }
 
 pub fn fetch_local(runner: &Runner, dirs: &Fetch<Dirs>) -> LocalFetch {
+    let config = in_dirs(dirs, sources::config);
+    let sprites = match (&config, dirs) {
+        (Ok(config), Ok(dirs)) => Sheet::load(
+            config.sprites.as_ref().and_then(|s| s.path.as_deref()),
+            &dirs.config,
+        ),
+        _ => Sheet::default_sheet(),
+    };
     LocalFetch {
         records: sources::records(runner),
-        config: in_dirs(dirs, sources::config),
+        config,
+        sprites,
         librarian: in_dirs(dirs, |d| sources::last_report(d, "librarian")),
         miner: in_dirs(dirs, |d| sources::last_report(d, "miner")),
     }

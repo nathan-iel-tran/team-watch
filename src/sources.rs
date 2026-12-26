@@ -233,9 +233,17 @@ fn default_max_run() -> u32 {
     90
 }
 
-/// The four `config.json` keys team-watch reads.
+/// The `sprites` object of `config.json`.
+#[derive(Debug, Deserialize)]
+pub struct SpritesConfig {
+    pub path: Option<String>,
+}
+
+/// The `config.json` keys team-watch reads.
 #[derive(Debug, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub sprites: Option<SpritesConfig>,
     #[serde(default)]
     pub owners: Vec<String>,
     #[serde(default = "default_concurrency")]

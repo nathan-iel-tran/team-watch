@@ -63,6 +63,29 @@ describe("served page", () => {
       await context.close();
     }));
 
+  it("serves the sprite sheet the strip draws from, under the page CSP", () =>
+    withServer("healthy", async ({ url }) => {
+      const { page, context, problems, violations } = await open(browser, url);
+      await page.waitForSelector('[data-conn="live"]');
+      await page.waitForSelector(".captain");
+      const sheet = await page.$eval(".captains", (e) => getComputedStyle(e).getPropertyValue("--sheet"));
+      assert.match(sheet, /^url\("\/sprites\/[0-9a-f]{16}\.png"\)$/);
+      const width = await page.evaluate(
+        (css) =>
+          new Promise((resolve) => {
+            const image = new Image();
+            image.onload = () => resolve(image.naturalWidth);
+            image.onerror = () => resolve(0);
+            image.src = css.slice(5, -2);
+          }),
+        sheet,
+      );
+      assert.equal(width, 160);
+      assert.deepEqual(await violations(), []);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
   it("renders a hostile title and a javascript: PR as text when served live", () =>
     withServer("hostile", async ({ url }) => {
       const { page, context, problems, violations } = await open(browser, url);

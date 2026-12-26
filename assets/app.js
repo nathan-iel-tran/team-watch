@@ -427,6 +427,130 @@
     );
   }
 
+  const ROLES = ["chief", "eng", "designer", "reviewer", "security", "mechanic", "librarian", "miner"];
+  const ROLE_NAMES = {
+    chief: "Chief",
+    eng: "Eng",
+    designer: "Designer",
+    reviewer: "Reviewer",
+    security: "Security",
+    mechanic: "Mechanic",
+    librarian: "Librarian",
+    miner: "Miner",
+  };
+  const ROLE_LABELS = { "role:design": "designer", "role:security": "security", "role:mechanic": "mechanic" };
+  const SPRITE_STATES = ["idle", "working", "blocked", "done"];
+  const SHEET_URL = /^(data:image\/png;base64,[A-Za-z0-9+/=]+|\/sprites\/[0-9a-f]+\.png)$/;
+  const MARKS = { blocked: "!", done: "✓" };
+
+  const captains = { cards: new Map(), sheet: new CSSStyleSheet(), key: null };
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, captains.sheet];
+
+  function roleOf(job) {
+    const label = (job.labels ?? []).find((name) => ROLE_LABELS[name]);
+    return label ? ROLE_LABELS[label] : "eng";
+  }
+
+  function captainFacts(model) {
+    const { stations, today } = model;
+    const facts = new Map(ROLES.map((role) => [role, { jobs: 0, blocked: false, done: false, unknown: [] }]));
+    const hold = (role, job, blocked) => {
+      const fact = facts.get(role);
+      fact.jobs += 1;
+      if (blocked || job.stuck) fact.blocked = true;
+    };
+    const feed = (roles, name) => {
+      const st = stations[name];
+      if (st.state === "ok") return;
+      for (const role of roles) facts.get(role).unknown.push(`${STATION_LABELS[name] ?? name}: ${st.error ?? "unknown"}`);
+    };
+    const makers = ["eng", "designer", "security", "mechanic"];
+    for (const job of stations.intake.jobs) hold("chief", job, false);
+    for (const job of stations.chief_answer.jobs) hold("chief", job, false);
+    for (const slot of stations.engineers.slots) if (slot.job) hold(roleOf(slot.job), slot.job, false);
+    for (const job of stations.needs_you.jobs) hold(roleOf(job), job, true);
+    for (const job of stations.review.jobs) hold("reviewer", job, false);
+    feed(["chief"], "intake");
+    feed(["chief"], "chief_answer");
+    feed(makers, "engineers");
+    feed(makers, "needs_you");
+    feed(["reviewer"], "review");
+    for (const job of stations.shipped.jobs) {
+      facts.get(roleOf(job)).done = true;
+      facts.get("reviewer").done = true;
+    }
+    if (today.answered > 0) facts.get("chief").done = true;
+    for (const name of ["librarian", "miner"]) {
+      const report = stations[name];
+      const fact = facts.get(name);
+      if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: ${report.error ?? "unknown"}`);
+      else if (report.today) fact.done = true;
+    }
+    return facts;
+  }
+
+  function captainRules(sprites) {
+    const url = SHEET_URL.test(sprites.sheet) ? sprites.sheet : null;
+    const rules = [`.captains { --sheet: ${url ? `url("${url}")` : "none"}; --cols: ${Number(sprites.cols) || 1}; }`];
+    ROLES.forEach((role, row) => {
+      let from = 0;
+      for (const name of SPRITE_STATES) {
+        const n = Number(sprites.frames?.[role]?.[name]);
+        const count = Number.isInteger(n) && n > 0 ? n : 1;
+        rules.push(
+          `.captain[data-role="${role}"][data-state="${name}"] .sprite { --row: ${row}; --from: ${from}; --n: ${count}; }`,
+        );
+        from += count;
+      }
+    });
+    return rules.join("\n");
+  }
+
+  function captainCard(role) {
+    const card = el("div", "captain");
+    card.dataset.role = role;
+    const sprite = el("span", "sprite");
+    sprite.setAttribute("role", "img");
+    card.append(sprite, el("span", "mark"), el("span", "badge"), el("span", "name", ROLE_NAMES[role]));
+    card.querySelector(".mark").setAttribute("aria-hidden", "true");
+    return card;
+  }
+
+  function paintCaptains(model) {
+    const section = $("#captains");
+    const key = JSON.stringify([model.sprites.sheet, model.sprites.cols, model.sprites.frames]);
+    if (key !== captains.key) {
+      captains.key = key;
+      captains.sheet.replaceSync(captainRules(model.sprites));
+    }
+    if (!captains.cards.size) {
+      for (const role of ROLES) captains.cards.set(role, captainCard(role));
+      section.append(...captains.cards.values());
+    }
+    const facts = captainFacts(model);
+    for (const role of ROLES) {
+      const fact = facts.get(role);
+      const card = captains.cards.get(role);
+      const name = fact.blocked ? "blocked" : fact.jobs > 0 ? "working" : fact.done ? "done" : "idle";
+      if (card.dataset.state !== name) card.dataset.state = name;
+      const unknown = fact.unknown.length > 0;
+      const badge = $(".badge", card);
+      badge.textContent = unknown ? "?" : String(fact.jobs);
+      badge.title = unknown ? fact.unknown.join("; ") : `${fact.jobs} in hand`;
+      $(".mark", card).textContent = MARKS[name] ?? "";
+      const sprite = $(".sprite", card);
+      const label = `${ROLE_NAMES[role]}, ${name}, ${unknown ? "unknown count" : `${fact.jobs} in hand`}`;
+      if (sprite.getAttribute("aria-label") !== label) sprite.setAttribute("aria-label", label);
+    }
+    let note = $(".captains-note", section);
+    const failed = model.sprites.error;
+    if (!failed) note?.remove();
+    else {
+      note ??= section.insertBefore(el("p", "captains-note"), section.firstChild);
+      note.replaceChildren(el("span", "unknown-mark", "?"), ` ${failed} Showing the default sprites.`);
+    }
+  }
+
   function entries(model) {
     const found = [];
     for (const name of LOOP) {
@@ -782,6 +906,7 @@
     paintNotes(model);
     paintFooter(model);
     paintStrip(model);
+    paintCaptains(model);
     paintPanel(model);
     paintFooterButtons();
     const chosen = entries(model).find((e) => e.key === state.sel);
