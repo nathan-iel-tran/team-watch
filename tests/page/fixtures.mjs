@@ -200,6 +200,23 @@ function scenario(name) {
       return { ...base, scheduleFails: true };
     case "tick-unknown":
       return { ...base, next: nextTick({ dispatch: null, unknown: { dispatch: TICK_REASON, miner: "not scheduled" } }) };
+    case "shipped-only":
+      return {
+        ...base,
+        records: [record("example-owner/web", 5, "pr", { pr: "https://github.com/example-owner/web/pull/50" })],
+        issues: [],
+        openPrs: [],
+      };
+    case "reported-today":
+      return { ...base, librarianDay: "2026-12-17" };
+    case "designer":
+      return {
+        ...base,
+        records: [record("example-owner/app", 61, "running", { started: "2026-12-16T20:50:00Z", alive: true })],
+        issues: [issue("example-owner/app", 61, ["claimed:eng", "role:design"], "2026-12-10T00:00:00Z")],
+        openPrs: [],
+        merged: [],
+      };
     case "empty":
       return { ...base, records: [], issues: [], openPrs: [], merged: [] };
     case "hostile":
@@ -235,7 +252,7 @@ function executable(path, body) {
   chmodSync(path, 0o755);
 }
 
-export function sources(name) {
+export function sources(name, { sprites } = {}) {
   const s = scenario(name);
   const dir = mkdtempSync(join(tmpdir(), "team-watch-page-"));
   const bin = join(dir, "bin");
@@ -270,6 +287,7 @@ export function sources(name) {
       owners: ["example-owner", "example-org"],
       concurrency: s.concurrency,
       dispatch_every_minutes: 10,
+      ...(sprites ? { sprites } : {}),
     }),
   );
   writeFileSync(join(state, `librarian/${s.librarianDay ?? "2026-12-16"}.json`), "{}");
@@ -287,8 +305,8 @@ export function sources(name) {
   };
 }
 
-export function snapshot(name) {
-  const { dir, env, expectedStatus } = sources(name);
+export function snapshot(name, options) {
+  const { dir, env, expectedStatus } = sources(name, options);
   const file = join(dir, `${name}.snapshot.html`);
   const run = spawnSync(binary(), ["--snapshot", file], { env, encoding: "utf8" });
   if (run.status !== expectedStatus) {

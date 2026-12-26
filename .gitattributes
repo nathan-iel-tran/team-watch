@@ -4,3 +4,4 @@ assets/fonts/OFL-IBM-Plex-Mono.txt -text
 *.sh text eol=lf
 install.ps1 text eol=lf
 README.md text eol=lf
+assets/sprites/*.png binary

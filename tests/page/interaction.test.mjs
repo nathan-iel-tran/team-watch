@@ -886,7 +886,9 @@ describe("live updates", () => {
       assert.ok(offset, `the job starts from its old place: ${JSON.stringify(move.keyframes)}`);
       assert.ok(Number(offset[1]) !== 0 || Number(offset[2]) !== 0, `the job starts where it already is: ${offset[0]}`);
       assert.deepEqual(move.keyframes[1], { transform: "none" });
-      await page.waitForFunction(() => document.getAnimations().length === 0);
+      await page.waitForFunction(
+        () => document.getAnimations().filter((a) => !a.effect?.target?.closest(".captains")).length === 0,
+      );
       await push(page, fake, next, 8);
       assert.deepEqual(await animateCalls(page), [], "an unchanged update animates nothing");
     });
