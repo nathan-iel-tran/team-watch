@@ -134,6 +134,16 @@ pub(crate) fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
 pub fn run_collector(
     shared: &Arc<Shared>,
     collector: Collector,
+    task: impl FnMut() + Send + 'static,
+) -> JoinHandle<()> {
+    run_collector_every(shared, collector, collector.every(), task)
+}
+
+/// `run_collector` with its own period instead of `collector.every()`.
+pub fn run_collector_every(
+    shared: &Arc<Shared>,
+    collector: Collector,
+    every: Duration,
     mut task: impl FnMut() + Send + 'static,
 ) -> JoinHandle<()> {
     let shared = Arc::clone(shared);
@@ -141,7 +151,7 @@ pub fn run_collector(
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
             while !shared.is_stopped() {
                 task();
-                if shared.sleep(collector.every()) {
+                if shared.sleep(every) {
                     break;
                 }
             }
@@ -160,11 +170,13 @@ pub struct Collectors {
 }
 
 impl Collectors {
+    /// Starts the collectors; the local one runs every `local_every`, the others every `Collector::every()`.
     pub fn start(
         shared: &Arc<Shared>,
         runner: Runner,
         dirs: Result<Dirs, SourceError>,
         now: Now,
+        local_every: Duration,
     ) -> Self {
         let local = {
             let (shared, runner, dirs, now) = (
@@ -194,7 +206,7 @@ impl Collectors {
         };
         Self {
             threads: vec![
-                run_collector(shared, Collector::Local, local),
+                run_collector_every(shared, Collector::Local, local_every, local),
                 run_collector(shared, Collector::Github, github),
                 run_collector(shared, Collector::Schedule, schedule),
             ],
