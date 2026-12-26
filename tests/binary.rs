@@ -293,11 +293,11 @@ fn running_out_of_descriptors_is_survived_and_recovered_from() {
 }
 
 fn serving(sandbox: &Sandbox) -> (Killed, u16) {
-    let mut child = Killed(
-        team_watch(sandbox, &["--port", "0", "--no-open"])
-            .spawn()
-            .unwrap(),
-    );
+    serving_with(team_watch(sandbox, &["--port", "0", "--no-open"]))
+}
+
+fn serving_with(mut command: Command) -> (Killed, u16) {
+    let mut child = Killed(command.spawn().unwrap());
     let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
     let mut first = String::new();
     stdout.read_line(&mut first).unwrap();
@@ -343,8 +343,7 @@ fn next_model_event(events: &mut BufReader<TcpStream>) {
     }
 }
 
-fn drain_until_quiet(events: &mut BufReader<TcpStream>) {
-    let quiet = std::time::Duration::from_secs(1);
+fn drain_until_quiet(events: &mut BufReader<TcpStream>, quiet: std::time::Duration) {
     events.get_ref().set_read_timeout(Some(quiet)).unwrap();
     loop {
         let mut line = String::new();
@@ -386,16 +385,56 @@ fn assert_silent(stderr: &str) {
 #[test]
 fn an_event_stream_whose_client_resets_is_not_reported() {
     let sandbox = sandbox();
-    let (child, port) = serving(&sandbox);
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open"]);
+    command.env("TEAM_WATCH_LOCAL_EVERY_MS", "500");
+    let (child, port) = serving_with(command);
     let mut leaving = open_events(port);
     let mut staying = open_events(port);
     next_model_event(&mut leaving);
-    drain_until_quiet(&mut staying);
+    drain_until_quiet(&mut staying, std::time::Duration::from_millis(250));
     reset(leaving.into_inner());
-    next_model_event(&mut staying);
-    next_model_event(&mut staying);
+    for _ in 0..3 {
+        next_model_event(&mut staying);
+    }
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_silent(&stderr_after_kill(child));
+}
+
+#[test]
+fn a_bad_local_period_stops_the_server_before_it_listens() {
+    for bad in ["0", "-5", "1.5", "soon", ""] {
+        let output = team_watch(&sandbox(), &["--port", "0", "--no-open"])
+            .env("TEAM_WATCH_LOCAL_EVERY_MS", bad)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{bad:?}");
+        assert!(output.stdout.is_empty(), "{bad:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.starts_with("team-watch: TEAM_WATCH_LOCAL_EVERY_MS "),
+            "{stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+}
+
+#[test]
+fn the_local_period_sets_how_often_events_arrive() {
+    let sandbox = sandbox();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open"]);
+    command.env("TEAM_WATCH_LOCAL_EVERY_MS", "200");
+    let (_child, port) = serving_with(command);
+    let mut events = open_events(port);
+    drain_until_quiet(&mut events, std::time::Duration::from_millis(100));
+    let started = std::time::Instant::now();
+    for _ in 0..5 {
+        next_model_event(&mut events);
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
