@@ -4,5 +4,5 @@
 
 ## 2. Docs and gates
 - [x] 2.1 README and CHANGELOG perf-3
-- [ ] 2.2 CI before and after page-test timings (n >= 3) in the PR proof
+- [x] 2.2 CI before and after page-test timings (n >= 3) in the PR proof
 - [x] 2.3 `openspec validate perf-3-page-tests-headless-shell --strict` clean; `cargo test`, clippy, fmt
