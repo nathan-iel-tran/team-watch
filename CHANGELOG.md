@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix-6: the CI workflow guards in `tests/workflows.rs` are stricter (backlog T9, from the perf-2, perf-3, perf-10 and perf-11 reviews). The macOS-only cfg check now reads Rust tokens: it finds an attribute inside a `cfg_if!` block, a negation of Linux in any nesting (`not(any(..))`, `not(all(..))`), and no longer loses the next attribute to a bracket inside a string; comments, strings and char literals hold no attribute. The nextest and doc-test counts are per job (`test` and `windows` once each, no other job). A `timeout-minutes` value must hold a number from 1 to 30 outside quotes. `npm ci` must come before the Playwright install. T10: the feat-1 Collectors requirement now names the `TEAM_WATCH_LOCAL_EVERY_MS` exception that perf-4 added.
+
 - fix-3: leaving the repo filter box with `Esc` or `Enter` returns focus to the selected job when the control that had focus as the box opened is gone (a live update removed it), instead of the board (issue #28; the case where it still exists was fixed in feat-2). Page tests in `tests/page/needs.test.mjs` pin the issue's repro (busy fixture at 390x844, `Tab` x6, `/`, `app`, `Esc`, `Tab`) and the gone-opener case.
 
 - perf-12: CI cancels a pull-request run when a newer push to the same PR starts one (`concurrency` group per PR number). Runs on main are keyed on their commit and never cancelled. In the last 113 runs 7 superseded runs kept running about 1,745 job-seconds, 249 each. `tests/workflows.rs` checks the block.

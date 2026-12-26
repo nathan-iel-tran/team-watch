@@ -1,9 +1,45 @@
 use std::fs;
 use std::path::Path;
 
+const MAX_TIMEOUT_MINUTES: u32 = 30;
+
 struct Job {
     name: String,
-    has_timeout: bool,
+    timeout: Option<String>,
+    lines: Vec<String>,
+}
+
+impl Job {
+    fn timeout_problem(&self) -> Option<String> {
+        let value = self.timeout.as_deref()?;
+        let expression = value
+            .strip_prefix("${{")
+            .and_then(|rest| rest.strip_suffix("}}"));
+        let literals: Vec<&str> = match expression {
+            None => vec![value],
+            Some(inner) => {
+                let ternary = inner
+                    .split_once("&&")
+                    .and_then(|(_, rest)| rest.split_once("||"));
+                let Some((then, otherwise)) = ternary else {
+                    return Some(format!(
+                        "{value:?} is neither a number nor `<condition> && <minutes> || <minutes>`"
+                    ));
+                };
+                vec![then.trim(), otherwise.trim()]
+            }
+        };
+        let bad: Vec<&str> = literals
+            .into_iter()
+            .filter(|literal| {
+                !literal
+                    .parse::<u32>()
+                    .is_ok_and(|m| (1..=MAX_TIMEOUT_MINUTES).contains(&m))
+            })
+            .collect();
+        (!bad.is_empty())
+            .then(|| format!("{value:?}: {bad:?} is not a number within 1..={MAX_TIMEOUT_MINUTES}"))
+    }
 }
 
 fn code(line: &str) -> &str {
@@ -41,14 +77,17 @@ fn jobs(workflow: &str) -> Result<Vec<Job>, String> {
             }
             jobs.push(Job {
                 name: name.to_string(),
-                has_timeout: false,
+                timeout: None,
+                lines: Vec::new(),
             });
             key_indent = None;
-        } else if indent == *key_indent.get_or_insert(indent)
-            && text.starts_with("timeout-minutes:")
-        {
-            if let Some(job) = jobs.last_mut() {
-                job.has_timeout = true;
+            continue;
+        }
+        let Some(job) = jobs.last_mut() else { continue };
+        job.lines.push(code(text).to_string());
+        if indent == *key_indent.get_or_insert(indent) {
+            if let Some(value) = text.strip_prefix("timeout-minutes:") {
+                job.timeout = Some(code(value).trim().to_string());
             }
         }
     }
@@ -59,7 +98,16 @@ fn without_a_timeout(workflow: &str) -> Vec<String> {
     jobs(workflow)
         .unwrap()
         .into_iter()
-        .filter(|job| !job.has_timeout)
+        .filter(|job| job.timeout.is_none())
+        .map(|job| job.name)
+        .collect()
+}
+
+fn with_a_bad_timeout(workflow: &str) -> Vec<String> {
+    jobs(workflow)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.timeout_problem().is_some())
         .map(|job| job.name)
         .collect()
 }
@@ -93,18 +141,56 @@ fn every_job_in_every_workflow_has_timeout_minutes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows");
     let mut seen = 0;
     let mut missing = Vec::new();
+    let mut unreasonable = Vec::new();
     for entry in fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         let text = fs::read_to_string(&path).unwrap();
         let found = jobs(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         assert!(!found.is_empty(), "{}: no jobs found", path.display());
         seen += found.len();
-        for job in found.iter().filter(|job| !job.has_timeout) {
-            missing.push(format!("{}: {}", path.display(), job.name));
+        for job in &found {
+            if job.timeout.is_none() {
+                missing.push(format!("{}: {}", path.display(), job.name));
+            }
+            if let Some(problem) = job.timeout_problem() {
+                unreasonable.push(format!("{}: {}: {problem}", path.display(), job.name));
+            }
         }
     }
     assert!(seen > 0, "no workflow found in {}", dir.display());
     assert!(missing.is_empty(), "no timeout-minutes: {missing:#?}");
+    assert!(
+        unreasonable.is_empty(),
+        "bad timeout-minutes: {unreasonable:#?}"
+    );
+}
+
+#[test]
+fn a_timeout_that_is_zero_or_huge_or_not_a_number_is_found() {
+    let workflow = |value: &str| {
+        format!("jobs:\n  a:\n    runs-on: x\n    timeout-minutes: {value}\n  b:\n    timeout-minutes: 3\n")
+    };
+    for bad in [
+        "0",
+        "360",
+        "31",
+        "${{ inputs.minutes }}",
+        "${{ matrix.os == 'x' && 12 || 0 }}",
+        "${{ inputs.minutes || 20 }}",
+        "${{ vars.TIMEOUT_V2 }}",
+        "${{ matrix.os == 'x' && 12 || inputs.minutes }}",
+        "\"10\"",
+        "soon",
+    ] {
+        assert_eq!(with_a_bad_timeout(&workflow(bad)), ["a"], "{bad}");
+    }
+    for good in [
+        "1",
+        "30 # ok",
+        "${{ matrix.os == 'macos-26-intel' && 12 || 5 }}",
+    ] {
+        assert!(with_a_bad_timeout(&workflow(good)).is_empty(), "{good}");
+    }
 }
 
 fn toolchain_lines(lines: &[&str]) -> Vec<usize> {
@@ -188,40 +274,106 @@ fn a_new_push_to_a_pull_request_cancels_its_older_run_but_main_runs_are_kept() {
 fn the_page_tests_run_the_headless_shell_cached_by_the_lockfile() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
-    let lines: Vec<&str> = text.lines().map(|line| code(line).trim()).collect();
-    let at = |wanted: &str| {
-        lines
-            .iter()
-            .position(|line| *line == wanted)
-            .unwrap_or_else(|| panic!("missing {wanted:?}"))
-    };
-    let cache = at("path: ~/.cache/ms-playwright");
+    let found = jobs(&text).unwrap();
+    let job = found
+        .iter()
+        .find(|job| job.name == "page-tests")
+        .expect("no page-tests job");
+    let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
+    let cache = lines
+        .iter()
+        .position(|line| *line == "path: ~/.cache/ms-playwright")
+        .expect("missing the playwright cache path");
     assert_eq!(
         lines[cache + 1],
         "key: playwright-headless-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}"
     );
-    let install = at("- run: npx playwright-core install --only-shell chromium");
-    let chosen = at(r#"echo "TEAM_WATCH_CHROME=$shell" >> "$GITHUB_ENV""#);
-    let tests = at("run: npm test");
-    assert!(cache < install && install < chosen && chosen < tests);
+    let order = in_order(
+        &lines,
+        &[
+            "- run: npm ci",
+            "path: ~/.cache/ms-playwright",
+            "- run: npx playwright-core install --only-shell chromium",
+            r#"echo "TEAM_WATCH_CHROME=$shell" >> "$GITHUB_ENV""#,
+            "run: npm test",
+        ],
+    );
+    assert_eq!(order, Ok(()));
+}
+
+fn in_order(lines: &[&str], steps: &[&str]) -> Result<(), String> {
+    let mut previous: Option<(usize, &str)> = None;
+    for step in steps {
+        let at = lines
+            .iter()
+            .position(|line| line == step)
+            .ok_or_else(|| format!("missing {step:?}"))?;
+        if let Some((before, name)) = previous {
+            if at < before {
+                return Err(format!("{step:?} comes before {name:?}"));
+            }
+        }
+        previous = Some((at, step));
+    }
+    Ok(())
+}
+
+#[test]
+fn steps_out_of_order_or_missing_are_found() {
+    let lines = ["- run: npm test", "- run: npm ci", "- run: build"];
+    assert_eq!(in_order(&lines, &["- run: npm ci", "- run: build"]), Ok(()));
+    assert_eq!(
+        in_order(&lines, &["- run: npm ci", "- run: npm test"]),
+        Err(r#""- run: npm test" comes before "- run: npm ci""#.into())
+    );
+    assert_eq!(
+        in_order(&lines, &["- run: npm ci", "- run: lint"]),
+        Err(r#"missing "- run: lint""#.into())
+    );
 }
 
 #[test]
 fn every_rust_test_job_runs_nextest_and_the_doc_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
-    let runs = |command: &str| {
-        text.lines()
-            .filter(|line| code(line).trim_start() == format!("- run: {command}"))
-            .count()
-    };
-    let nextest = runs("cargo nextest run --locked");
-    assert_eq!(nextest, 2, "the test and windows jobs run nextest");
-    assert_eq!(runs("cargo test --locked --doc"), nextest);
+    let found = jobs(&text).unwrap();
     assert_eq!(
-        runs("cargo test --locked"),
-        0,
+        runs_per_job(&found, "cargo nextest run --locked"),
+        [("test", 1), ("windows", 1)]
+    );
+    assert_eq!(
+        runs_per_job(&found, "cargo test --locked --doc"),
+        [("test", 1), ("windows", 1)]
+    );
+    assert_eq!(
+        runs_per_job(&found, "cargo test --locked"),
+        [] as [(&str, usize); 0],
         "nextest replaces cargo test"
+    );
+}
+
+fn runs_per_job<'a>(found: &'a [Job], command: &str) -> Vec<(&'a str, usize)> {
+    found
+        .iter()
+        .map(|job| {
+            let runs = job
+                .lines
+                .iter()
+                .filter(|line| line.as_str() == format!("- run: {command}"))
+                .count();
+            (job.name.as_str(), runs)
+        })
+        .filter(|(_, runs)| *runs > 0)
+        .collect()
+}
+
+#[test]
+fn a_command_counted_in_the_wrong_job_or_twice_is_not_a_pass() {
+    let workflow = "jobs:\n  test:\n    steps:\n      - run: cargo nextest run --locked\n      - run: cargo nextest run --locked\n  windows:\n    steps:\n      - run: cargo build\n  lint:\n    steps:\n      - run: cargo nextest run --locked\n";
+    let found = jobs(workflow).unwrap();
+    assert_eq!(
+        runs_per_job(&found, "cargo nextest run --locked"),
+        [("test", 2), ("lint", 1)]
     );
 }
 
@@ -290,30 +442,131 @@ fn no_source_or_test_file_has_a_macos_only_cfg() {
     );
 }
 
-fn macos_only_attributes(text: &str) -> Vec<String> {
-    let banned = [
-        ["target_os = \"", "macos\""].concat(),
-        ["target_vendor = \"", "apple\""].concat(),
-        ["not(target_os = \"", "linux\")"].concat(),
-    ];
+fn starts_a_word(chars: &[char], at: usize) -> bool {
+    let joins = |c: char| c.is_alphanumeric() || c == '_';
+    match at {
+        0 => true,
+        _ if !joins(chars[at - 1]) => true,
+        1 => matches!(chars[0], 'b' | 'c'),
+        _ => matches!(chars[at - 1], 'b' | 'c') && !joins(chars[at - 2]),
+    }
+}
+
+fn literal_end(chars: &[char], at: usize) -> Option<usize> {
+    let end = chars.len();
+    match chars[at] {
+        '"' => {
+            let mut k = at + 1;
+            while k < end {
+                match chars[k] {
+                    '\\' => k += 2,
+                    '"' => return Some(k + 1),
+                    _ => k += 1,
+                }
+            }
+            Some(end)
+        }
+        'r' if starts_a_word(chars, at) => {
+            let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+            if chars.get(at + 1 + hashes) != Some(&'"') {
+                return None;
+            }
+            let closing: Vec<char> = std::iter::once('"')
+                .chain(std::iter::repeat_n('#', hashes))
+                .collect();
+            let body = at + 2 + hashes;
+            let close = (body..end).find(|&k| chars[k..].starts_with(&closing));
+            Some(close.map_or(end, |k| k + closing.len()))
+        }
+        '\'' if chars.get(at + 1) == Some(&'\\') => {
+            let close = (at + 3..end).find(|&k| chars[k] == '\'');
+            Some(close.map_or(end, |k| k + 1))
+        }
+        '\'' if chars.get(at + 2) == Some(&'\'') => Some(at + 3),
+        _ => None,
+    }
+}
+
+fn attributes(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
-    let mut open: Option<(String, i32)> = None;
-    for line in text.lines().map(str::trim) {
-        let (mut attribute, mut depth) = match open.take() {
-            Some(pending) => pending,
-            None if line.starts_with("#[") || line.starts_with("#![") => (String::new(), 0),
-            None => continue,
-        };
-        attribute.push_str(line);
-        attribute.push(' ');
-        depth += line.matches('[').count() as i32 - line.matches(']').count() as i32;
-        if depth > 0 {
-            open = Some((attribute, depth));
-        } else if banned.iter().any(|word| attribute.contains(word.as_str())) {
-            found.push(attribute.trim_end().to_string());
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(end) = literal_end(&chars, i) {
+            i = end;
+            continue;
+        }
+        let ahead = |s: &str| chars[i..].starts_with(&s.chars().collect::<Vec<_>>());
+        if ahead("//") {
+            i += chars[i..].iter().take_while(|c| **c != '\n').count();
+        } else if ahead("/*") {
+            let mut depth = 0;
+            while i < chars.len() {
+                if chars[i..].starts_with(&['/', '*']) {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i..].starts_with(&['*', '/']) {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if ahead("#[") || ahead("#![") {
+            let start = i;
+            let mut depth = 0;
+            while i < chars.len() {
+                if let Some(end) = literal_end(&chars, i) {
+                    i = end;
+                    continue;
+                }
+                match chars[i] {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+                if depth == 0 && chars[i - 1] == ']' {
+                    break;
+                }
+            }
+            let attribute: String = chars[start..i.min(chars.len())].iter().collect();
+            found.push(attribute.split_whitespace().collect::<Vec<_>>().join(" "));
+        } else {
+            i += 1;
         }
     }
     found
+}
+
+fn negates_linux(compact: &str) -> bool {
+    let linux = "target_os=\"linux\"";
+    compact.match_indices("not(").any(|(at, _)| {
+        let inner = &compact[at + 4..];
+        let mut depth = 1;
+        let end = inner
+            .char_indices()
+            .find(|(_, c)| {
+                depth += i32::from(*c == '(') - i32::from(*c == ')');
+                depth == 0
+            })
+            .map_or(inner.len(), |(k, _)| k);
+        inner[..end].contains(linux)
+    })
+}
+
+fn macos_only_attributes(text: &str) -> Vec<String> {
+    let banned = ["target_os=\"macos\"", "target_vendor=\"apple\""];
+    attributes(text)
+        .into_iter()
+        .filter(|attribute| {
+            let compact: String = attribute.split_whitespace().collect();
+            banned.iter().any(|word| compact.contains(word)) || negates_linux(&compact)
+        })
+        .collect()
 }
 
 #[test]
@@ -349,4 +602,96 @@ fn a_cfg_attribute_for_macos_is_found_but_a_cfg_expression_is_not() {
     );
     assert!(macos_only_attributes("#[cfg(unix)]").is_empty());
     assert!(macos_only_attributes("#[cfg(target_os = \"linux\")]").is_empty());
+}
+
+#[test]
+fn a_negation_that_wraps_linux_in_any_form_is_found() {
+    let linux = ["target_os = \"", "linux\""].concat();
+    for expression in [
+        format!("not(any({linux}, windows))"),
+        format!("not(all(unix, {linux}))"),
+        format!("all(unix, not(any(windows, {linux})))"),
+        format!("not( {linux} )"),
+    ] {
+        let found = macos_only_attributes(&format!("#[cfg({expression})]"));
+        assert_eq!(found.len(), 1, "{expression}");
+    }
+    assert!(macos_only_attributes("#[cfg(not(any(windows, target_os = \"freebsd\")))]").is_empty());
+    assert!(macos_only_attributes(&format!("#[cfg(any({linux}, windows))]")).is_empty());
+}
+
+#[test]
+fn a_cfg_inside_a_cfg_if_block_is_found() {
+    let os = ["target_os = \"", "macos\""].concat();
+    let block = format!(
+        "cfg_if::cfg_if! {{\n    if #[cfg({os})] {{\n        fn a() {{}}\n    }} else {{\n        fn a() {{}}\n    }}\n}}"
+    );
+    assert_eq!(macos_only_attributes(&block).len(), 1);
+    let chain =
+        format!("cfg_if! {{\n    if #[cfg(unix)] {{ }} else if #[cfg({os})] {{ }} else {{ }}\n}}");
+    assert_eq!(macos_only_attributes(&chain).len(), 1);
+}
+
+#[test]
+fn a_bracket_inside_a_string_does_not_hide_the_next_attribute() {
+    let os = ["target_os = \"", "macos\""].concat();
+    let text = format!(
+        "#[ignore = \"needs [x\"]\nfn a() {{}}\n#[cfg({os})]\nfn b() {{}}\n#[test = \"]\"]\nfn c() {{}}"
+    );
+    let found = macos_only_attributes(&text);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("#[cfg("), "{found:?}");
+}
+
+#[test]
+fn comments_strings_and_char_literals_hold_no_attribute() {
+    let os = ["target_os = \"", "macos\""].concat();
+    let text = format!(
+        "// #[cfg({os})]\n/* #[cfg({os})] */\nlet s = \"#[cfg({os})]\";\nlet r = r#\"#[cfg({os})]\"#;\nlet c = '[';\nfn a<'a>() {{}}"
+    );
+    assert!(macos_only_attributes(&text).is_empty());
+}
+
+#[test]
+fn a_literal_before_a_real_attribute_does_not_hide_it() {
+    let os = ["target_os = \"", "macos\""].concat();
+    let attribute = format!("#[cfg({os})]\nfn f() {{}}");
+    for before in [
+        "let q = '\"';",
+        "let q = '\\'';",
+        "let r = r#\"a\"b\"#;",
+        "let r = br\"C:\\\";",
+        "let r = br#\"a \"q\" b\"#;",
+        "let r = cr\"C:\\\";",
+        "/* a /* b */ \"x */",
+        "let s = \"a\\\"b\";",
+    ] {
+        let found = macos_only_attributes(&format!("{before}\n{attribute}"));
+        assert_eq!(found.len(), 1, "{before}: {found:?}");
+    }
+}
+
+#[test]
+fn a_nested_block_comment_holds_no_attribute() {
+    let os = ["target_os = \"", "macos\""].concat();
+    let text = format!("/* a /* b */ #[cfg({os})] */\nfn f() {{}}");
+    assert!(macos_only_attributes(&text).is_empty());
+}
+
+#[test]
+fn the_page_tests_order_is_read_from_the_page_tests_job_alone() {
+    let workflow = "jobs:\n  other:\n    steps:\n      - run: npm ci\n  page-tests:\n    steps:\n      - run: npx playwright-core install --only-shell chromium\n";
+    let found = jobs(workflow).unwrap();
+    let job = found.iter().find(|job| job.name == "page-tests").unwrap();
+    let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
+    assert_eq!(
+        in_order(
+            &lines,
+            &[
+                "- run: npm ci",
+                "- run: npx playwright-core install --only-shell chromium"
+            ]
+        ),
+        Err(r#"missing "- run: npm ci""#.into())
+    );
 }
