@@ -522,8 +522,15 @@ fn findings_collected_before_a_grep_error_are_still_printed() {
             .expect("run scan script"),
     );
     assert!(!ok, "{out}");
-    assert!(out.contains("a.json:1:"), "{out}");
-    assert!(out.contains("public-safety: grep exited 2"), "{out}");
+    let json = dir.join("a.json").display().to_string();
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            format!("public-safety: {json}:1:{c} (owner field)"),
+            "public-safety: grep exited 2 on pattern (user|org|repo):[A-Za-z0-9_.-]+".to_string(),
+        ],
+        "{out}"
+    );
 }
 
 #[test]
