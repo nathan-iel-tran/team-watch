@@ -12,29 +12,33 @@ struct Job {
 impl Job {
     fn timeout_problem(&self) -> Option<String> {
         let value = self.timeout.as_deref()?;
-        let outside_quotes: String = value
-            .split('\'')
-            .enumerate()
-            .filter(|(n, _)| n % 2 == 0)
-            .map(|(_, part)| part)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let numbers: Vec<&str> = outside_quotes
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|part| !part.is_empty())
-            .collect();
-        if numbers.is_empty() {
-            return Some(format!("{value:?} holds no number of minutes"));
-        }
-        let bad: Vec<&str> = numbers
+        let expression = value
+            .strip_prefix("${{")
+            .and_then(|rest| rest.strip_suffix("}}"));
+        let literals: Vec<&str> = match expression {
+            None => vec![value],
+            Some(inner) => {
+                let ternary = inner
+                    .split_once("&&")
+                    .and_then(|(_, rest)| rest.split_once("||"));
+                let Some((then, otherwise)) = ternary else {
+                    return Some(format!(
+                        "{value:?} is neither a number nor `<condition> && <minutes> || <minutes>`"
+                    ));
+                };
+                vec![then.trim(), otherwise.trim()]
+            }
+        };
+        let bad: Vec<&str> = literals
             .into_iter()
-            .filter(|n| {
-                !n.parse::<u32>()
+            .filter(|literal| {
+                !literal
+                    .parse::<u32>()
                     .is_ok_and(|m| (1..=MAX_TIMEOUT_MINUTES).contains(&m))
             })
             .collect();
         (!bad.is_empty())
-            .then(|| format!("{value:?}: {bad:?} not within 1..={MAX_TIMEOUT_MINUTES} minutes"))
+            .then(|| format!("{value:?}: {bad:?} is not a number within 1..={MAX_TIMEOUT_MINUTES}"))
     }
 }
 
@@ -172,6 +176,10 @@ fn a_timeout_that_is_zero_or_huge_or_not_a_number_is_found() {
         "31",
         "${{ inputs.minutes }}",
         "${{ matrix.os == 'x' && 12 || 0 }}",
+        "${{ inputs.minutes || 20 }}",
+        "${{ vars.TIMEOUT_V2 }}",
+        "${{ matrix.os == 'x' && 12 || inputs.minutes }}",
+        "\"10\"",
         "soon",
     ] {
         assert_eq!(with_a_bad_timeout(&workflow(bad)), ["a"], "{bad}");
@@ -266,7 +274,12 @@ fn a_new_push_to_a_pull_request_cancels_its_older_run_but_main_runs_are_kept() {
 fn the_page_tests_run_the_headless_shell_cached_by_the_lockfile() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
-    let lines: Vec<&str> = text.lines().map(|line| code(line).trim()).collect();
+    let found = jobs(&text).unwrap();
+    let job = found
+        .iter()
+        .find(|job| job.name == "page-tests")
+        .expect("no page-tests job");
+    let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
     let cache = lines
         .iter()
         .position(|line| *line == "path: ~/.cache/ms-playwright")
@@ -429,6 +442,16 @@ fn no_source_or_test_file_has_a_macos_only_cfg() {
     );
 }
 
+fn starts_a_word(chars: &[char], at: usize) -> bool {
+    let joins = |c: char| c.is_alphanumeric() || c == '_';
+    match at {
+        0 => true,
+        _ if !joins(chars[at - 1]) => true,
+        1 => matches!(chars[0], 'b' | 'c'),
+        _ => matches!(chars[at - 1], 'b' | 'c') && !joins(chars[at - 2]),
+    }
+}
+
 fn literal_end(chars: &[char], at: usize) -> Option<usize> {
     let end = chars.len();
     match chars[at] {
@@ -443,7 +466,7 @@ fn literal_end(chars: &[char], at: usize) -> Option<usize> {
             }
             Some(end)
         }
-        'r' if at == 0 || !(chars[at - 1].is_alphanumeric() || chars[at - 1] == '_') => {
+        'r' if starts_a_word(chars, at) => {
             let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
             if chars.get(at + 1 + hashes) != Some(&'"') {
                 return None;
@@ -477,8 +500,21 @@ fn attributes(text: &str) -> Vec<String> {
         if ahead("//") {
             i += chars[i..].iter().take_while(|c| **c != '\n').count();
         } else if ahead("/*") {
-            let close = (i + 2..chars.len()).find(|&k| chars[k..].starts_with(&['*', '/']));
-            i = close.map_or(chars.len(), |k| k + 2);
+            let mut depth = 0;
+            while i < chars.len() {
+                if chars[i..].starts_with(&['/', '*']) {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i..].starts_with(&['*', '/']) {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
         } else if ahead("#[") || ahead("#![") {
             let start = i;
             let mut depth = 0;
@@ -614,4 +650,48 @@ fn comments_strings_and_char_literals_hold_no_attribute() {
         "// #[cfg({os})]\n/* #[cfg({os})] */\nlet s = \"#[cfg({os})]\";\nlet r = r#\"#[cfg({os})]\"#;\nlet c = '[';\nfn a<'a>() {{}}"
     );
     assert!(macos_only_attributes(&text).is_empty());
+}
+
+#[test]
+fn a_literal_before_a_real_attribute_does_not_hide_it() {
+    let os = ["target_os = \"", "macos\""].concat();
+    let attribute = format!("#[cfg({os})]\nfn f() {{}}");
+    for before in [
+        "let q = '\"';",
+        "let q = '\\'';",
+        "let r = r#\"a\"b\"#;",
+        "let r = br\"C:\\\";",
+        "let r = br#\"a \"q\" b\"#;",
+        "let r = cr\"C:\\\";",
+        "/* a /* b */ \"x */",
+        "let s = \"a\\\"b\";",
+    ] {
+        let found = macos_only_attributes(&format!("{before}\n{attribute}"));
+        assert_eq!(found.len(), 1, "{before}: {found:?}");
+    }
+}
+
+#[test]
+fn a_nested_block_comment_holds_no_attribute() {
+    let os = ["target_os = \"", "macos\""].concat();
+    let text = format!("/* a /* b */ #[cfg({os})] */\nfn f() {{}}");
+    assert!(macos_only_attributes(&text).is_empty());
+}
+
+#[test]
+fn the_page_tests_order_is_read_from_the_page_tests_job_alone() {
+    let workflow = "jobs:\n  other:\n    steps:\n      - run: npm ci\n  page-tests:\n    steps:\n      - run: npx playwright-core install --only-shell chromium\n";
+    let found = jobs(workflow).unwrap();
+    let job = found.iter().find(|job| job.name == "page-tests").unwrap();
+    let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
+    assert_eq!(
+        in_order(
+            &lines,
+            &[
+                "- run: npm ci",
+                "- run: npx playwright-core install --only-shell chromium"
+            ]
+        ),
+        Err(r#"missing "- run: npm ci""#.into())
+    );
 }
