@@ -107,14 +107,29 @@ fn every_job_in_every_workflow_has_timeout_minutes() {
     assert!(missing.is_empty(), "no timeout-minutes: {missing:#?}");
 }
 
+fn toolchain_lines(lines: &[&str]) -> Vec<usize> {
+    let installers = ["rust-toolchain", "rustup", "actions-rs/toolchain"];
+    (0..lines.len())
+        .filter(|&i| installers.iter().any(|name| lines[i].contains(name)))
+        .collect()
+}
+
+#[test]
+fn a_toolchain_install_in_any_form_is_found() {
+    let found = |line: &str| toolchain_lines(&[line]).len();
+    assert_eq!(found("      - uses: dtolnay/rust-toolchain@stable"), 1);
+    assert_eq!(found("      - uses: \"dtolnay/rust-toolchain@1.101.0\""), 1);
+    assert_eq!(found("      - uses: actions-rs/toolchain@v1"), 1);
+    assert_eq!(found("      - run: rustup update stable"), 1);
+    assert_eq!(found("      - run: cargo build --locked"), 0);
+}
+
 #[test]
 fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
     let lines: Vec<&str> = text.lines().map(code).collect();
-    let uses: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].contains("uses: dtolnay/rust-toolchain"))
-        .collect();
+    let uses = toolchain_lines(&lines);
     assert_eq!(uses.len(), 1, "one toolchain step, in the test job");
     let step = uses[0];
     assert_eq!(
