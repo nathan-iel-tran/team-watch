@@ -108,6 +108,41 @@ fn every_job_in_every_workflow_has_timeout_minutes() {
 }
 
 #[test]
+fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+    let text = fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().map(code).collect();
+    let toolchain = "- uses: dtolnay/rust-toolchain@stable";
+    let uses: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].trim() == toolchain)
+        .collect();
+    assert_eq!(uses.len(), 1, "one toolchain step, in the test job");
+    let step = uses[0];
+    let job = lines[..step]
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':'))
+        .map(|line| line.trim());
+    assert_eq!(job, Some("test:"));
+    assert_eq!(
+        lines[step + 1].trim(),
+        "if: matrix.os == 'ubuntu-latest'",
+        "the toolchain step is guarded to the ubuntu leg"
+    );
+    let top_env: Vec<&str> = lines
+        .iter()
+        .skip_while(|line| **line != "env:")
+        .skip(1)
+        .take_while(|line| line.starts_with("  "))
+        .map(|line| line.trim())
+        .collect();
+    assert!(
+        top_env.contains(&"CARGO_INCREMENTAL: 0"),
+        "top-level env sets CARGO_INCREMENTAL: {top_env:?}"
+    );
+}
+
+#[test]
 fn the_page_tests_run_the_headless_shell_cached_by_the_lockfile() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
