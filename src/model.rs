@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::collect::{Source, Sources};
 use crate::sources::{BoardIssue, BoardPr, MergedPr, NextTick, Record, Tick};
+use crate::sprites;
 
 const COLOURS: usize = 6;
 const NOT_READY: [&str; 4] = ["epic", "claimed:eng", "question", "needs-human"];
@@ -36,6 +37,7 @@ pub struct Model {
     pub today: Today,
     pub needs_you_first: Option<NeedsFirst>,
     pub up_next: UpNext,
+    pub sprites: sprites::Info,
 }
 
 impl Model {
@@ -969,5 +971,6 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         today,
         needs_you_first,
         up_next,
+        sprites: src.sprites.info(),
     }
 }

@@ -1,0 +1,10 @@
+{
+  "chief": {"idle": 2, "working": 4, "blocked": 2, "done": 2},
+  "eng": {"idle": 2, "working": 4, "blocked": 2, "done": 2},
+  "designer": {"idle": 2, "working": 4, "blocked": 2, "done": 2},
+  "reviewer": {"idle": 2, "working": 4, "blocked": 2, "done": 2},
+  "security": {"idle": 2, "working": 4, "blocked": 2, "done": 2},
+  "mechanic": {"idle": 2, "working": 4, "blocked": 2, "done": 2},
+  "librarian": {"idle": 2, "working": 4, "blocked": 2, "done": 2},
+  "miner": {"idle": 2, "working": 4, "blocked": 2, "done": 2}
+}

@@ -83,3 +83,23 @@ fn page_assets_are_served_with_their_types() {
     assert!(css.contains("/fonts/Inter-Regular.subset.woff2"));
     server.stop();
 }
+
+#[test]
+fn serves_the_active_sprite_sheet_under_its_rev_and_nothing_else() {
+    let (port, server) = start();
+    let sheet = team_watch::sprites::Sheet::default_sheet();
+    let reply = get(port, &format!("/sprites/{}.png", sheet.rev()));
+    assert_eq!(reply.status, 200);
+    assert!(reply.head.contains("image/png"), "{}", reply.head);
+    assert!(reply.head.contains("Content-Security-Policy"));
+    assert_eq!(reply.body, sheet.png);
+    for path in [
+        "/sprites/0000000000000000.png",
+        "/sprites/",
+        "/sprites/sheet.png",
+        "/sprites/../Cargo.toml",
+    ] {
+        assert_eq!(get(port, path).status, 404, "{path}");
+    }
+    server.stop();
+}

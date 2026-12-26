@@ -107,6 +107,7 @@ fn world(records: Vec<Record>, board: Board) -> Sources {
         config: Source::fetched(config(2), now),
         librarian: Source::fetched(Some("2026-12-16".into()), now),
         miner: Source::fetched(None, now),
+        sprites: team_watch::sprites::Sheet::default_sheet(),
         boards: BTreeMap::from([(OWNER.to_string(), Source::fetched(board, now))]),
     }
 }

@@ -431,3 +431,110 @@ fn an_unreadable_clock_exits_two_without_a_model() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("TEAM_WATCH_NOW"));
 }
+
+fn sprites_of(output: &Output) -> Value {
+    model(output)["sprites"].clone()
+}
+
+fn set_sprites_path(f: &Fixture, path: &str) {
+    let config = json!({"owners": ["example-owner", "example-org"], "concurrency": 2,
+        "sprites": {"path": path}});
+    fs::write(f.config.path().join("config.json"), config.to_string()).unwrap();
+}
+
+fn snapshot_run(f: &Fixture) -> (Output, String) {
+    let file = f.state.path().join("out.html");
+    let path = std::env::join_paths(
+        std::iter::once(f.bin.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_team-watch"))
+        .arg("--snapshot")
+        .arg(&file)
+        .env("PATH", path)
+        .env("TEAM_CONFIG_DIR", f.config.path())
+        .env("TEAM_STATE_DIR", f.state.path())
+        .env("TEAM_WATCH_NOW", NOW)
+        .env("TZ", "Australia/Sydney")
+        .output()
+        .unwrap();
+    (output, fs::read_to_string(&file).unwrap_or_default())
+}
+
+#[test]
+fn the_model_carries_the_default_sheet_when_sprites_path_is_unset() {
+    let f = Fixture::new();
+    let sprites = sprites_of(&f.run(NOW));
+    assert_eq!(sprites["source"], "default");
+    assert_eq!(sprites["error"], Value::Null);
+    assert_eq!(sprites["cols"], 10);
+    assert_eq!(sprites["frames"]["eng"]["working"], 4);
+    let url = sprites["sheet"].as_str().unwrap();
+    assert!(
+        url.starts_with("/sprites/") && url.ends_with(".png"),
+        "{url}"
+    );
+}
+
+#[test]
+fn sprites_path_in_the_config_replaces_the_default() {
+    let f = Fixture::new();
+    let art = f.config.path().join("art");
+    fs::create_dir(&art).unwrap();
+    fs::write(
+        art.join("sheet.png"),
+        include_bytes!("../assets/sprites/sheet.png"),
+    )
+    .unwrap();
+    fs::write(
+        art.join("frames.json"),
+        include_str!("../assets/sprites/frames.json"),
+    )
+    .unwrap();
+    set_sprites_path(&f, "art");
+    let output = f.run(NOW);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(sprites_of(&output)["source"], "custom");
+}
+
+#[test]
+fn a_bad_sprites_path_keeps_the_default_and_says_why_without_failing_a_source() {
+    let f = Fixture::new();
+    set_sprites_path(&f, "missing-dir");
+    let output = f.run(NOW);
+    assert_eq!(output.status.code(), Some(0));
+    let sprites = sprites_of(&output);
+    assert_eq!(sprites["source"], "default");
+    let error = sprites["error"].as_str().unwrap();
+    assert!(
+        error.contains("missing-dir") && error.contains("sheet.png"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_snapshot_inlines_the_sheet_as_a_data_uri() {
+    let f = Fixture::new();
+    let (output, html) = snapshot_run(&f);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(html.contains("data:image/png;base64,"));
+    assert!(
+        !html.contains("/sprites/"),
+        "no URL the snapshot CSP would block"
+    );
+    let sheet = team_watch::sprites::Sheet::default_sheet().data_uri();
+    assert!(html.contains(&sheet));
+}
+
+#[test]
+fn a_snapshot_with_a_bad_sprites_path_still_exits_zero_and_names_the_reason() {
+    let f = Fixture::new();
+    set_sprites_path(&f, "missing-dir");
+    let (output, html) = snapshot_run(&f);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("sprites: sprites.path \"missing-dir\"")
+    );
+    assert!(html.contains("data:image/png;base64,"));
+}

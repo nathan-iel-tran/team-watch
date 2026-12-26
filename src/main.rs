@@ -16,6 +16,7 @@ use team_watch::page;
 use team_watch::runner::Runner;
 use team_watch::server::{self, Config, Server};
 use team_watch::sources::Dirs;
+use team_watch::sprites::Sheet;
 
 const LOCAL_EVERY: &str = "TEAM_WATCH_LOCAL_EVERY_MS";
 
@@ -47,23 +48,27 @@ fn instant() -> Result<Timestamp, String> {
     }
 }
 
-fn collected_model() -> Result<model::Model, String> {
+fn collected_model() -> Result<(model::Model, Sheet), String> {
     let zone = TimeZone::try_system().map_err(|e| format!("host time zone: {e}"))?;
     let sources = collect_once(&Runner::new(), &Dirs::from_env(), instant()?);
     let now = instant()?.to_zoned(zone);
     let clock = Clock::new(&now).map_err(|e| format!("clock: {e}"))?;
-    Ok(model::build(&sources, &clock))
+    Ok((model::build(&sources, &clock), sources.sprites))
 }
 
 fn once() -> Result<bool, String> {
-    let model = collected_model()?;
+    let (model, _) = collected_model()?;
     let json = serde_json::to_string_pretty(&model).map_err(|e| format!("model: {e}"))?;
     writeln!(std::io::stdout().lock(), "{json}").map_err(|e| format!("stdout: {e}"))?;
     Ok(model.sources_ok())
 }
 
 fn snapshot(file: &Path) -> Result<bool, String> {
-    let model = collected_model()?;
+    let (mut model, sheet) = collected_model()?;
+    model.sprites.sheet = sheet.data_uri();
+    if let Some(reason) = &sheet.error {
+        eprintln!("team-watch: sprites: {reason}");
+    }
     let json = serde_json::to_string(&model).map_err(|e| format!("model: {e}"))?;
     let html = page::snapshot(&json)?;
     std::fs::write(file, html).map_err(|e| format!("{}: {e}", file.display()))?;
