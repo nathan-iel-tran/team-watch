@@ -108,6 +108,28 @@ fn every_job_in_every_workflow_has_timeout_minutes() {
 }
 
 #[test]
+fn the_page_tests_run_the_headless_shell_cached_by_the_lockfile() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+    let text = fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().map(|line| code(line).trim()).collect();
+    let at = |wanted: &str| {
+        lines
+            .iter()
+            .position(|line| *line == wanted)
+            .unwrap_or_else(|| panic!("missing {wanted:?}"))
+    };
+    let cache = at("path: ~/.cache/ms-playwright");
+    assert_eq!(
+        lines[cache + 1],
+        "key: playwright-headless-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}"
+    );
+    let install = at("- run: npx playwright-core install --only-shell chromium");
+    let chosen = at(r#"echo "TEAM_WATCH_CHROME=$shell" >> "$GITHUB_ENV""#);
+    let tests = at("run: npm test");
+    assert!(cache < install && install < chosen && chosen < tests);
+}
+
+#[test]
 fn every_rust_test_job_runs_nextest_and_the_doc_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
