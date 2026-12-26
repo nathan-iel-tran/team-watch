@@ -20,14 +20,26 @@ if [ "$#" -gt 0 ]; then
 else
   top=$(git rev-parse --show-toplevel) || exit 1
   cd "$top" || exit 1
-  while IFS= read -r f; do
+  listing=$(mktemp) || exit 1
+  trap 'rm -f "$listing"' EXIT
+  git ls-files -z >"$listing"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "public-safety: git ls-files exited $rc"
+    exit 1
+  fi
+  while IFS= read -r -d '' f; do
     case "$f" in
       *.png | *.woff2) continue ;;
       src/*/snapshots/* | src/snapshots/* | */snapshots/* | snapshots/*) ;;
       src/*) continue ;;
     esac
-    [ -f "$f" ] && files+=("$f")
-  done < <(git ls-files)
+    if [ -L "$f" ] || [ ! -f "$f" ]; then
+      echo "public-safety: $f (tracked but not a regular file: a symlink, a directory or missing, so it cannot be scanned)"
+      exit 1
+    fi
+    files+=("$f")
+  done <"$listing"
 fi
 
 [ "${#files[@]}" -gt 0 ] || exit 0
@@ -48,10 +60,15 @@ out=()
 at=0
 HITS=""
 
+print_findings() {
+  for i in "${!files[@]}"; do printf '%s' "${out[i]-}"; done
+}
+
 grep_all() {
   local rc=0
   HITS=$(grep -HnEo -- "$@") || rc=$?
   if [ "$rc" -gt 1 ]; then
+    print_findings
     echo "public-safety: grep exited $rc on pattern $1"
     exit 1
   fi
@@ -134,5 +151,5 @@ check_keyed 'repos' slug 'repo list'
 check_keyed 'name' slug 'owner/repo name'
 check_bare_slugs
 check '(user|org|repo):[A-Za-z0-9_.-]+' 'search qualifier'
-for i in "${!files[@]}"; do printf '%s' "${out[i]-}"; done
+print_findings
 exit $status
