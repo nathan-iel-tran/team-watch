@@ -1116,7 +1116,7 @@ fn stopping_after_a_listener_failure_prints_no_wake_up_error() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "a_listener_that_failed_is_stopped_quietly",
+            "server::a_listener_that_failed_is_stopped_quietly",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -1219,7 +1219,7 @@ fn skipping_an_aborted_client_logs_nothing() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "a_client_that_aborted_while_queued_is_skipped_at_once",
+            "server::a_client_that_aborted_while_queued_is_skipped_at_once",
             "--nocapture",
             "--test-threads=1",
         ])
