@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf-3: CI page tests run on Chromium's headless shell (the build the locked `playwright-core` names, cached by `package-lock.json`) instead of full Chrome. The suite ran in a median 23.9 s instead of 35.2 s on the dev machine. `tests/workflows.rs` checks the cache key and step order.
+
 - feat-1: page test for the idle default panel (#32): on the `empty` snapshot at 390x844 and 1440x900 the panel reads `Sources` with `Run records`, `GitHub`, `Schedule` and `Scope` all `ok`, `data-active` is empty and no station node takes the filled background. Test in `tests/page/overview.test.mjs`.
 
 - feat-33: the panel with nothing selected is "Up next" (issue #33, owner picked direction A) instead of source status. It leads with the countdown to the next claim and the free slots, lists the jobs the next tick will claim in dispatch's pick order (`1st`, `2nd`, `resume` marked) up to the free slot count with the rest as `+n waiting for a slot`, names skipped ready issues with the reason, and shows the next librarian and miner runs from `team-schedule next`. Failed sources and warnings show only when present. An unknown queue says so with the source error and is never drawn empty. The model gains `up_next` (`free_slots`, `claims`, `skipped`, `librarian`, `miner`). Mock-up in `design/refs/default-panel-a.html`; page tests in `tests/page/upnext.test.mjs` at 390x844 and 1440x900 for empty, healthy and github-down.

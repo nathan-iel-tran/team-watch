@@ -74,8 +74,16 @@ jobs:
           node-version: 22
       - run: cargo build --locked
       - run: npm ci
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-headless-shell-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright-core install --only-shell chromium
       - name: Browser in use
-        run: google-chrome --version
+        run: |
+          shell=$(ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell)
+          echo "TEAM_WATCH_CHROME=$shell" >> "$GITHUB_ENV"
+          "$shell" --version
       - name: Page tests
         run: npm test
 
