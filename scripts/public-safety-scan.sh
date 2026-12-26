@@ -34,7 +34,11 @@ else
       src/*/snapshots/* | src/snapshots/* | */snapshots/* | snapshots/*) ;;
       src/*) continue ;;
     esac
-    [ -f "$f" ] && files+=("$f")
+    if [ -L "$f" ] || [ ! -f "$f" ]; then
+      echo "public-safety: $f (tracked but not a regular file: a symlink, a directory or missing, so it cannot be scanned)"
+      exit 1
+    fi
+    files+=("$f")
   done <"$listing"
 fi
 

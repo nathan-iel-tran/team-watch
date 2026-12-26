@@ -589,6 +589,71 @@ fn a_tracked_file_with_a_quote_in_its_name_is_scanned() {
     assert!(out.contains("docs/say \"hi\".md"), "{out}");
 }
 
+fn scan_repo_with_links(name: &str, make: impl FnOnce(&Path)) -> (bool, String) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    git(&dir, &["init", "-q"]);
+    make(&dir);
+    git(&dir, &["add", "-A"]);
+    result(
+        Command::new("bash")
+            .arg(script())
+            .current_dir(&dir)
+            .output()
+            .expect("run scan script"),
+    )
+}
+
+#[test]
+fn a_tracked_dangling_symlink_fails_the_scan() {
+    let c = corp();
+    let (ok, out) = scan_repo_with_links("git-dangling-link", |dir| {
+        std::os::unix::fs::symlink(format!("../{c}/widgets"), dir.join("docs/link")).unwrap();
+    });
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("docs/link (tracked but not a regular file"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tracked_symlink_to_a_real_file_fails_the_scan() {
+    let (ok, out) = scan_repo_with_links("git-file-link", |dir| {
+        fs::write(dir.join("docs/real.md"), "nothing\n").unwrap();
+        std::os::unix::fs::symlink("real.md", dir.join("docs/link.md")).unwrap();
+    });
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("docs/link.md (tracked but not a regular file"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_tracked_file_deleted_from_the_work_tree_fails_the_scan() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("git-deleted");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    git(&dir, &["init", "-q"]);
+    fs::write(dir.join("docs/gone.md"), "nothing\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    fs::remove_file(dir.join("docs/gone.md")).unwrap();
+    let (ok, out) = result(
+        Command::new("bash")
+            .arg(script())
+            .current_dir(&dir)
+            .output()
+            .expect("run scan script"),
+    );
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("docs/gone.md (tracked but not a regular file"),
+        "{out}"
+    );
+}
+
 #[test]
 fn a_git_that_cannot_list_files_fails_the_scan() {
     let dir = sample_dir("git-ls-fails", "notes.md", "see `example-owner/app`\n");
