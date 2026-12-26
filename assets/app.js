@@ -1100,7 +1100,8 @@
   }
 
   function leaveFilter() {
-    const back = state.filterReturn && $(state.filterReturn);
+    const opener = state.filterReturn;
+    const back = opener && ($(opener) ?? (state.anchor && $(state.anchor)));
     (back || $(".board")).focus({ preventScroll: true });
   }
 
