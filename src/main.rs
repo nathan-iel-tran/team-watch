@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use clap::Parser;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use team_watch::collect::collect_once;
+use team_watch::collect::{collect_once, Collector};
 use team_watch::launch;
 use team_watch::live::{Collectors, Now, Shared};
 use team_watch::model::{self, Clock};
@@ -15,6 +16,8 @@ use team_watch::page;
 use team_watch::runner::Runner;
 use team_watch::server::{self, Config, Server};
 use team_watch::sources::Dirs;
+
+const LOCAL_EVERY: &str = "TEAM_WATCH_LOCAL_EVERY_MS";
 
 /// Live local web view of the do-no-work team.
 #[derive(Parser)]
@@ -81,6 +84,19 @@ fn clock_source() -> Result<Now, String> {
     }
 }
 
+fn local_every() -> Result<Duration, String> {
+    match std::env::var(LOCAL_EVERY) {
+        Ok(text) => match text.parse::<u64>() {
+            Ok(ms) if ms > 0 => Ok(Duration::from_millis(ms)),
+            _ => Err(format!(
+                "{LOCAL_EVERY} {text:?}: want a whole number of milliseconds above 0"
+            )),
+        },
+        Err(std::env::VarError::NotPresent) => Ok(Collector::Local.every()),
+        Err(e) => Err(format!("{LOCAL_EVERY}: {e}")),
+    }
+}
+
 fn open_browser(opener: &launch::Opener) {
     match launch::open(opener) {
         Ok(child) => {
@@ -96,6 +112,7 @@ fn open_browser(opener: &launch::Opener) {
 }
 
 fn serve(cli: &Cli) -> Result<(), String> {
+    let local_every = local_every()?;
     let listener = server::bind(cli.port)?;
     let port = listener
         .local_addr()
@@ -104,7 +121,13 @@ fn serve(cli: &Cli) -> Result<(), String> {
     let zone = TimeZone::try_system().map_err(|e| format!("host time zone: {e}"))?;
     let now = clock_source()?;
     let shared = Shared::new();
-    let collectors = Collectors::start(&shared, Runner::new(), Dirs::from_env(), now.clone());
+    let collectors = Collectors::start(
+        &shared,
+        Runner::new(),
+        Dirs::from_env(),
+        now.clone(),
+        local_every,
+    );
     let server = Server::start(listener, &shared, Config::new(now, zone))?;
     let plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
     let mut stdout = std::io::stdout().lock();
