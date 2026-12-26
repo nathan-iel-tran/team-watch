@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix-4: `scripts/public-safety-scan.sh` prints the findings it already collected before it reports that a later check's `grep` failed, instead of exiting with only the grep error (backlog T1, from the perf-5 review). Tests in `tests/public_safety.rs` pin that order and add the missing cases: a file name with a space (scanned on a path and in a git repo) and a tracked `.woff2` file being skipped (T2).
+
 - fix-3: leaving the repo filter box with `Esc` or `Enter` returns focus to the selected job when the control that had focus as the box opened is gone (a live update removed it), instead of the board (issue #28; the case where it still exists was fixed in feat-2). Page tests in `tests/page/needs.test.mjs` pin the issue's repro (busy fixture at 390x844, `Tab` x6, `/`, `app`, `Esc`, `Tab`) and the gone-opener case.
 
 - perf-12: CI cancels a pull-request run when a newer push to the same PR starts one (`concurrency` group per PR number). Runs on main are keyed on their commit and never cancelled. In the last 113 runs 7 superseded runs kept running about 1,745 job-seconds, 249 each. `tests/workflows.rs` checks the block.

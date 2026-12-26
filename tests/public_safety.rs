@@ -494,6 +494,73 @@ fn grep_output_without_a_scanned_file_fails_the_scan() {
 }
 
 #[test]
+fn findings_collected_before_a_grep_error_are_still_printed() {
+    let c = corp();
+    let dir = sample_dir(
+        "grep-error-late",
+        "a.json",
+        &format!(r#"{{"owner": "{c}"}}"#),
+    );
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let real = String::from_utf8(Command::new("which").arg("grep").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    common::fake(
+        &bin,
+        "grep",
+        &format!("case \"$*\" in *'(user|org|repo)'*) exit 2 ;; esac\nexec {real} \"$@\""),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let (ok, out) = result(
+        Command::new("bash")
+            .arg(script())
+            .arg(&dir)
+            .env("PATH", path)
+            .output()
+            .expect("run scan script"),
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("a.json:1:"), "{out}");
+    assert!(out.contains("public-safety: grep exited 2"), "{out}");
+}
+
+#[test]
+fn a_file_name_with_a_space_is_scanned_and_reported() {
+    let c = corp();
+    let dir = sample_dir(
+        "space-name",
+        "my notes.json",
+        &format!(r#"{{"owner": "{c}"}}"#),
+    );
+    let (ok, out) = scan(&[&dir]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("my notes.json:1:"), "{out}");
+}
+
+#[test]
+fn a_tracked_file_name_with_a_space_is_scanned() {
+    let c = corp();
+    let (ok, out) = scan_repo(
+        "git-space-name",
+        &[("docs/my notes.md", &format!("see `{c}/widgets`\n"))],
+    );
+    assert!(!ok, "{out}");
+    assert!(out.contains("docs/my notes.md"), "{out}");
+}
+
+#[test]
+fn font_files_are_not_scanned_as_text() {
+    let c = corp();
+    let (ok, out) = scan_repo(
+        "git-woff2",
+        &[("assets/font.woff2", &format!(r#""{c}/widgets""#))],
+    );
+    assert!(ok, "{out}");
+}
+
+#[test]
 fn a_file_name_with_a_colon_fails_the_scan() {
     let dir = sample_dir("colon-name", "a:b.md", "nothing to see\n");
     let (ok, out) = scan(&[&dir]);

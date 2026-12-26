@@ -48,10 +48,15 @@ out=()
 at=0
 HITS=""
 
+print_findings() {
+  for i in "${!files[@]}"; do printf '%s' "${out[i]-}"; done
+}
+
 grep_all() {
   local rc=0
   HITS=$(grep -HnEo -- "$@") || rc=$?
   if [ "$rc" -gt 1 ]; then
+    print_findings
     echo "public-safety: grep exited $rc on pattern $1"
     exit 1
   fi
@@ -134,5 +139,5 @@ check_keyed 'repos' slug 'repo list'
 check_keyed 'name' slug 'owner/repo name'
 check_bare_slugs
 check '(user|org|repo):[A-Za-z0-9_.-]+' 'search qualifier'
-for i in "${!files[@]}"; do printf '%s' "${out[i]-}"; done
+print_findings
 exit $status
