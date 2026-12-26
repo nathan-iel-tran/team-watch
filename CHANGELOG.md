@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf-2: CI runs the Rust tests with `cargo nextest run --locked` (nextest 0.9.154) plus `cargo test --locked --doc` on ubuntu, macOS and windows, so the 21 test binaries run in one pool instead of one after another. `tests/workflows.rs` fails if a job goes back to `cargo test --locked` or drops the doc tests.
+
 - perf-1: a GitHub refresh runs `team-status --scope-json` and every owner's `gh api graphql` at the same time instead of one after another, and `--once` and `--snapshot` run the local, GitHub and schedule collectors at the same time. A two-owner `--once` went from a median 4.9 s to 2.3 s; the live board's GitHub data lands as soon as the slowest query answers. Each source still fails on its own.
 
 - feat-1: page test for the idle default panel (#32): on the `empty` snapshot at 390x844 and 1440x900 the panel reads `Sources` with `Run records`, `GitHub`, `Schedule` and `Scope` all `ok`, `data-active` is empty and no station node takes the filled background. Test in `tests/page/overview.test.mjs`.
