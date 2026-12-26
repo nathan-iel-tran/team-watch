@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix-3: leaving the repo filter box with `Esc` or `Enter` returns focus to the selected job when the control that had focus as the box opened is gone (a live update removed it), instead of the board (issue #28; the case where it still exists was fixed in feat-2). Page tests in `tests/page/needs.test.mjs` pin the issue's repro (busy fixture at 390x844, `Tab` x6, `/`, `app`, `Esc`, `Tab`) and the gone-opener case.
+
 - perf-12: CI cancels a pull-request run when a newer push to the same PR starts one (`concurrency` group per PR number). Runs on main are keyed on their commit and never cancelled. In the last 113 runs 7 superseded runs kept running about 1,745 job-seconds, 249 each. `tests/workflows.rs` checks the block.
 
 - perf-11: CI runs clippy and `cargo fmt --check` on the ubuntu leg only, not on macOS too. The macOS leg is the critical path and its clippy step took a median 5.0 s and fmt 1.0 s (n=14) before; both are skipped now. Ubuntu raises every lint macOS can, since the only cfg attributes are `unix`, `not(unix)` and one linux test; `tests/workflows.rs` fails if a macOS-only cfg attribute appears.
