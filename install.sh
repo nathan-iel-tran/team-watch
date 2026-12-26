@@ -23,7 +23,7 @@ case $source in
   */*) root=${source%/*} ;;
   *) root=. ;;
 esac
-cd -P -- "$root"
+CDPATH='' cd -P -- "$root"
 
 cargo install --locked --path .
 

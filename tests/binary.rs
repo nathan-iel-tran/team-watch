@@ -112,6 +112,18 @@ fn a_port_in_use_exits_one_naming_the_port_and_the_flag() {
 }
 
 #[test]
+fn an_unreadable_clock_stops_the_server_with_exit_one_before_it_prints_a_url() {
+    let output = team_watch(&sandbox(), &["--port", "0", "--no-open"])
+        .env("TEAM_WATCH_NOW", "yesterday")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("team-watch: TEAM_WATCH_NOW"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn under_ssh_it_prints_the_tunnel_line_and_serves() {
     let sandbox = sandbox();
     let mut command = team_watch(&sandbox, &["--port", "0"]);
