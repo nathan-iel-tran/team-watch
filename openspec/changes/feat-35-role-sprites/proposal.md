@@ -4,7 +4,7 @@
 ## What Changes
 - A captains strip above the flow line: one card per role in the order chief, eng, designer, reviewer, security, mechanic, librarian, miner. Each card has a sprite, the role name and a count badge (jobs in that role's hands). The sprite shows one of four states: idle (asleep: slow breathing and a drifting "z"), working, blocked and done. Blocked and done draw a "!" and a tick with a dark outline so they read on any sprite colour.
 - Sprites are animated with CSS `steps()` from a sheet: 16x16 cells, one row per role in the order above, columns are frames. A `frames.json` beside the sheet gives the frame count per state per role.
-- team-watch ships a default sheet of plain geometric figures, one colour per role, and its `frames.json`. A checked-in generator (`examples/make_sprites.rs`) writes both; a test fails when the files differ from its output.
+- team-watch ships a default sheet of plain geometric figures, one colour per role, and its `frames.json`. A checked-in generator (the `make_sprites` example) writes both; a test fails when the files differ from its output.
 - `config.json` gains `sprites.path`: a directory holding `sheet.png` and `frames.json`. When set and valid it replaces the default. A missing or bad sheet shows the default and a `?` with the reason, never a blank strip.
 - The model gains `sprites` (`source`, `error`, `sheet`, `cols`, `frames`). The live server serves the active sheet at `/sprites/<rev>.png`; `--snapshot` inlines it as a `data:` URI because the snapshot CSP allows `img-src data:` only.
 - Role counts and states are derived on the page from the model's stations (see design.md). The flow line keeps its layout.

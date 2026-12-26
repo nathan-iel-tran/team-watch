@@ -1,7 +1,7 @@
 ## 1. Loader and config
 - [x] 1.1 Tests first (`tests/sprites.rs`): the default sheet loads and equals the generator's output; `sprites.path` replaces it; a missing directory, a missing file, a bad PNG, a bad `frames.json` and a row that does not fit each give the default plus the reason
 - [x] 1.2 `src/sprites.rs`, `Config.sprites`, `Sources.sprites`, the local collector, `Model.sprites`
-- [x] 1.3 Generator `examples/make_sprites.rs`, `scripts/sprites/draw.rs`; `assets/sprites/sheet.png` and `frames.json`
+- [x] 1.3 The `make_sprites` generator example, `scripts/sprites/draw.rs`; `assets/sprites/sheet.png` and `frames.json`
 
 ## 2. Serving and snapshot
 - [x] 2.1 Tests first: `/sprites/<rev>.png` serves the active sheet, another rev is 404; `--snapshot` inlines a `data:image/png` URI and holds no `/sprites/` reference; a bad path still exits 0 and names the reason on stderr

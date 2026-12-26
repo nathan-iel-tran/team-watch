@@ -7,7 +7,7 @@ Direction B (the flow line) is the page. The strip is a second, quiet row above 
 - `sheet.png`: 16 px cells, exactly 8 rows (128 px high) in the order chief, eng, designer, reviewer, security, mechanic, librarian, miner; width is a multiple of 16.
 - `frames.json`: `{"<role>": {"idle": n, "working": n, "blocked": n, "done": n}, ...}`, all eight roles, all four states, each n at least 1. In a row the states follow in that order: a state starts at the column after the frames of the states before it. A row must fit in the sheet width.
 - Default sheet: 10 columns (idle 2, working 4, blocked 2, done 2), 160x128, indexed PNG. Plain geometric figures with a 1 px dark outline so they read on both themes: chief a round figure with a crown bar, eng a square with an antenna, designer a diamond, reviewer a dome, security a shield, mechanic a cross, librarian a tall block, miner a triangle. One muted colour per role, none red.
-- Generator: `examples/make_sprites.rs` (`cargo run --example make_sprites`) includes `scripts/sprites/draw.rs` and writes `assets/sprites/sheet.png` and `assets/sprites/frames.json`. `tests/sprites.rs` includes the same module and asserts the checked-in files equal its output. The PNG writer is hand-made (stored deflate, no dependency).
+- Generator: the `make_sprites` example (`cargo run --example make_sprites`) includes `scripts/sprites/draw.rs` and writes `assets/sprites/sheet.png` and `assets/sprites/frames.json`. `tests/sprites.rs` includes the same module and asserts the checked-in files equal its output. The PNG writer is hand-made (stored deflate, no dependency).
 
 ### Loading and validation (`src/sprites.rs`)
 - `sprites.path` is read from `config.json` by the local collector every tick, like the other keys. A relative path is resolved against the config directory.
@@ -16,7 +16,7 @@ Direction B (the flow line) is the page. The strip is a second, quiet row above 
 - A PNG whose pixel data a browser cannot decode but whose chunks are sound is not caught here; that is the residual of not shipping a decoder.
 
 ### Serving
-- The model carries `sprites.sheet`. Live: `/sprites/<rev>.png` where `rev` is the first 16 hex digits of the SHA-256 of the sheet bytes; the server answers only the active rev (404 otherwise), as `image/png`, GET only, same Host check and headers as every route. The CSP stays `img-src 'self'`. A new sheet gets a new URL, so the page fetches it once and the global `no-store` cannot cause a refetch per tick.
+- The model carries `sprites.sheet`. Live: `/sprites/<rev>.png` where `rev` is the first 16 hex digits of the SHA-256 of the sheet bytes; the server answers only the active rev (404 otherwise), as a PNG, GET only, same Host check and headers as every route. The CSP stays `img-src 'self'`. A new sheet gets a new URL, so the page fetches it once and the global `no-store` cannot cause a refetch per tick.
 - `--snapshot`: after the model is built, `sheet` is replaced by `data:image/png;base64,...` of the active sheet. `--once` keeps the URL form.
 
 ### Roles and counts (page)
