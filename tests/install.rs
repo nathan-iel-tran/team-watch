@@ -388,6 +388,27 @@ mod run {
     }
 
     #[test]
+    fn an_exported_cdpath_does_not_redirect_the_install_to_another_clone() {
+        let sandbox = Sandbox::new();
+        sandbox.fake_cargo(0);
+        let name = root().file_name().unwrap();
+        let decoys = tempfile::tempdir().unwrap();
+        fs::create_dir(decoys.path().join(name)).unwrap();
+        let mut bash = Command::new("/bin/bash");
+        bash.arg(Path::new(name).join("install.sh"));
+        let output = sandbox
+            .configure(bash, root().parent().unwrap(), &[sandbox.fake.path()])
+            .env("CDPATH", decoys.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            sandbox.invocations(),
+            vec![(repo_root(), "install --locked --path .".to_string())]
+        );
+    }
+
+    #[test]
     fn a_symlink_to_the_installer_installs_from_the_repo_root_not_from_the_link() {
         let sandbox = Sandbox::new();
         sandbox.fake_cargo(0);

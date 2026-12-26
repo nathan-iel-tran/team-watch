@@ -291,6 +291,17 @@ fn a_query_string_does_not_change_the_route() {
 }
 
 #[test]
+fn a_token_method_that_is_not_all_capitals_is_405_not_400() {
+    let run = start();
+    for method in ["M-SEARCH", "get", "Get", "X.Y_z", "VERSION-CONTROL"] {
+        let reply = with_method(run.port, method, "/model");
+        assert_eq!(reply.status, 405, "{method}");
+        assert_eq!(reply.header("Allow"), Some("GET"), "{method}");
+        reply.assert_hardened(method);
+    }
+}
+
+#[test]
 fn any_other_method_is_405_on_every_path() {
     let run = start();
     for method in ["POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE"] {
@@ -603,8 +614,12 @@ fn malformed_requests_are_400_with_the_security_headers_and_a_closed_connection(
         ),
         ("h2 preface", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec()),
         (
-            "lower method",
-            format!("get / HTTP/1.1\r\n{host}\r\n").into_bytes(),
+            "method with a space inside",
+            format!("GE T / HTTP/1.1\r\n{host}\r\n").into_bytes(),
+        ),
+        (
+            "method that is not a token",
+            format!("G@T / HTTP/1.1\r\n{host}\r\n").into_bytes(),
         ),
         (
             "absolute target",
