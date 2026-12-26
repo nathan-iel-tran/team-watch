@@ -30,22 +30,65 @@ else
   done < <(git ls-files)
 fi
 
+[ "${#files[@]}" -gt 0 ] || exit 0
+for f in "${files[@]}"; do
+  case "$f" in *:*)
+    echo "public-safety: $f (a file name with a colon cannot be scanned)"
+    exit 1
+    ;;
+  esac
+done
+
+out=()
+at=0
+HITS=""
+
+grep_all() {
+  local rc=0
+  HITS=$(grep -HnEo -- "$@") || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "public-safety: grep exited $rc on pattern $1"
+    exit 1
+  fi
+  at=0
+}
+
+locate() {
+  local file=${1%%:*}
+  while [ "$at" -lt "${#files[@]}" ]; do
+    [ "${files[at]}" = "$file" ] && return 0
+    at=$((at + 1))
+  done
+  echo "public-safety: unexpected grep output: $1"
+  status=1
+  return 1
+}
+
 report() {
-  echo "public-safety: $1:$2 ($3)"
+  out[at]="${out[at]-}public-safety: $1:$2 ($3)"$'\n'
   status=1
 }
 
 check() {
-  local file=$1 pattern=$2 label=$3 ok=${4:-$allowed} hits line
-  hits=$(grep -nEo "$pattern" "$file" | grep -vE "($ok)" || true)
-  [ -z "$hits" ] && return
-  while IFS= read -r line; do report "$file" "$line" "$label"; done <<<"$hits"
+  local pattern=$1 label=$2 ok="(${3:-$allowed})" line hit
+  grep_all "$pattern" "${files[@]}"
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    locate "$line" || continue
+    hit=${line#*:}
+    [[ $hit =~ $ok ]] && continue
+    report "${files[at]}" "$hit" "$label"
+  done <<<"$HITS"
 }
 
 check_keyed() {
-  local file=$1 keys=$2 mode=$3 label=$4 hit n body val
-  while IFS= read -r hit; do
-    [ -z "$hit" ] && continue
+  local keys=$1 mode=$2 label=$3 line file hit n body val
+  grep_all "(^|[^A-Za-z0-9_.-])$q?($keys)$q? *: *(\[[^]]*\]|$str)" "${files[@]}"
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    locate "$line" || continue
+    file=${files[at]}
+    hit=${line#*:}
     n=${hit%%:*}
     body=${hit#*:}
     while IFS= read -r val; do
@@ -59,25 +102,32 @@ check_keyed() {
           ;;
       esac
     done < <(printf '%s\n' "${body#*:}" | grep -oE "$str" || true)
-  done < <(grep -nEo "(^|[^A-Za-z0-9_.-])$q?($keys)$q? *: *(\[[^]]*\]|$str)" "$file")
+  done <<<"$HITS"
 }
 
 check_bare_slugs() {
-  local file=$1 hits line
-  case "$file" in *.rs | *.sh | *.toml | *.lock | package-lock.json) return ;; esac
-  hits=$(grep -nEo "$q$slug$q" "$file" | grep -vE "$q($allowed)/|$q($not_slugs)$q" || true)
-  [ -z "$hits" ] && return
-  while IFS= read -r line; do report "$file" "$line" 'owner/repo string'; done <<<"$hits"
+  local line hit f skip="$q($allowed)/|$q($not_slugs)$q" scanned=()
+  for f in "${files[@]}"; do
+    case "$f" in *.rs | *.sh | *.toml | *.lock | package-lock.json) ;; *) scanned+=("$f") ;; esac
+  done
+  [ "${#scanned[@]}" -gt 0 ] || return 0
+  grep_all "$q$slug$q" "${scanned[@]}"
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    locate "$line" || continue
+    hit=${line#*:}
+    [[ $hit =~ $skip ]] && continue
+    report "${files[at]}" "$hit" 'owner/repo string'
+  done <<<"$HITS"
 }
 
-for f in ${files[@]+"${files[@]}"}; do
-  check "$f" 'github\.com/[A-Za-z0-9_.-]+' 'github url owner' "$allowed|$upstream"
-  check "$f" "$slug#[0-9]+" 'owner/repo#n ref'
-  check_keyed "$f" 'owner|owners|login|org|orgs|truncated_owners|incomplete_owners' owner 'owner field'
-  check_keyed "$f" 'repo|nameWithOwner|full_name' repo 'repo field'
-  check_keyed "$f" 'repos' slug 'repo list'
-  check_keyed "$f" 'name' slug 'owner/repo name'
-  check_bare_slugs "$f"
-  check "$f" '(user|org|repo):[A-Za-z0-9_.-]+' 'search qualifier'
-done
+check 'github\.com/[A-Za-z0-9_.-]+' 'github url owner' "$allowed|$upstream"
+check "$slug#[0-9]+" 'owner/repo#n ref'
+check_keyed 'owner|owners|login|org|orgs|truncated_owners|incomplete_owners' owner 'owner field'
+check_keyed 'repo|nameWithOwner|full_name' repo 'repo field'
+check_keyed 'repos' slug 'repo list'
+check_keyed 'name' slug 'owner/repo name'
+check_bare_slugs
+check '(user|org|repo):[A-Za-z0-9_.-]+' 'search qualifier'
+for i in "${!files[@]}"; do printf '%s' "${out[i]-}"; done
 exit $status
