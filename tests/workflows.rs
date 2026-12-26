@@ -106,3 +106,22 @@ fn every_job_in_every_workflow_has_timeout_minutes() {
     assert!(seen > 0, "no workflow found in {}", dir.display());
     assert!(missing.is_empty(), "no timeout-minutes: {missing:#?}");
 }
+
+#[test]
+fn every_rust_test_job_runs_nextest_and_the_doc_tests() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+    let text = fs::read_to_string(&path).unwrap();
+    let runs = |command: &str| {
+        text.lines()
+            .filter(|line| code(line).trim_start() == format!("- run: {command}"))
+            .count()
+    };
+    let nextest = runs("cargo nextest run --locked");
+    assert_eq!(nextest, 2, "the test and windows jobs run nextest");
+    assert_eq!(runs("cargo test --locked --doc"), nextest);
+    assert_eq!(
+        runs("cargo test --locked"),
+        0,
+        "nextest replaces cargo test"
+    );
+}
