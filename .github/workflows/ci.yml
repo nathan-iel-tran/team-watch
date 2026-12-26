@@ -32,8 +32,10 @@ jobs:
         env:
           TEAM_WATCH_REQUIRE_PWSH: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
       - run: cargo test --locked --doc
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo fmt --check
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --check
 
   windows:
     runs-on: windows-latest

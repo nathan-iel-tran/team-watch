@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf-11: CI runs clippy and `cargo fmt --check` on the ubuntu leg only, not on macOS too. The macOS leg is the critical path and its clippy step took a median 5.0 s and fmt 1.0 s (n=14) before; both are skipped now. Ubuntu raises every lint macOS can, since the only cfg attributes are `unix`, `not(unix)` and one linux test; `tests/workflows.rs` fails if a macOS-only cfg attribute appears.
+
 - perf-3: CI page tests run on Chromium's headless shell (the build the locked `playwright-core` names, cached by `package-lock.json`) instead of full Chrome. The suite ran in a median 23.9 s instead of 35.2 s on the dev machine. `tests/workflows.rs` checks the cache key and step order.
 
 - perf-2: CI runs the Rust tests with `cargo nextest run --locked` (nextest 0.9.154) plus `cargo test --locked --doc` on ubuntu, macOS and windows, so the 21 test binaries run in one pool instead of one after another. `tests/workflows.rs` fails if a job goes back to `cargo test --locked` or drops the doc tests.
