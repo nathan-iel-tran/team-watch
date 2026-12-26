@@ -566,3 +566,44 @@ fn a_snapshot_with_a_bad_sprites_path_still_exits_zero_and_names_the_reason() {
     );
     assert!(html.contains("data:image/png;base64,"));
 }
+
+fn set_raw_sprites(f: &Fixture, sprites: Value) {
+    let config =
+        json!({"owners": ["example-owner", "example-org"], "concurrency": 2, "sprites": sprites});
+    fs::write(f.config.path().join("config.json"), config.to_string()).unwrap();
+}
+
+#[test]
+fn a_sprites_setting_of_the_wrong_type_is_shown_and_fails_no_source() {
+    for (bad, reason) in [
+        (json!("~/art"), "sprites: want an object"),
+        (json!(["art"]), "sprites: want an object"),
+        (json!(7), "sprites: want an object"),
+        (json!({"path": 5}), "sprites.path: want a string"),
+        (json!({"path": ["a"]}), "sprites.path: want a string"),
+    ] {
+        let f = Fixture::new();
+        set_raw_sprites(&f, bad.clone());
+        let output = f.run(NOW);
+        assert_eq!(output.status.code(), Some(0), "{bad}");
+        let m = model(&output);
+        assert_eq!(m["sources"]["local"]["ok"], true, "{bad}");
+        assert_eq!(m["header"]["engineers"]["slots"], 2, "{bad}");
+        assert_eq!(m["sprites"]["source"], "default", "{bad}");
+        let error = m["sprites"]["error"].as_str().unwrap_or_default();
+        assert!(error.contains(reason), "{bad}: {error}");
+    }
+}
+
+#[test]
+fn a_null_or_empty_sprites_setting_is_the_default_without_an_error() {
+    for value in [Value::Null, json!({}), json!({"path": null})] {
+        let f = Fixture::new();
+        set_raw_sprites(&f, value.clone());
+        let output = f.run(NOW);
+        assert_eq!(output.status.code(), Some(0), "{value}");
+        let sprites = sprites_of(&output);
+        assert_eq!(sprites["source"], "default", "{value}");
+        assert_eq!(sprites["error"], Value::Null, "{value}");
+    }
+}

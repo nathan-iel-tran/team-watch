@@ -97,6 +97,34 @@ impl Sheet {
         }
     }
 
+    /// The sheet the `sprites` value of `config.json` asks for; a value of the wrong type is the
+    /// default sheet with the reason.
+    pub fn from_config(sprites: Option<&serde_json::Value>, base: &Path) -> Self {
+        use serde_json::Value;
+        let wrong = |why: String| Self {
+            error: Some(why),
+            ..Self::default_sheet()
+        };
+        let object = match sprites {
+            None | Some(Value::Null) => return Self::default_sheet(),
+            Some(Value::Object(object)) => object,
+            Some(other) => {
+                return wrong(format!(
+                    "sprites: want an object with a path, got {}",
+                    json_kind(other)
+                ))
+            }
+        };
+        match object.get("path") {
+            None | Some(Value::Null) => Self::default_sheet(),
+            Some(Value::String(path)) => Self::load(Some(path), base),
+            Some(other) => wrong(format!(
+                "sprites.path: want a string, got {}",
+                json_kind(other)
+            )),
+        }
+    }
+
     /// The directory's sheet when `path` is set and valid, else the default with the reason.
     /// A relative `path` is taken from `base`.
     pub fn load(path: Option<&str>, base: &Path) -> Self {
@@ -153,6 +181,18 @@ impl Sheet {
             cols: self.cols,
             frames: self.frames.clone(),
         }
+    }
+}
+
+fn json_kind(value: &serde_json::Value) -> &'static str {
+    use serde_json::Value;
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
     }
 }
 

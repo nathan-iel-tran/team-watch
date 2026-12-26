@@ -239,10 +239,7 @@ fn in_dirs<T>(dirs: &Fetch<Dirs>, read: impl FnOnce(&Dirs) -> Fetch<T>) -> Fetch
 pub fn fetch_local(runner: &Runner, dirs: &Fetch<Dirs>) -> LocalFetch {
     let config = in_dirs(dirs, sources::config);
     let sprites = match (&config, dirs) {
-        (Ok(config), Ok(dirs)) => Sheet::load(
-            config.sprites.as_ref().and_then(|s| s.path.as_deref()),
-            &dirs.config,
-        ),
+        (Ok(config), Ok(dirs)) => Sheet::from_config(config.sprites.as_ref(), &dirs.config),
         _ => Sheet::default_sheet(),
     };
     LocalFetch {
