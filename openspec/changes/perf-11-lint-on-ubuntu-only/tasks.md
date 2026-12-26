@@ -4,5 +4,5 @@
 
 ## 2. Docs and gates
 - [x] 2.1 README and CHANGELOG perf-11
-- [ ] 2.2 CI before and after macOS step timings (n >= 3) in the PR proof
+- [x] 2.2 CI before and after macOS step timings (n >= 3) in the PR proof
 - [x] 2.3 `openspec validate perf-11-lint-on-ubuntu-only --strict` clean; `cargo test`, clippy, fmt
