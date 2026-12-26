@@ -327,6 +327,48 @@ describe("Esc and Enter in the filter box", () => {
     await context.close();
   });
 
+  it("hand the next Tab to the job after the one that had focus when / was pressed", async () => {
+    const busy = snapshot("busy").url;
+    const { page, context } = await open(browser, busy, { width: 390, height: 844 });
+    for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+    const before = await focused(page);
+    assert.match(before, /^job /);
+    await page.keyboard.press("/");
+    await page.keyboard.type("app");
+    await page.keyboard.press("Escape");
+    assert.equal(await focused(page), before);
+    await page.keyboard.press("Tab");
+    assert.notEqual(await focused(page), "body");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await focused(page), before);
+    await context.close();
+  });
+
+  it("return focus to the selected job when the control that had it is gone", async () => {
+    const healthy = once("healthy");
+    const fake = new Fake("manual", healthy);
+    const port = await fake.listen();
+    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`);
+    try {
+      await page.waitForSelector('[data-conn="live"]');
+      await page.click('[data-station="intake"] [data-job]');
+      const selected = await page.$eval('[data-job][data-selected="true"]', (e) => e.dataset.job);
+      await page.focus('[data-station="review"] [data-job]');
+      await page.keyboard.press("/");
+      const next = structuredClone(healthy);
+      next.stations.review.jobs = [];
+      fake.send(next);
+      await page.waitForFunction(() => !document.querySelector('[data-station="review"] [data-job]'), null, {
+        timeout: 10000,
+      });
+      await page.keyboard.press("Escape");
+      assert.equal(await focused(page), `job ${selected}`);
+    } finally {
+      await context.close();
+      await fake.stop();
+    }
+  });
+
   it("never leave focus on the document body", async () => {
     const { page, context } = await open(browser, url);
     for (const open of [() => page.keyboard.press("/"), () => page.click("#filter-button")]) {

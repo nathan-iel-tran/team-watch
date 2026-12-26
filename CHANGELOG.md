@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix-3: leaving the repo filter box with `Esc` or `Enter` returns focus to the selected job when the control that had focus as the box opened is gone (a live update removed it), instead of the board (issue #28; the case where it still exists was fixed in feat-2). Page tests in `tests/page/needs.test.mjs` pin the issue's repro (busy fixture at 390x844, `Tab` x6, `/`, `app`, `Esc`, `Tab`) and the gone-opener case.
+
 - perf-10: CI installs the latest stable Rust only on the ubuntu test leg; the macOS test leg, the windows job and the page-test job build with the runner image's stable and set `CARGO_INCREMENTAL: 0` at workflow level. After a Rust release the hosted images lag by about a week and the toolchain step took macOS 21 s, windows 22 s and page-tests 9.5 s (n=14, was 2-7 s before the release). `tests/workflows.rs` checks the step, its guard and the env.
 
 - perf-5: `scripts/public-safety-scan.sh` runs each of its eight checks as one `grep` over every file instead of about 16 processes per file, and prints the same findings in the same per-file order. A scan of this repo went from a median 3.59 s to 0.87 s. It now also fails, instead of skipping, when `grep` itself errors or prints a line for no scanned file, when a file name holds a colon (its `file:line` output cannot carry one) and when a tracked file is named `-` (grep would read standard input instead). Tests in `tests/public_safety.rs` pin the per-file order across several files and each refusal.
