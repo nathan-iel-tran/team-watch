@@ -245,28 +245,39 @@ pub fn read_owners(dirs: &Fetch<Dirs>) -> Fetch<Vec<String>> {
     in_dirs(dirs, sources::config).map(|config| config.owners)
 }
 
-/// Runs `team-status --scope-json` and one `gh api graphql` per owner. Without owners
-/// (the config failed) no board is queried and the config error is carried to `apply_github`.
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Runs `team-status --scope-json` and one `gh api graphql` per owner, all at the same time.
+/// Without owners (the config failed) no board is queried and the config error is carried to
+/// `apply_github`.
 pub fn fetch_github(runner: &Runner, owners: Fetch<Vec<String>>, now: Timestamp) -> GithubFetch {
-    let scope = sources::scope(runner);
-    match owners {
-        Ok(owners) => GithubFetch {
-            scope,
-            config_error: None,
-            boards: owners
-                .into_iter()
-                .map(|owner| {
-                    let board = sources::board(runner, &owner, now);
-                    (owner, board)
-                })
-                .collect(),
-        },
-        Err(e) => GithubFetch {
-            scope,
-            config_error: Some(e),
-            boards: Vec::new(),
-        },
-    }
+    std::thread::scope(|s| {
+        let scope = s.spawn(|| sources::scope(runner));
+        let (config_error, queries) = match owners {
+            Ok(owners) => (
+                None,
+                owners
+                    .into_iter()
+                    .map(|owner| {
+                        s.spawn(move || {
+                            let board = sources::board(runner, &owner, now);
+                            (owner, board)
+                        })
+                    })
+                    .collect(),
+            ),
+            Err(e) => (Some(e), Vec::new()),
+        };
+        GithubFetch {
+            boards: queries.into_iter().map(joined).collect(),
+            scope: joined(scope),
+            config_error,
+        }
+    })
 }
 
 pub fn fetch_schedule(runner: &Runner) -> ScheduleFetch {
@@ -275,12 +286,18 @@ pub fn fetch_schedule(runner: &Runner) -> ScheduleFetch {
     }
 }
 
-/// Runs every collector once, in order, on the calling thread: one `gh api graphql` per configured owner.
+/// Runs every collector once, all at the same time, and waits for them: one `gh api graphql`
+/// per configured owner.
 pub fn collect_once(runner: &Runner, dirs: &Fetch<Dirs>, now: Timestamp) -> Sources {
+    let (local, github, schedule) = std::thread::scope(|s| {
+        let local = s.spawn(|| fetch_local(runner, dirs));
+        let schedule = s.spawn(|| fetch_schedule(runner));
+        let github = fetch_github(runner, read_owners(dirs), now);
+        (joined(local), github, joined(schedule))
+    });
     let mut sources = Sources::empty();
-    sources.apply_local(fetch_local(runner, dirs), now);
-    let owners = read_owners(dirs);
-    sources.apply_github(fetch_github(runner, owners, now), now);
-    sources.apply_schedule(fetch_schedule(runner), now);
+    sources.apply_local(local, now);
+    sources.apply_github(github, now);
+    sources.apply_schedule(schedule, now);
     sources
 }

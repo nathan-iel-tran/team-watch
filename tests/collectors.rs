@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::fake;
 use jiff::Timestamp;
-use team_watch::collect::{fetch_github, fetch_local, read_owners, Sources};
+use team_watch::collect::{collect_once, fetch_github, fetch_local, read_owners, Sources};
 use team_watch::live::{Collectors, Now, Shared, Wake};
 use team_watch::runner::Runner;
 use team_watch::sources::Dirs;
@@ -209,4 +209,88 @@ fn an_unreadable_config_queries_no_owner_and_is_recorded() {
     assert!(sources.boards.is_empty());
     assert!(sources.config.good().unwrap_err().contains("config.json"));
     assert!(!world.bin.path().join("gh-calls").exists());
+}
+
+fn gated(gate: &std::path::Path, parties: usize, then: &str) -> String {
+    format!(
+        "touch '{gate}/'$$\nfor _ in $(seq 100); do\n  if [ \"$(ls '{gate}' | wc -l)\" -ge {parties} ]; then\n{then}\n  fi\n  sleep 0.05\ndone\necho \"ran alone: $*\" >&2\nexit 1",
+        gate = gate.display(),
+    )
+}
+
+fn two_owner_world(parties: usize, gh: &str) -> (World, tempfile::TempDir) {
+    let world = world(&status_script());
+    let gate = tempfile::tempdir().unwrap();
+    fs::write(
+        world.dirs.config.join("config.json"),
+        r#"{"owners": ["example-owner", "example-org"], "concurrency": 2}"#,
+    )
+    .unwrap();
+    let scope = gated(gate.path(), parties, &format!("echo '{SCOPE}'; exit 0"));
+    let status = format!("case \"$1\" in --json) echo '[]';; --scope-json) {scope};; esac");
+    fake(world.bin.path(), "team-status", &status);
+    fake(world.bin.path(), "gh", &gated(gate.path(), parties, gh));
+    (world, gate)
+}
+
+#[test]
+fn a_github_refresh_queries_the_scope_and_every_owner_at_once() {
+    let (world, _gate) = two_owner_world(3, &format!("echo '{BOARD}'; exit 0"));
+    let at = NOW.parse::<Timestamp>().unwrap();
+    let mut sources = Sources::empty();
+    let dirs = Ok(world.dirs.clone());
+    sources.apply_github(fetch_github(&world.runner(), read_owners(&dirs), at), at);
+    assert!(sources.scope.good().is_ok(), "{:?}", sources.scope.error);
+    for owner in ["example-owner", "example-org"] {
+        let board = &sources.boards[owner];
+        assert!(board.good().is_ok(), "{owner}: {:?}", board.error);
+    }
+}
+
+#[test]
+fn an_owner_that_fails_while_the_others_run_fails_only_its_board() {
+    let gh = format!(
+        "case \"$*\" in *user:example-org*) echo 'rate limited' >&2; exit 1;; esac; echo '{BOARD}'; exit 0"
+    );
+    let (world, _gate) = two_owner_world(3, &gh);
+    let at = NOW.parse::<Timestamp>().unwrap();
+    let mut sources = Sources::empty();
+    let dirs = Ok(world.dirs.clone());
+    sources.apply_github(fetch_github(&world.runner(), read_owners(&dirs), at), at);
+    assert!(sources.scope.good().is_ok(), "{:?}", sources.scope.error);
+    assert!(sources.boards["example-owner"].good().is_ok());
+    assert!(sources.boards["example-org"]
+        .good()
+        .unwrap_err()
+        .contains("rate limited"));
+}
+
+#[test]
+fn once_runs_the_three_collectors_at_once() {
+    let (world, gate) = two_owner_world(5, &format!("echo '{BOARD}'; exit 0"));
+    let local = gated(gate.path(), 5, "echo '[]'; exit 0");
+    let scope = gated(gate.path(), 5, &format!("echo '{SCOPE}'; exit 0"));
+    let status = format!("case \"$1\" in --json) {local};; --scope-json) {scope};; esac");
+    fake(world.bin.path(), "team-status", &status);
+    fake(
+        world.bin.path(),
+        "team-schedule",
+        &gated(gate.path(), 5, &format!("echo '{TICK}'; exit 0")),
+    );
+    let at = NOW.parse::<Timestamp>().unwrap();
+    let sources = collect_once(&world.runner(), &Ok(world.dirs.clone()), at);
+    assert!(
+        sources.records.good().is_ok(),
+        "{:?}",
+        sources.records.error
+    );
+    assert!(
+        sources.next_tick.good().is_ok(),
+        "{:?}",
+        sources.next_tick.error
+    );
+    assert!(sources.scope.good().is_ok(), "{:?}", sources.scope.error);
+    for owner in ["example-owner", "example-org"] {
+        assert!(sources.boards[owner].good().is_ok(), "{owner}");
+    }
 }
