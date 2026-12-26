@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf-22: the dev and test profiles build with `debug = "line-tables-only"` instead of full debuginfo. CI compiles the workspace crate from scratch every job (rust-cache keeps dependencies only); on a dev machine with warm dependencies that rebuild used about 19% less CPU (median 37.2 s -> 30.3 s), and the dependency artifacts that rust-cache saves shrank from 186 MB to 147 MB. Panic backtraces keep file and line.
+
 - perf-3: CI page tests run on Chromium's headless shell (the build the locked `playwright-core` names, cached by `package-lock.json`) instead of full Chrome. The suite ran in a median 23.9 s instead of 35.2 s on the dev machine. `tests/workflows.rs` checks the cache key and step order.
 
 - perf-2: CI runs the Rust tests with `cargo nextest run --locked` (nextest 0.9.154) plus `cargo test --locked --doc` on ubuntu, macOS and windows, so the 21 test binaries run in one pool instead of one after another. `tests/workflows.rs` fails if a job goes back to `cargo test --locked` or drops the doc tests.
