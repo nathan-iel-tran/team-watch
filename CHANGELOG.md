@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- perf-11: the Rust tests build as five test binaries instead of 21: `tests/it.rs` holds every module except `binary`, `collectors`, `public_safety` and `install`, which stay their own targets. `autotests` is off, so `tests/layout.rs` fails when a `tests/*.rs` file is neither a `mod` in `tests/it.rs` nor a `[[test]]` path in `Cargo.toml`. The snapshots are now `it__once__*.snap`.
+- perf-11: the Rust tests build as 7 test binaries instead of 21 (19 integration binaries become 5): `tests/it.rs` holds every module except `binary`, `collectors`, `public_safety` and `install`, which stay their own targets. `autotests` is off, so `tests/layout.rs` fails when a `tests/*.rs` file is neither a `mod` in `tests/it.rs` nor a `[[test]]` path in `Cargo.toml`. The snapshots are now `it__once__*.snap`.
 
 - perf-3: CI page tests run on Chromium's headless shell (the build the locked `playwright-core` names, cached by `package-lock.json`) instead of full Chrome. The suite ran in a median 23.9 s instead of 35.2 s on the dev machine. `tests/workflows.rs` checks the cache key and step order.
 
