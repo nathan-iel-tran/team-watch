@@ -11,9 +11,9 @@ Direction B (the flow line) is the page. The strip is a second, quiet row above 
 
 ### Loading and validation (`src/sprites.rs`)
 - `sprites.path` is read from `config.json` by the local collector every tick, like the other keys. A relative path is resolved against the config directory.
-- Validation without a decoder: the file is at most 1 MiB; PNG signature; chunk walk with a CRC check on every chunk, IHDR first, IEND last, IHDR width a multiple of 16 and height 128, a legal bit depth, colour type, compression, filter and interlace; `frames.json` at most 64 KiB, parseable, complete, and every row fitting the width. The first failure becomes the reason: `<file>: <why>`.
+- Validation without a decoder: the file is a regular file of at most 1 MiB; PNG signature; chunk walk with a CRC check on every chunk, IHDR first, at least one IDAT (after a PLTE for an indexed sheet), IEND last, IHDR width a multiple of 16 and height 128, a legal bit depth, colour type, compression, filter and interlace; `frames.json` at most 64 KiB, parseable, complete, and every row fitting the width. The first failure becomes the reason: `<file>: <why>`.
 - A failure keeps the default sheet active and records the reason; the model's `sprites.source` is `default` and `sprites.error` holds it. A readable `config.json` without `sprites.path` is the default with no error. An unreadable `config.json` is already reported by the config source and leaves the default with no extra error.
-- A PNG whose pixel data a browser cannot decode but whose chunks are sound is not caught here; that is the residual of not shipping a decoder.
+- A PNG whose chunks are sound but whose pixels a browser cannot decode is not caught here. The page probes the custom sheet with `Image.decode()`; on failure it draws the built-in sheet (`sprites.fallback`: `/sprites/default.png` live, a `data:` URI in a snapshot) and shows a `?` line with the reason.
 
 ### Serving
 - The model carries `sprites.sheet`. Live: `/sprites/<rev>.png` where `rev` is the first 16 hex digits of the SHA-256 of the sheet bytes; the server answers only the active rev (404 otherwise), as a PNG, GET only, same Host check and headers as every route. The CSP stays `img-src 'self'`. A new sheet gets a new URL, so the page fetches it once and the global `no-store` cannot cause a refetch per tick.

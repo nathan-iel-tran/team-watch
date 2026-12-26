@@ -31,7 +31,7 @@ The sheet SHALL be a PNG of 16 px cells with eight rows in role order and `frame
 - **THEN** the default sheet stays active, the strip shows a `?` with the reason as text, and the strip is never blank
 
 ### Requirement: Snapshot sheet
-`--snapshot` SHALL inline the active sheet as a `data:image/png` URI, because the snapshot CSP allows `img-src data:` only. The live server SHALL serve the active sheet at `/sprites/<rev>.png` and nothing else under `/sprites/`.
+`--snapshot` SHALL inline the active sheet as a `data:image/png` URI, because the snapshot CSP allows `img-src data:` only. The live server SHALL serve the active sheet at `/sprites/<rev>.png` and the built-in sheet at `/sprites/default.png`, and nothing else under `/sprites/`.
 
 #### Scenario: Snapshot
 - **WHEN** a snapshot is written

@@ -101,7 +101,7 @@ describe("served page", () => {
       async ({ url }) => {
         const { page, context, violations } = await open(browser, url);
         await context.route(/\/sprites\/[0-9a-f]{16}\.png$/, (route) =>
-          route.fulfill({ status: 200, contentType: "image/png", body: "not an image" }),
+          route.fulfill({ status: 200, body: "not an image" }),
         );
         await page.reload();
         await page.waitForSelector(".captains-note");
