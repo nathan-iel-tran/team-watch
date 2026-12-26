@@ -25,11 +25,11 @@ Counts are jobs in the role's hands, taken from the model's stations:
 - eng: engineer slots whose job has no other role label, plus Needs you jobs likewise.
 - designer, security, mechanic: the same, for jobs labelled `role:design`, `role:security`, `role:mechanic`.
 - reviewer: the review station.
-- librarian, miner: 0; the sprite is done when their last report is dated today.
-State: blocked when any job in the role's hands is stuck or is at Needs you; else working when the count is above 0; else done when the role has shipped work today (a Shipped job of its role, chief answers today, a librarian or miner report today); else idle. When a station feeding the role is unknown the badge reads `?`, the card carries the reason and the sprite is idle.
+- librarian, miner: 0; the sprite is done when `stations.<role>.today` is true, which the model sets when the last report's date is the host's today.
+State: blocked when any job in the role's hands is stuck or is at Needs you; else working when the count is above 0; else done when the role has shipped work today (a Shipped job of its role, chief answers today, a librarian or miner report today); else idle. When a station feeding the role is unknown the badge reads `?` and its title carries the reason; the sprite state still follows the jobs that are known.
 
 ### Drawing
-The strip is a grid: 4 columns at 390 px (two rows), 8 across from 600 px. A sprite is a 16 px cell scaled 3x (48 px) with `image-rendering: pixelated`. The sheet is a `background-image` set through a CSS variable with the CSSOM (no `style=` attribute, CSP `style-src` holds). Animation is `steps(n)` over `background-position-x` from the state's first frame to one past its last; idle runs slow (2.4 s), working fast (0.6 s). The idle "z" is an `::after` that drifts up and fades. No `prefers-reduced-motion` guard (house rule). The "!" and tick are text glyphs painted with a stroke in the ground colour (`paint-order: stroke fill`) so they read on every sprite colour.
+The strip is a grid: 4 columns at 390 px (two rows), 8 across from 600 px. A sprite is a 16 px cell scaled 3x (48 px) with `image-rendering: pixelated`. The sheet is a `background-image` set through a CSS variable with the CSSOM (no `style=` attribute, CSP `style-src` holds). Animation is `steps(n)` over `background-position-x` from the state's first frame to one past its last; idle runs slow (2.4 s), working fast (0.6 s). The idle "z" is an `::after` that drifts up and fades. No `prefers-reduced-motion` guard (house rule). The "!" and tick are light glyphs on a dark disc with a light ring, so they read on every sprite colour and a contrast checker can measure them.
 
 A `?` line above the strip states the reason when the sheet failed, as text, not only a tooltip.
 

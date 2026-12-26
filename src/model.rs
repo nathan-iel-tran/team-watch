@@ -15,6 +15,7 @@ const NOT_READY: [&str; 4] = ["epic", "claimed:eng", "question", "needs-human"];
 pub struct Clock {
     now: Timestamp,
     midnight: Timestamp,
+    day: jiff::civil::Date,
 }
 
 impl Clock {
@@ -23,6 +24,7 @@ impl Clock {
         Ok(Self {
             now: now.timestamp(),
             midnight: now.start_of_day()?.timestamp(),
+            day: now.date(),
         })
     }
 }
@@ -138,6 +140,7 @@ pub struct EngineerStation {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub state: State,
+    pub today: bool,
     pub error: Option<String>,
     pub last: Option<String>,
 }
@@ -619,15 +622,19 @@ fn station(jobs: Vec<Entry>, gap: &Option<String>) -> Station {
     }
 }
 
-fn report(source: &Source<Option<String>>) -> Report {
+fn report(source: &Source<Option<String>>, clock: &Clock) -> Report {
+    let last = source.good().ok().cloned().flatten();
     Report {
+        today: last
+            .as_deref()
+            .is_some_and(|stem| stem.starts_with(&clock.day.to_string())),
         state: if source.good().is_ok() {
             State::Ok
         } else {
             State::Unknown
         },
         error: source.good().err(),
-        last: source.good().ok().cloned().flatten(),
+        last,
     }
 }
 
@@ -965,8 +972,8 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             handoff: station(handoff, &record_station_gap),
             chief_answer: station(chief_answer, &record_station_gap),
             needs_you: station(needs_you, &github_gap),
-            librarian: report(&src.librarian),
-            miner: report(&src.miner),
+            librarian: report(&src.librarian, clock),
+            miner: report(&src.miner, clock),
         },
         today,
         needs_you_first,

@@ -10,8 +10,8 @@ import { snapshot } from "./fixtures.mjs";
 const assets = resolve(dirname(fileURLToPath(import.meta.url)), "../../assets/sprites");
 const ROLES = ["chief", "eng", "designer", "reviewer", "security", "mechanic", "librarian", "miner"];
 const SIZES = [
-  { width: 390, height: 844, timezoneId: "UTC" },
-  { width: 1440, height: 900, timezoneId: "UTC" },
+  { width: 390, height: 844 },
+  { width: 1440, height: 900 },
 ];
 
 let browser;
@@ -77,7 +77,7 @@ for (const size of SIZES) {
     it("paints the sheet and runs a steps() animation on an idle sprite", async () => {
       const { page, context } = await open(browser, snapshot("empty").url, size);
       const idle = await page.$$eval('.captain[data-state="idle"]', (e) => e.length);
-      assert.equal(idle, 7, "every card but the librarian, whose report is dated today, is idle");
+      assert.equal(idle, 8, "nothing is in hand and no report is dated the host's today");
       const info = await page.evaluate(() => {
         const sprite = document.querySelector('.captain[data-state="idle"][data-role="eng"] .sprite');
         const animation = sprite.getAnimations().find((a) => a.animationName === "sprite-play");
@@ -126,8 +126,7 @@ for (const size of SIZES) {
       assert.equal(reviewer.badge, "1");
       assert.equal((await card(page, "designer")).state, "idle");
       assert.equal((await card(page, "designer")).badge, "0");
-      assert.equal((await card(page, "librarian")).state, "done");
-      assert.equal((await card(page, "librarian")).mark, "✓");
+      assert.equal((await card(page, "librarian")).state, "idle", "its report is from the host's yesterday");
       assert.equal((await card(page, "miner")).state, "idle");
       await context.close();
     });
@@ -138,6 +137,15 @@ for (const size of SIZES) {
       assert.equal(eng.state, "done");
       assert.equal(eng.mark, "✓");
       assert.equal((await card(page, "reviewer")).state, "done");
+      await context.close();
+    });
+
+    it("marks the librarian done when its report is dated the host's today", async () => {
+      const { page, context } = await open(browser, snapshot("reported-today").url, size);
+      const librarian = await card(page, "librarian");
+      assert.equal(librarian.state, "done");
+      assert.equal(librarian.mark, "✓");
+      assert.equal((await card(page, "miner")).state, "idle");
       await context.close();
     });
 

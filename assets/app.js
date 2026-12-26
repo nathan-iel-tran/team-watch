@@ -451,11 +451,6 @@
     return label ? ROLE_LABELS[label] : "eng";
   }
 
-  function localDay(iso) {
-    const at = new Date(iso);
-    return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-  }
-
   function captainFacts(model) {
     const { stations, today } = model;
     const facts = new Map(ROLES.map((role) => [role, { jobs: 0, blocked: false, done: false, unknown: [] }]));
@@ -485,12 +480,11 @@
       facts.get("reviewer").done = true;
     }
     if (today.answered > 0) facts.get("chief").done = true;
-    const day = localDay(model.now);
     for (const name of ["librarian", "miner"]) {
       const report = stations[name];
       const fact = facts.get(name);
       if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: ${report.error ?? "unknown"}`);
-      else if (typeof report.last === "string" && report.last.slice(0, 10) === day) fact.done = true;
+      else if (report.today) fact.done = true;
     }
     return facts;
   }
@@ -552,7 +546,7 @@
     const failed = model.sprites.error;
     if (!failed) note?.remove();
     else {
-      note ??= section.appendChild(el("p", "captains-note"));
+      note ??= section.insertBefore(el("p", "captains-note"), section.firstChild);
       note.replaceChildren(el("span", "unknown-mark", "?"), ` ${failed} Showing the default sprites.`);
     }
   }

@@ -134,6 +134,10 @@ impl Sheet {
 
 fn read_capped(file: &Path, cap: u64) -> Result<Vec<u8>, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    let meta = fs::metadata(file).map_err(|e| fail(&e))?;
+    if !meta.is_file() {
+        return Err(fail(&"not a regular file"));
+    }
     let handle = fs::File::open(file).map_err(|e| fail(&e))?;
     let mut bytes = Vec::new();
     handle

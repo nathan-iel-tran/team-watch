@@ -270,12 +270,14 @@ expression: model(&output)
     "librarian": {
       "error": null,
       "last": "2026-12-16",
-      "state": "ok"
+      "state": "ok",
+      "today": false
     },
     "miner": {
       "error": null,
       "last": null,
-      "state": "ok"
+      "state": "ok",
+      "today": false
     },
     "needs_you": {
       "error": null,

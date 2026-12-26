@@ -1064,12 +1064,25 @@ fn unreadable_times_and_duplicate_records_are_reported() {
 }
 
 #[test]
+fn a_report_dated_the_host_day_is_today_whatever_utc_says() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.librarian = Source::fetched(Some("2026-12-17".into()), at("2026-12-16T21:00:00Z"));
+    let m = build(&sources);
+    assert!(m.stations.librarian.today);
+    assert!(!m.stations.miner.today);
+}
+
+#[test]
 fn reports_carry_last_and_errors() {
     let mut sources = world(vec![], board(vec![], vec![], vec![]));
     sources.miner = Source::failed("unreadable");
     let m = build(&sources);
     assert_eq!(m.stations.librarian.last.as_deref(), Some("2026-12-16"));
     assert_eq!(m.stations.librarian.state, State::Ok);
+    assert!(
+        !m.stations.librarian.today,
+        "2026-12-16 is the host's yesterday"
+    );
     assert_eq!(m.stations.miner.state, State::Unknown);
     assert!(!m.sources.local.ok);
 }

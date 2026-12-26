@@ -207,6 +207,8 @@ function scenario(name) {
         issues: [],
         openPrs: [],
       };
+    case "reported-today":
+      return { ...base, librarianDay: "2026-12-17" };
     case "designer":
       return {
         ...base,
