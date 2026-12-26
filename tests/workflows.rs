@@ -20,6 +20,7 @@ impl Job {
             Some(inner) => {
                 let ternary = inner
                     .split_once("&&")
+                    .filter(|(condition, _)| !condition.contains("||"))
                     .and_then(|(_, rest)| rest.split_once("||"));
                 let Some((then, otherwise)) = ternary else {
                     return Some(format!(
@@ -177,6 +178,7 @@ fn a_timeout_that_is_zero_or_huge_or_not_a_number_is_found() {
         "${{ inputs.minutes }}",
         "${{ matrix.os == 'x' && 12 || 0 }}",
         "${{ inputs.minutes || 20 }}",
+        "${{ inputs.minutes || matrix.os == 'macos-26-intel' && 12 || 5 }}",
         "${{ vars.TIMEOUT_V2 }}",
         "${{ matrix.os == 'x' && 12 || inputs.minutes }}",
         "\"10\"",
