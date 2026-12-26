@@ -470,6 +470,7 @@ fn the_model_carries_the_default_sheet_when_sprites_path_is_unset() {
     assert_eq!(sprites["error"], Value::Null);
     assert_eq!(sprites["cols"], 10);
     assert_eq!(sprites["frames"]["eng"]["working"], 4);
+    assert_eq!(sprites["fallback"], Value::Null);
     let url = sprites["sheet"].as_str().unwrap();
     assert!(
         url.starts_with("/sprites/") && url.ends_with(".png"),
@@ -495,7 +496,10 @@ fn sprites_path_in_the_config_replaces_the_default() {
     set_sprites_path(&f, "art");
     let output = f.run(NOW);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(sprites_of(&output)["source"], "custom");
+    let sprites = sprites_of(&output);
+    assert_eq!(sprites["source"], "custom");
+    assert_eq!(sprites["fallback"]["sheet"], "/sprites/default.png");
+    assert_eq!(sprites["fallback"]["cols"], 10);
 }
 
 #[test]
@@ -525,6 +529,30 @@ fn a_snapshot_inlines_the_sheet_as_a_data_uri() {
     );
     let sheet = team_watch::sprites::Sheet::default_sheet().data_uri();
     assert!(html.contains(&sheet));
+}
+
+#[test]
+fn a_custom_snapshot_inlines_the_fallback_sheet_too() {
+    let f = Fixture::new();
+    let art = f.config.path().join("art");
+    fs::create_dir(&art).unwrap();
+    fs::write(
+        art.join("sheet.png"),
+        include_bytes!("../assets/sprites/sheet.png"),
+    )
+    .unwrap();
+    fs::write(
+        art.join("frames.json"),
+        include_str!("../assets/sprites/frames.json"),
+    )
+    .unwrap();
+    set_sprites_path(&f, "art");
+    let (_, html) = snapshot_run(&f);
+    assert!(
+        !html.contains("/sprites/"),
+        "no URL the snapshot CSP would block"
+    );
+    assert_eq!(html.matches("data:image/png;base64,").count(), 2);
 }
 
 #[test]

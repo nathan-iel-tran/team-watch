@@ -440,10 +440,10 @@
   };
   const ROLE_LABELS = { "role:design": "designer", "role:security": "security", "role:mechanic": "mechanic" };
   const SPRITE_STATES = ["idle", "working", "blocked", "done"];
-  const SHEET_URL = /^(data:image\/png;base64,[A-Za-z0-9+/=]+|\/sprites\/[0-9a-f]+\.png)$/;
+  const SHEET_URL = /^(data:image\/png;base64,[A-Za-z0-9+/=]+|\/sprites\/([0-9a-f]+|default)\.png)$/;
   const MARKS = { blocked: "!", done: "✓" };
 
-  const captains = { cards: new Map(), sheet: new CSSStyleSheet(), key: null };
+  const captains = { cards: new Map(), sheet: new CSSStyleSheet(), key: null, undecodable: false };
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, captains.sheet];
 
   function roleOf(job) {
@@ -506,6 +506,23 @@
     return rules.join("\n");
   }
 
+  function sheetUndecodable(sprites, key) {
+    if (captains.key !== key) return;
+    captains.undecodable = true;
+    if (sprites.fallback) captains.sheet.replaceSync(captainRules(sprites.fallback));
+    if (state.model) paintCaptains(state.model);
+  }
+
+  function probeSheet(sprites, key) {
+    if (!SHEET_URL.test(sprites.sheet)) {
+      sheetUndecodable(sprites, key);
+      return;
+    }
+    const image = new Image();
+    image.src = sprites.sheet;
+    image.decode().catch(() => sheetUndecodable(sprites, key));
+  }
+
   function captainCard(role) {
     const card = el("div", "captain");
     card.dataset.role = role;
@@ -521,7 +538,9 @@
     const key = JSON.stringify([model.sprites.sheet, model.sprites.cols, model.sprites.frames]);
     if (key !== captains.key) {
       captains.key = key;
+      captains.undecodable = false;
       captains.sheet.replaceSync(captainRules(model.sprites));
+      probeSheet(model.sprites, key);
     }
     if (!captains.cards.size) {
       for (const role of ROLES) captains.cards.set(role, captainCard(role));
@@ -543,11 +562,13 @@
       if (sprite.getAttribute("aria-label") !== label) sprite.setAttribute("aria-label", label);
     }
     let note = $(".captains-note", section);
-    const failed = model.sprites.error;
+    const failed =
+      model.sprites.error ?? (captains.undecodable ? "sprites.path: sheet.png could not be decoded by the browser." : null);
     if (!failed) note?.remove();
     else {
       note ??= section.insertBefore(el("p", "captains-note"), section.firstChild);
-      note.replaceChildren(el("span", "unknown-mark", "?"), ` ${failed} Showing the default sprites.`);
+      const shown = model.sprites.error || model.sprites.fallback ? " Showing the default sprites." : "";
+      note.replaceChildren(el("span", "unknown-mark", "?"), ` ${failed}${shown}`);
     }
   }
 

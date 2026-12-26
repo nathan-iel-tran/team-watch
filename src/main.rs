@@ -66,6 +66,9 @@ fn once() -> Result<bool, String> {
 fn snapshot(file: &Path) -> Result<bool, String> {
     let (mut model, sheet) = collected_model()?;
     model.sprites.sheet = sheet.data_uri();
+    if let Some(fallback) = &mut model.sprites.fallback {
+        fallback.sheet = Sheet::default_sheet().data_uri();
+    }
     if let Some(reason) = &sheet.error {
         eprintln!("team-watch: sprites: {reason}");
     }

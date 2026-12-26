@@ -67,6 +67,7 @@ expression: model(&output)
   "sprites": {
     "cols": 10,
     "error": null,
+    "fallback": null,
     "frames": {
       "chief": {
         "blocked": 2,

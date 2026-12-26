@@ -502,6 +502,9 @@ impl Context {
     }
 
     fn sprite_reply(&self, path: &str) -> Reply {
+        if path == crate::sprites::DEFAULT_URL {
+            return Reply::new(200, "image/png", crate::sprites::Sheet::default_png());
+        }
         let sheet = self.shared.read().sprites.clone();
         let wanted = path["/sprites/".len()..].strip_suffix(".png");
         match wanted {

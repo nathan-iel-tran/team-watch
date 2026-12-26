@@ -30,6 +30,8 @@ const MAX_SHEET_BYTES: u64 = 1024 * 1024;
 const MAX_FRAMES_BYTES: u64 = 64 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
+pub const DEFAULT_URL: &str = "/sprites/default.png";
+
 const DEFAULT_PNG: &[u8] = include_bytes!("../assets/sprites/sheet.png");
 const DEFAULT_FRAMES: &str = include_str!("../assets/sprites/frames.json");
 
@@ -51,6 +53,15 @@ pub struct Sheet {
 pub struct Info {
     pub source: &'static str,
     pub error: Option<String>,
+    pub sheet: String,
+    pub cols: u32,
+    pub frames: Frames,
+    pub fallback: Option<Fallback>,
+}
+
+/// The built-in sheet, for a page that cannot decode a custom one.
+#[derive(Debug, Serialize)]
+pub struct Fallback {
     pub sheet: String,
     pub cols: u32,
     pub frames: Frames,
@@ -121,8 +132,21 @@ impl Sheet {
         format!("data:image/png;base64,{}", STANDARD.encode(&self.png))
     }
 
+    pub fn default_png() -> &'static [u8] {
+        DEFAULT_PNG
+    }
+
     pub fn info(&self) -> Info {
+        let fallback = self.custom.then(|| {
+            let default = Self::default_sheet();
+            Fallback {
+                sheet: DEFAULT_URL.to_string(),
+                cols: default.cols,
+                frames: default.frames,
+            }
+        });
         Info {
+            fallback,
             source: if self.custom { "custom" } else { "default" },
             error: self.error.clone(),
             sheet: format!("/sprites/{}.png", self.rev()),
@@ -169,6 +193,9 @@ fn png_width(png: &[u8]) -> Result<u32, String> {
     let mut at = 8;
     let mut width = None;
     let mut first = true;
+    let mut indexed = false;
+    let mut palette = false;
+    let mut pixels = false;
     loop {
         let head = png
             .get(at..at + 8)
@@ -190,6 +217,7 @@ fn png_width(png: &[u8]) -> Result<u32, String> {
                 return Err("sheet.png does not start with IHDR".into());
             }
             first = false;
+            indexed = png[at + 17] == 3;
             let data = &png[at + 8..at + 21];
             let (w, h) = (be32(data), be32(&data[4..]));
             let legal = match data[9] {
@@ -212,7 +240,19 @@ fn png_width(png: &[u8]) -> Result<u32, String> {
             }
             width = Some(w);
         }
+        if kind == b"PLTE" {
+            palette = true;
+        }
+        if kind == b"IDAT" {
+            if indexed && !palette {
+                return Err("sheet.png has pixel data before its PLTE palette".into());
+            }
+            pixels = true;
+        }
         if kind == b"IEND" {
+            if !pixels {
+                return Err("sheet.png has no IDAT pixel data".into());
+            }
             return width.ok_or_else(|| "sheet.png has no IHDR".to_string());
         }
         at = end;

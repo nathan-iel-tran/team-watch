@@ -4,7 +4,7 @@ mod draw;
 use std::fs;
 use std::path::Path;
 
-use team_watch::sprites::{Sheet, ROLES, STATES};
+use team_watch::sprites::{crc32, Sheet, ROLES, STATES};
 
 fn asset(name: &str) -> Vec<u8> {
     fs::read(
@@ -138,4 +138,206 @@ fn bad_frames_are_refused_with_the_reason() {
     let zero = full.replace("\"idle\": 2", "\"idle\": 0");
     let dir = custom_dir(&png, &zero);
     rejected(Path::new("/"), dir.path().to_str().unwrap(), "at least 1");
+}
+
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut body = kind.to_vec();
+    body.extend(data);
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend(&body);
+    out.extend(crc32(&body).to_be_bytes());
+    out
+}
+
+struct Header {
+    width: u32,
+    height: u32,
+    depth: u8,
+    colour: u8,
+    interlace: u8,
+}
+
+fn good() -> Header {
+    Header {
+        width: 160,
+        height: 128,
+        depth: 8,
+        colour: 3,
+        interlace: 0,
+    }
+}
+
+fn header(h: &Header) -> Vec<u8> {
+    let mut data = h.width.to_be_bytes().to_vec();
+    data.extend(h.height.to_be_bytes());
+    data.extend([h.depth, h.colour, 0, 0, h.interlace]);
+    chunk(b"IHDR", &data)
+}
+
+fn assemble(parts: &[Vec<u8>]) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for part in parts {
+        png.extend(part);
+    }
+    png
+}
+
+fn png_with(h: &Header) -> Vec<u8> {
+    assemble(&[
+        header(h),
+        chunk(b"PLTE", &[0, 0, 0]),
+        chunk(b"IDAT", &[0x78, 0x01]),
+        chunk(b"IEND", &[]),
+    ])
+}
+
+fn frames_text() -> String {
+    String::from_utf8(asset("frames.json")).unwrap()
+}
+
+fn refused_png(png: &[u8], reason: &str) {
+    let dir = custom_dir(png, &frames_text());
+    rejected(Path::new("/"), dir.path().to_str().unwrap(), reason);
+}
+
+#[test]
+fn a_hand_built_sheet_with_sound_chunks_is_accepted() {
+    let dir = custom_dir(&png_with(&good()), &frames_text());
+    let sheet = Sheet::load(Some(dir.path().to_str().unwrap()), Path::new("/"));
+    assert!(sheet.custom, "{:?}", sheet.error);
+}
+
+#[test]
+fn a_sheet_without_pixel_data_is_refused() {
+    let png = assemble(&[
+        header(&good()),
+        chunk(b"PLTE", &[0, 0, 0]),
+        chunk(b"IEND", &[]),
+    ]);
+    refused_png(&png, "no IDAT");
+}
+
+#[test]
+fn an_indexed_sheet_needs_its_palette_before_the_pixels() {
+    let none = assemble(&[
+        header(&good()),
+        chunk(b"IDAT", &[0x78]),
+        chunk(b"IEND", &[]),
+    ]);
+    refused_png(&none, "before its PLTE");
+    let late = assemble(&[
+        header(&good()),
+        chunk(b"IDAT", &[0x78]),
+        chunk(b"PLTE", &[0, 0, 0]),
+        chunk(b"IEND", &[]),
+    ]);
+    refused_png(&late, "before its PLTE");
+    let truecolour = Header {
+        colour: 6,
+        ..good()
+    };
+    let png = assemble(&[
+        header(&truecolour),
+        chunk(b"IDAT", &[0x78]),
+        chunk(b"IEND", &[]),
+    ]);
+    let dir = custom_dir(&png, &frames_text());
+    assert!(Sheet::load(Some(dir.path().to_str().unwrap()), Path::new("/")).custom);
+}
+
+#[test]
+fn the_wrong_height_is_refused() {
+    refused_png(
+        &png_with(&Header {
+            height: 64,
+            ..good()
+        }),
+        "64 px high",
+    );
+    refused_png(
+        &png_with(&Header {
+            height: 129,
+            ..good()
+        }),
+        "129 px high",
+    );
+}
+
+#[test]
+fn a_zero_or_ragged_width_is_refused() {
+    refused_png(&png_with(&Header { width: 0, ..good() }), "0 px wide");
+    refused_png(
+        &png_with(&Header {
+            width: 170,
+            ..good()
+        }),
+        "170 px wide",
+    );
+}
+
+#[test]
+fn an_unsupported_header_is_refused() {
+    let reason = "unsupported PNG header";
+    refused_png(
+        &png_with(&Header {
+            depth: 4,
+            colour: 6,
+            ..good()
+        }),
+        reason,
+    );
+    refused_png(&png_with(&Header { depth: 3, ..good() }), reason);
+    refused_png(
+        &png_with(&Header {
+            colour: 1,
+            ..good()
+        }),
+        reason,
+    );
+    refused_png(
+        &png_with(&Header {
+            interlace: 2,
+            ..good()
+        }),
+        reason,
+    );
+}
+
+#[test]
+fn a_sheet_over_one_mebibyte_is_refused() {
+    let dir = custom_dir(&vec![0; 1024 * 1024 + 1], &frames_text());
+    rejected(Path::new("/"), dir.path().to_str().unwrap(), "larger than");
+}
+
+#[test]
+fn a_frames_file_over_64_kibibytes_is_refused() {
+    let padded = format!("{}{}", frames_text(), " ".repeat(64 * 1024));
+    let dir = custom_dir(&asset("sheet.png"), &padded);
+    rejected(Path::new("/"), dir.path().to_str().unwrap(), "larger than");
+}
+
+#[test]
+fn a_directory_named_sheet_png_is_refused_as_not_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("sheet.png")).unwrap();
+    fs::write(dir.path().join("frames.json"), frames_text()).unwrap();
+    rejected(
+        Path::new("/"),
+        dir.path().to_str().unwrap(),
+        "not a regular file",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_named_sheet_png_is_refused_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = std::ffi::CString::new(dir.path().join("sheet.png").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    fs::write(dir.path().join("frames.json"), frames_text()).unwrap();
+    rejected(
+        Path::new("/"),
+        dir.path().to_str().unwrap(),
+        "not a regular file",
+    );
 }
