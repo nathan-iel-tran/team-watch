@@ -389,11 +389,30 @@ fn only_the_non_ubuntu_test_leg_skips_the_powershell_tests() {
         hits[0]
     };
     let all = at("cargo nextest run --locked");
-    assert_eq!(lines[all - 1], "- if: matrix.os == 'ubuntu-latest'");
+    assert_eq!(lines[all - 1], "- if: runner.os != 'macOS'");
     assert_eq!(lines[all + 1], "env:");
     assert_eq!(lines[all + 2], "TEAM_WATCH_REQUIRE_PWSH: '1'");
     let skipping = at(&format!("cargo nextest run --locked {filter}"));
-    assert_eq!(lines[skipping - 1], "- if: matrix.os != 'ubuntu-latest'");
+    assert_eq!(lines[skipping - 1], "- if: runner.os == 'macOS'");
+    let matrix: Vec<&str> = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("os: ["))
+        .and_then(|rest| rest.strip_suffix(']'))
+        .expect("no os matrix")
+        .split(',')
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        matrix.len(),
+        2,
+        "one ubuntu leg and one macOS leg: {matrix:?}"
+    );
+    assert_eq!(matrix[0], "ubuntu-latest");
+    assert!(matrix[1].starts_with("macos-"), "{matrix:?}");
+    assert!(
+        lines.contains(&"timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 12 || 5 }}"),
+        "the macOS timeout follows the macOS entry, whatever its image"
+    );
 }
 
 fn runs_per_job<'a>(found: &'a [Job], command: &str) -> Vec<(&'a str, usize)> {

@@ -23,7 +23,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-26' && 12 || 5 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 12 || 5 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,11 +34,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
-      - if: matrix.os == 'ubuntu-latest'
+      - if: runner.os != 'macOS'
         run: cargo nextest run --locked
         env:
           TEAM_WATCH_REQUIRE_PWSH: '1'
-      - if: matrix.os != 'ubuntu-latest'
+      - if: runner.os == 'macOS'
         run: cargo nextest run --locked -E 'not test(/^powershell::/)'
       - run: cargo test --locked --doc
       - if: matrix.os == 'ubuntu-latest'
