@@ -15,5 +15,6 @@ mod runner;
 mod server;
 mod snapshot;
 mod sources;
+mod sprites;
 mod state;
 mod workflows;

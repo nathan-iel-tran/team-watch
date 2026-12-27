@@ -46,13 +46,16 @@ export class Fake {
         });
       }
     } else {
-      const file = path === "/" ? "index.html" : path.slice(1);
+      const file = path === "/" ? "index.html" : path.startsWith("/sprites/") ? join("sprites", "sheet.png") : path.slice(1);
+      let body;
       try {
-        const ext = file.slice(file.lastIndexOf("."));
-        res.writeHead(200, { "content-type": TYPES[ext] ?? "application/octet-stream" }).end(readFileSync(join(assets, file)));
+        body = readFileSync(join(assets, file));
       } catch {
         res.writeHead(404).end();
+        return;
       }
+      const ext = file.slice(file.lastIndexOf("."));
+      res.writeHead(200, { "content-type": TYPES[ext] ?? "application/octet-stream" }).end(body);
     }
   }
 

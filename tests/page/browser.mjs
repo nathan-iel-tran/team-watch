@@ -8,12 +8,13 @@ export async function launch() {
 export async function open(
   browser,
   url,
-  { width = 1280, height = 800, scheme = "dark", offline = false, fakeClock = false } = {},
+  { width = 1280, height = 800, scheme = "dark", offline = false, fakeClock = false, timezoneId } = {},
 ) {
   const context = await browser.newContext({
     viewport: { width, height },
     colorScheme: scheme,
     deviceScaleFactor: 1,
+    ...(timezoneId ? { timezoneId } : {}),
   });
   if (offline) await context.setOffline(true);
   const page = await context.newPage();
@@ -38,5 +39,7 @@ export async function open(
 
 export async function settled(page) {
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForFunction(() => document.getAnimations().length === 0);
+  await page.waitForFunction(
+    () => document.getAnimations().filter((a) => !a.effect?.target?.closest(".captains")).length === 0,
+  );
 }
