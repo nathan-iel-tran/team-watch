@@ -265,7 +265,19 @@ pub fn config(dirs: &Dirs) -> Fetch<Config> {
     Ok(config)
 }
 
-/// The newest `<state>/<kind>/*.json` by file name, as its name without `.json`.
+fn is_run_day(stem: &str) -> bool {
+    let b = stem.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+}
+
+/// The newest `<state>/<kind>/<YYYY-MM-DD>.json` run record, as its date.
 pub fn last_report(dirs: &Dirs, kind: &str) -> Fetch<Option<String>> {
     let dir = dirs.state.join(kind);
     let fail = |e: io::Error| SourceError(format!("{}: {e}", dir.display()));
@@ -281,7 +293,7 @@ pub fn last_report(dirs: &Dirs, kind: &str) -> Fetch<Option<String>> {
             .file_name()
             .to_string_lossy()
             .into_owned();
-        let Some(stem) = name.strip_suffix(".json") else {
+        let Some(stem) = name.strip_suffix(".json").filter(|s| is_run_day(s)) else {
             continue;
         };
         if newest.as_deref() < Some(stem) {

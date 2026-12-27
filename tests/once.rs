@@ -335,6 +335,17 @@ fn the_host_zone_decides_today() {
 }
 
 #[test]
+fn a_miner_ledger_beside_the_dated_record_does_not_hide_today() {
+    let f = Fixture::new();
+    fs::create_dir(f.state.path().join("miner")).unwrap();
+    fs::write(f.state.path().join("miner/2026-12-17.json"), "{}").unwrap();
+    fs::write(f.state.path().join("miner/ledger.json"), "{}").unwrap();
+    let miner = &model(&f.run(NOW))["stations"]["miner"];
+    assert_eq!(miner["last"], json!("2026-12-17"));
+    assert_eq!(miner["today"], json!(true));
+}
+
+#[test]
 fn a_failed_local_source_alone_exits_one() {
     let f = Fixture::new();
     f.replace(

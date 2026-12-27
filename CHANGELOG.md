@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix-7: the miner and librarian cards read their last run from the newest `<YYYY-MM-DD>.json` record only. `sources::last_report` took the greatest name of any `*.json` file, so the miner's `ledger.json` sorted after every date and the board showed `"last": "ledger"` and `today: false` on a day the miner had run. A directory with no dated record gives no last run; an unreadable directory is still a `?` with its reason. Tests: `tests/state.rs`, `tests/once.rs`.
+
 - perf-22: the dev and test profiles build with `debug = "line-tables-only"` instead of full debuginfo. CI compiles the workspace crate from scratch every job (rust-cache keeps dependencies only); on a dev machine with warm dependencies that rebuild used about 19% less CPU (median 37.2 s -> 30.3 s), and the dependency artifacts that rust-cache saves shrank from 186 MB to 147 MB. Panic backtraces keep file and line.
 
 - perf-21: the Rust tests build as 7 test binaries instead of 21 (19 integration binaries become 5): `tests/it.rs` holds every module except `binary`, `collectors`, `public_safety` and `install`, which stay their own targets. `autotests` is off, so `tests/layout.rs` fails when a `tests/*.rs` file is neither a `mod` in `tests/it.rs` nor a `[[test]]` path in `Cargo.toml`. The snapshots are now `it__once__*.snap`.
