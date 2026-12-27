@@ -344,6 +344,13 @@ fn every_rust_test_job_runs_nextest_and_the_doc_tests() {
         [("test", 1), ("windows", 1)]
     );
     assert_eq!(
+        runs_per_job(
+            &found,
+            "cargo nextest run --locked -E 'not test(/^powershell::/)'"
+        ),
+        [("test", 1)]
+    );
+    assert_eq!(
         runs_per_job(&found, "cargo test --locked --doc"),
         [("test", 1), ("windows", 1)]
     );
@@ -354,6 +361,41 @@ fn every_rust_test_job_runs_nextest_and_the_doc_tests() {
     );
 }
 
+#[test]
+fn only_the_non_ubuntu_test_leg_skips_the_powershell_tests() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+    let text = fs::read_to_string(&path).unwrap();
+    let found = jobs(&text).unwrap();
+    let filter = "-E 'not test(/^powershell::/)'";
+    let filtered: Vec<&str> = found
+        .iter()
+        .filter(|job| job.lines.iter().any(|line| line.contains(filter)))
+        .map(|job| job.name.as_str())
+        .collect();
+    assert_eq!(filtered, ["test"], "only the test job filters");
+    let lines: Vec<&str> = found
+        .iter()
+        .find(|job| job.name == "test")
+        .unwrap()
+        .lines
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let at = |command: &str| {
+        let hits: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i] == format!("run: {command}"))
+            .collect();
+        assert_eq!(hits.len(), 1, "{command} appears once in the test job");
+        hits[0]
+    };
+    let all = at("cargo nextest run --locked");
+    assert_eq!(lines[all - 1], "- if: matrix.os == 'ubuntu-latest'");
+    assert_eq!(lines[all + 1], "env:");
+    assert_eq!(lines[all + 2], "TEAM_WATCH_REQUIRE_PWSH: '1'");
+    let skipping = at(&format!("cargo nextest run --locked {filter}"));
+    assert_eq!(lines[skipping - 1], "- if: matrix.os != 'ubuntu-latest'");
+}
+
 fn runs_per_job<'a>(found: &'a [Job], command: &str) -> Vec<(&'a str, usize)> {
     found
         .iter()
@@ -361,7 +403,10 @@ fn runs_per_job<'a>(found: &'a [Job], command: &str) -> Vec<(&'a str, usize)> {
             let runs = job
                 .lines
                 .iter()
-                .filter(|line| line.as_str() == format!("- run: {command}"))
+                .filter(|line| {
+                    line.as_str() == format!("- run: {command}")
+                        || line.as_str() == format!("run: {command}")
+                })
                 .count();
             (job.name.as_str(), runs)
         })
