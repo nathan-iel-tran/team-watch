@@ -7,9 +7,14 @@ struct Job {
     name: String,
     timeout: Option<String>,
     lines: Vec<String>,
+    uses: Option<String>,
 }
 
 impl Job {
+    fn calls_a_workflow(&self) -> bool {
+        self.uses.is_some()
+    }
+
     fn timeout_problem(&self) -> Option<String> {
         let value = self.timeout.as_deref()?;
         let expression = value
@@ -80,6 +85,7 @@ fn jobs(workflow: &str) -> Result<Vec<Job>, String> {
                 name: name.to_string(),
                 timeout: None,
                 lines: Vec::new(),
+                uses: None,
             });
             key_indent = None;
             continue;
@@ -89,6 +95,9 @@ fn jobs(workflow: &str) -> Result<Vec<Job>, String> {
         if indent == *key_indent.get_or_insert(indent) {
             if let Some(value) = text.strip_prefix("timeout-minutes:") {
                 job.timeout = Some(code(value).trim().to_string());
+            }
+            if let Some(value) = text.strip_prefix("uses:") {
+                job.uses = Some(code(value).trim().to_string());
             }
         }
     }
@@ -149,7 +158,7 @@ fn every_job_in_every_workflow_has_timeout_minutes() {
         let found = jobs(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         assert!(!found.is_empty(), "{}: no jobs found", path.display());
         seen += found.len();
-        for job in &found {
+        for job in found.iter().filter(|job| !job.calls_a_workflow()) {
             if job.timeout.is_none() {
                 missing.push(format!("{}: {}", path.display(), job.name));
             }
@@ -246,6 +255,54 @@ fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
     assert!(
         top_env.contains(&"CARGO_INCREMENTAL: 0"),
         "top-level env sets CARGO_INCREMENTAL: {top_env:?}"
+    );
+}
+
+#[test]
+fn a_job_that_calls_a_workflow_needs_no_timeout_but_a_step_that_uses_an_action_does() {
+    let workflow = "jobs:\n  call:\n    uses: o/r/.github/workflows/w.yml@abc\n  test:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n  lint:\n    runs-on: x\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n";
+    let found = jobs(workflow).unwrap();
+    let calling: Vec<&str> = found
+        .iter()
+        .filter(|job| job.calls_a_workflow())
+        .map(|job| job.name.as_str())
+        .collect();
+    assert_eq!(calling, ["call"]);
+}
+
+fn pr_template_job(text: &str) -> Job {
+    let found = jobs(text).unwrap();
+    assert_eq!(found.len(), 1, "one job expected");
+    found.into_iter().next().unwrap()
+}
+
+#[test]
+fn the_pr_template_check_runs_the_pinned_fleet_workflow_on_a_hosted_runner() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/pr-template.yml");
+    let text = fs::read_to_string(&path).expect("no pr-template.yml workflow");
+    let job = pr_template_job(&text);
+    let lines = job.lines;
+    let uses = job.uses.as_deref().expect("job does not call a workflow");
+    let (target, sha) = uses.split_once('@').expect("uses is not pinned");
+    assert_eq!(
+        target,
+        "nathan-iel-tran/.github/.github/workflows/pr-template-check.yml"
+    );
+    assert!(
+        sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+        "pin is not a full commit SHA: {sha}"
+    );
+    assert!(
+        lines.contains(&format!("ref: {sha}")),
+        "ref differs from the pin"
+    );
+    assert!(
+        lines.contains(&"runs_on: '\"ubuntu-latest\"'".to_string()),
+        "a public repo must run on a hosted runner"
+    );
+    assert!(
+        !text.contains("self-hosted"),
+        "a public repo must not use a self-hosted runner"
     );
 }
 
