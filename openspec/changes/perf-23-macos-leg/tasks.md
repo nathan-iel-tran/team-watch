@@ -5,5 +5,5 @@
 
 ## 2. Docs and gates
 - [x] 2.1 README line 111 and CHANGELOG perf-23
-- [ ] 2.2 PR proof table: before and after per image, queue included
+- [x] 2.2 PR proof table: before and after per image, queue included
 - [x] 2.3 `openspec validate perf-23-macos-leg --strict` clean; `cargo test`, clippy, fmt
