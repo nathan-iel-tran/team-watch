@@ -167,6 +167,25 @@ fn last_report_picks_the_newest_name_and_ignores_other_files() {
 }
 
 #[test]
+fn last_report_ignores_json_entries_that_are_not_dated_records() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = dirs_with_config(root.path(), "{}");
+    fs::create_dir_all(dirs.state.join("miner")).unwrap();
+    fs::create_dir_all(dirs.state.join("librarian")).unwrap();
+    for name in ["2026-12-26.json", "2026-12-27.json", "ledger.json"] {
+        fs::write(dirs.state.join("miner").join(name), "{}").unwrap();
+    }
+    for name in ["ledger.json", "2026-12-2.json", "2026-12-27x.json"] {
+        fs::write(dirs.state.join("librarian").join(name), "{}").unwrap();
+    }
+    assert_eq!(
+        sources::last_report(&dirs, "miner").unwrap().as_deref(),
+        Some("2026-12-27")
+    );
+    assert_eq!(sources::last_report(&dirs, "librarian").unwrap(), None);
+}
+
+#[test]
 fn last_report_unreadable_dir_is_an_error() {
     if is_root() {
         eprintln!("skipped: root ignores file permissions, so the test would prove nothing");
