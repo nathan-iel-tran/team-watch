@@ -313,6 +313,22 @@ fn a_github_refresh_queries_every_owner_at_once_after_the_scope() {
 }
 
 #[test]
+fn a_scope_failure_fails_every_board_with_its_reason_and_asks_github_nothing() {
+    let world = world(
+        "case \"$1\" in --json) echo '[]';; --scope-json) echo 'search failed' >&2; exit 1;; esac",
+    );
+    let at = NOW.parse::<Timestamp>().unwrap();
+    let mut sources = Sources::empty();
+    let dirs = Ok(world.dirs.clone());
+    sources.apply_github(fetch_github(&world.runner(), read_owners(&dirs), at), at);
+    assert!(sources.scope.good().is_err());
+    let error = sources.boards["example-owner"].good().unwrap_err();
+    assert!(error.contains("scope unavailable"), "{error}");
+    assert!(error.contains("search failed"), "{error}");
+    assert!(!world.bin.path().join("gh-calls").exists());
+}
+
+#[test]
 fn an_owner_that_fails_while_the_others_run_fails_only_its_board() {
     let gh = format!(
         "case \"$*\" in *repo:example-org/*) echo 'rate limited' >&2; exit 1;; esac; echo '{BOARD}'; exit 0"
