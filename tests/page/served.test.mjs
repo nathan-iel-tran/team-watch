@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { copyFileSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { launch, open } from "./browser.mjs";
 import { binary, sources } from "./fixtures.mjs";
+
+const sprites = resolve(dirname(fileURLToPath(import.meta.url)), "../../assets/sprites");
 
 let browser;
 before(async () => {
@@ -24,9 +30,9 @@ function freePort() {
   });
 }
 
-async function serve(name) {
+async function serve(name, options) {
   const port = await freePort();
-  const { env } = sources(name);
+  const { env } = sources(name, options);
   const child = spawn(binary(), ["--no-open", "--port", String(port)], { env, stdio: ["ignore", "pipe", "inherit"] });
   await new Promise((resolve, reject) => {
     child.once("exit", (code) => reject(new Error(`server exited ${code}`)));
@@ -37,8 +43,8 @@ async function serve(name) {
   return { url: `http://127.0.0.1:${port}/`, stop };
 }
 
-async function withServer(name, body) {
-  const server = await serve(name);
+async function withServer(name, body, options) {
+  const server = await serve(name, options);
   try {
     await body(server);
   } finally {
@@ -62,6 +68,67 @@ describe("served page", () => {
       assert.match(csp, /style-src 'self'/);
       await context.close();
     }));
+
+  it("serves the sprite sheet the strip draws from, under the page CSP", () =>
+    withServer("healthy", async ({ url }) => {
+      const { page, context, problems, violations } = await open(browser, url);
+      await page.waitForSelector('[data-conn="live"]');
+      await page.waitForSelector(".captain");
+      const sheet = await page.$eval(".captains", (e) => getComputedStyle(e).getPropertyValue("--sheet"));
+      assert.match(sheet, /^url\("\/sprites\/[0-9a-f]{16}\.png"\)$/);
+      const width = await page.evaluate(
+        (css) =>
+          new Promise((resolve) => {
+            const image = new Image();
+            image.onload = () => resolve(image.naturalWidth);
+            image.onerror = () => resolve(0);
+            image.src = css.slice(5, -2);
+          }),
+        sheet,
+      );
+      assert.equal(width, 160);
+      assert.deepEqual(await violations(), []);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
+  it("draws the default sheet and says why when the browser cannot decode the custom one", async () => {
+    const art = mkdtempSync(join(tmpdir(), "team-watch-art-"));
+    copyFileSync(join(sprites, "sheet.png"), join(art, "sheet.png"));
+    copyFileSync(join(sprites, "frames.json"), join(art, "frames.json"));
+    await withServer(
+      "healthy",
+      async ({ url }) => {
+        const { page, context, violations } = await open(browser, url);
+        await context.route(/\/sprites\/[0-9a-f]{16}\.png$/, (route) =>
+          route.fulfill({ status: 200, body: "not an image" }),
+        );
+        await page.reload();
+        await page.waitForSelector(".captains-note");
+        const note = await page.$eval(".captains-note", (e) => e.textContent);
+        assert.match(note, /^\?/);
+        assert.match(note, /could not be decoded/);
+        assert.match(note, /default/i);
+        const sheet = await page.$eval(".captains", (e) => getComputedStyle(e).getPropertyValue("--sheet"));
+        assert.match(sheet, /\/sprites\/default\.png/);
+        const width = await page.evaluate(
+          (css) =>
+            new Promise((resolve) => {
+              const image = new Image();
+              image.onload = () => resolve(image.naturalWidth);
+              image.onerror = () => resolve(0);
+              image.src = css.trim().slice(5, -2);
+            }),
+          sheet,
+        );
+        assert.equal(width, 160);
+        assert.equal((await page.$$(".captain")).length, 8);
+        assert.deepEqual(await violations(), []);
+        await context.close();
+      },
+      { sprites: { path: art } },
+    );
+  });
 
   it("renders a hostile title and a javascript: PR as text when served live", () =>
     withServer("hostile", async ({ url }) => {

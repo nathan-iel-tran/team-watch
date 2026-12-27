@@ -417,7 +417,7 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
     let [method, target, version] = parts[..] else {
         return Err("bad request line");
     };
-    if !is_token(method) || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+    if !is_token(method) {
         return Err("bad method");
     }
     if !matches!(version, "HTTP/1.1" | "HTTP/1.0") {
@@ -501,6 +501,18 @@ impl Context {
         }
     }
 
+    fn sprite_reply(&self, path: &str) -> Reply {
+        if path == crate::sprites::DEFAULT_URL {
+            return Reply::new(200, "image/png", crate::sprites::Sheet::default_png());
+        }
+        let sheet = self.shared.read().sprites.clone();
+        let wanted = path["/sprites/".len()..].strip_suffix(".png");
+        match wanted {
+            Some(rev) if rev == sheet.rev() => Reply::new(200, "image/png", sheet.png),
+            _ => Reply::text(404, "not found"),
+        }
+    }
+
     fn answer(&self, request: &Request) -> Option<Reply> {
         if !self.host_is_ours(request) {
             return Some(Reply::text(421, "misdirected request"));
@@ -520,6 +532,7 @@ impl Context {
                     || Reply::text(404, "not found"),
                     |bytes| Reply::new(200, "font/woff2", bytes),
                 ),
+            path if path.starts_with("/sprites/") => self.sprite_reply(path),
             "/model" => self.model_reply(),
             "/events" => return None,
             _ => Reply::text(404, "not found"),

@@ -6,3 +6,4 @@ pub mod page;
 pub mod runner;
 pub mod server;
 pub mod sources;
+pub mod sprites;

@@ -3,18 +3,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use clap::Parser;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use team_watch::collect::collect_once;
+use team_watch::collect::{collect_once, Collector};
 use team_watch::launch;
-use team_watch::live::{Collectors, Now, Shared};
+use team_watch::live::{finish_run, Collectors, Now, Shared};
 use team_watch::model::{self, Clock};
 use team_watch::page;
 use team_watch::runner::Runner;
 use team_watch::server::{self, Config, Server};
 use team_watch::sources::Dirs;
+use team_watch::sprites::Sheet;
+
+const LOCAL_EVERY: &str = "TEAM_WATCH_LOCAL_EVERY_MS";
 
 /// Live local web view of the do-no-work team.
 #[derive(Parser)]
@@ -44,23 +48,30 @@ fn instant() -> Result<Timestamp, String> {
     }
 }
 
-fn collected_model() -> Result<model::Model, String> {
+fn collected_model() -> Result<(model::Model, Sheet), String> {
     let zone = TimeZone::try_system().map_err(|e| format!("host time zone: {e}"))?;
     let sources = collect_once(&Runner::new(), &Dirs::from_env(), instant()?);
     let now = instant()?.to_zoned(zone);
     let clock = Clock::new(&now).map_err(|e| format!("clock: {e}"))?;
-    Ok(model::build(&sources, &clock))
+    Ok((model::build(&sources, &clock), sources.sprites))
 }
 
 fn once() -> Result<bool, String> {
-    let model = collected_model()?;
+    let (model, _) = collected_model()?;
     let json = serde_json::to_string_pretty(&model).map_err(|e| format!("model: {e}"))?;
     writeln!(std::io::stdout().lock(), "{json}").map_err(|e| format!("stdout: {e}"))?;
     Ok(model.sources_ok())
 }
 
 fn snapshot(file: &Path) -> Result<bool, String> {
-    let model = collected_model()?;
+    let (mut model, sheet) = collected_model()?;
+    model.sprites.sheet = sheet.data_uri();
+    if let Some(fallback) = &mut model.sprites.fallback {
+        fallback.sheet = Sheet::default_sheet().data_uri();
+    }
+    if let Some(reason) = &sheet.error {
+        eprintln!("team-watch: sprites: {reason}");
+    }
     let json = serde_json::to_string(&model).map_err(|e| format!("model: {e}"))?;
     let html = page::snapshot(&json)?;
     std::fs::write(file, html).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -81,6 +92,19 @@ fn clock_source() -> Result<Now, String> {
     }
 }
 
+fn local_every() -> Result<Duration, String> {
+    match std::env::var(LOCAL_EVERY) {
+        Ok(text) => match text.parse::<u64>() {
+            Ok(ms) if ms > 0 => Ok(Duration::from_millis(ms)),
+            _ => Err(format!(
+                "{LOCAL_EVERY} {text:?}: want a whole number of milliseconds above 0"
+            )),
+        },
+        Err(std::env::VarError::NotPresent) => Ok(Collector::Local.every()),
+        Err(e) => Err(format!("{LOCAL_EVERY}: {e}")),
+    }
+}
+
 fn open_browser(opener: &launch::Opener) {
     match launch::open(opener) {
         Ok(child) => {
@@ -95,7 +119,8 @@ fn open_browser(opener: &launch::Opener) {
     }
 }
 
-fn serve(cli: &Cli) -> Result<(), String> {
+fn serve(cli: &Cli) -> Result<bool, String> {
+    let local_every = local_every()?;
     let listener = server::bind(cli.port)?;
     let port = listener
         .local_addr()
@@ -104,7 +129,13 @@ fn serve(cli: &Cli) -> Result<(), String> {
     let zone = TimeZone::try_system().map_err(|e| format!("host time zone: {e}"))?;
     let now = clock_source()?;
     let shared = Shared::new();
-    let collectors = Collectors::start(&shared, Runner::new(), Dirs::from_env(), now.clone());
+    let collectors = Collectors::start(
+        &shared,
+        Runner::new(),
+        Dirs::from_env(),
+        now.clone(),
+        local_every,
+    );
     let server = Server::start(listener, &shared, Config::new(now, zone))?;
     let plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
     let mut stdout = std::io::stdout().lock();
@@ -118,10 +149,9 @@ fn serve(cli: &Cli) -> Result<(), String> {
     let served = server.wait();
     shared.stop();
     server.stop();
-    match (served, collectors.join()) {
-        (Err(listener), Err(collectors)) => Err(format!("{listener}; {collectors}")),
-        (served, joined) => served.and(joined),
-    }
+    Ok(finish_run(served, collectors, |failure| {
+        eprintln!("team-watch: {failure}");
+    }))
 }
 
 fn main() -> ExitCode {
@@ -142,7 +172,8 @@ fn main() -> ExitCode {
         };
     }
     match serve(&cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("team-watch: {e}");
             ExitCode::FAILURE
