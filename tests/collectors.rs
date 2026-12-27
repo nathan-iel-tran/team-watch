@@ -19,9 +19,9 @@ use team_watch::sources::Dirs;
 const NOW: &str = "2026-12-16T21:00:00Z";
 const LONG: Duration = Duration::from_secs(30);
 
-const BOARD: &str =
-    r#"{"data": {"issues": {"nodes": []}, "open_prs": {"nodes": []}, "merged": {"nodes": []}}}"#;
+const BOARD: &str = r#"{"data": {"issues": {"nodes": []}, "open_prs": {"nodes": []}, "merged": {"nodes": []}, "closed": {"nodes": []}}}"#;
 const SCOPE: &str = r#"{"topic": "example-topic", "owners": ["example-owner"], "repos": ["example-owner/app"], "truncated": false, "truncated_owners": []}"#;
+const SCOPE_TWO: &str = r#"{"topic": "example-topic", "owners": ["example-owner", "example-org"], "repos": ["example-owner/app", "example-org/svc"], "truncated": false, "truncated_owners": []}"#;
 const TICK: &str = r#"{"scheduler": "cron", "dispatch": "2026-12-16T21:06:00Z", "librarian": null, "miner": null, "unknown": {"librarian": "none", "miner": "none"}}"#;
 
 struct World {
@@ -291,16 +291,16 @@ fn two_owner_world(parties: usize, gh: &str) -> (World, tempfile::TempDir) {
         r#"{"owners": ["example-owner", "example-org"], "concurrency": 2}"#,
     )
     .unwrap();
-    let scope = gated(gate.path(), parties, &format!("echo '{SCOPE}'; exit 0"));
-    let status = format!("case \"$1\" in --json) echo '[]';; --scope-json) {scope};; esac");
+    let status =
+        format!("case \"$1\" in --json) echo '[]';; --scope-json) echo '{SCOPE_TWO}';; esac");
     fake(world.bin.path(), "team-status", &status);
     fake(world.bin.path(), "gh", &gated(gate.path(), parties, gh));
     (world, gate)
 }
 
 #[test]
-fn a_github_refresh_queries_the_scope_and_every_owner_at_once() {
-    let (world, _gate) = two_owner_world(3, &format!("echo '{BOARD}'; exit 0"));
+fn a_github_refresh_queries_every_owner_at_once_after_the_scope() {
+    let (world, _gate) = two_owner_world(2, &format!("echo '{BOARD}'; exit 0"));
     let at = NOW.parse::<Timestamp>().unwrap();
     let mut sources = Sources::empty();
     let dirs = Ok(world.dirs.clone());
@@ -315,9 +315,9 @@ fn a_github_refresh_queries_the_scope_and_every_owner_at_once() {
 #[test]
 fn an_owner_that_fails_while_the_others_run_fails_only_its_board() {
     let gh = format!(
-        "case \"$*\" in *user:example-org*) echo 'rate limited' >&2; exit 1;; esac; echo '{BOARD}'; exit 0"
+        "case \"$*\" in *repo:example-org/*) echo 'rate limited' >&2; exit 1;; esac; echo '{BOARD}'; exit 0"
     );
-    let (world, _gate) = two_owner_world(3, &gh);
+    let (world, _gate) = two_owner_world(2, &gh);
     let at = NOW.parse::<Timestamp>().unwrap();
     let mut sources = Sources::empty();
     let dirs = Ok(world.dirs.clone());
@@ -332,15 +332,21 @@ fn an_owner_that_fails_while_the_others_run_fails_only_its_board() {
 
 #[test]
 fn once_runs_the_three_collectors_at_once() {
-    let (world, gate) = two_owner_world(5, &format!("echo '{BOARD}'; exit 0"));
-    let local = gated(gate.path(), 5, "echo '[]'; exit 0");
-    let scope = gated(gate.path(), 5, &format!("echo '{SCOPE}'; exit 0"));
+    let (world, gate) = two_owner_world(2, &format!("echo '{BOARD}'; exit 0"));
+    let local = gated(gate.path(), 3, "echo '[]'; exit 0");
+    let scope = gated(gate.path(), 3, &format!("echo '{SCOPE_TWO}'; exit 0"));
     let status = format!("case \"$1\" in --json) {local};; --scope-json) {scope};; esac");
     fake(world.bin.path(), "team-status", &status);
     fake(
         world.bin.path(),
         "team-schedule",
-        &gated(gate.path(), 5, &format!("echo '{TICK}'; exit 0")),
+        &gated(gate.path(), 3, &format!("echo '{TICK}'; exit 0")),
+    );
+    let boards_gate = tempfile::tempdir().unwrap();
+    fake(
+        world.bin.path(),
+        "gh",
+        &gated(boards_gate.path(), 2, &format!("echo '{BOARD}'; exit 0")),
     );
     let at = NOW.parse::<Timestamp>().unwrap();
     let sources = collect_once(&world.runner(), &Ok(world.dirs.clone()), at);

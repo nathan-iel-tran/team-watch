@@ -37,7 +37,7 @@ Environment: `BROWSER` names the program that opens the page (the program only, 
 ## Needs you and stuck work
 The top bar leads with `Needs you <n>` (`≥n ?` when GitHub is down), the tab title reads `(<n>) team-watch` while anything waits, and each Needs you row shows the issue title and the engineer's own question from its run record (else the record's reason). Needs you never hides a row behind `+n`.
 
-A job is marked `Stuck`, in full ink and never vermillion, with its age, when its engineer process is gone, when a run is older than `max_run_minutes` from `config.json` (default 90), or when its PR at review has failed checks. The bar shows `Stuck <n>` while any job is.
+A job is marked `Stuck`, in full ink and never vermillion, with its age, when its engineer process is gone and the run started more than `dispatch_every_minutes` ago (default 10; a younger one has the flag `finished, waiting for the next tick`), when a run is older than `max_run_minutes` from `config.json` (default 90), or when its PR at review has failed checks. The bar shows `Stuck <n>` while any job is.
 
 ## Keys
 - `←` `→` `↑` `↓`: move the selection along the loop, jobs in loop order; a click selects too.
@@ -63,14 +63,14 @@ The built-in sheet is plain geometric figures, one colour per role, 10 columns (
 ## Data sources
 Four sources, each with its own fetch time and last error. A failed source keeps its last good data and shows the stations that depend on it as `?` with the reason in the panel; nothing is drawn as empty because of an error.
 - local, every 5 s: `team-status --json` (the run records), `config.json` for `owners`, `concurrency`, `dispatch_every_minutes`, `max_run_minutes` and `sprites.path` only, the sprite sheet that path names (read-only), and the file names (not the contents) of the newest `librarian/*.json` and `miner/*.json`. `config.json` is in `$TEAM_CONFIG_DIR`, default `${XDG_CONFIG_HOME:-~/.config}/do-no-work/team`; the report directories are in `$TEAM_STATE_DIR`, default `${XDG_STATE_HOME:-~/.local/state}/do-no-work/team`.
-- GitHub, every 60 s: issue labels, open PRs with their last check state, and PRs merged since yesterday (UTC), read with `gh` for each owner in `config.json`. Needs `gh` logged in.
+- GitHub, every 60 s: issue labels, open PRs with their last check state, and PRs merged since yesterday (UTC) and issues closed since yesterday (UTC), read with `gh` for each owner in `config.json`, searching only the repos `team-status --scope-json` lists. Needs `gh` logged in.
 - scope, every 60 s with the GitHub refresh: `team-status --scope-json`, the repos the team covers. Only jobs in those repos are shown; a truncated search sets the header's "may be cut off" note.
 - schedule, every 60 s: `team-schedule next`, the next dispatcher tick and the librarian and miner times. A time the scheduler cannot tell (launchd, the miner) shows as `?` with its reason.
 
 Each command has a timeout (10 s local, 30 s GitHub) and a failure of one never blocks the others.
 
 ## GitHub cost
-One refresh, every 60 s after the previous one finished, makes one `gh api graphql` call per owner in `config.json`. Each call holds three aliased searches of at most 100 results: open team issues by label, open PRs with their last check state, and PRs merged since yesterday (UTC). There is no paging and never a call per issue or PR, so the cost grows with the number of owners, not with the size of the board. Two owners are two calls a minute.
+One refresh, every 60 s after the previous one finished, makes one `gh api graphql` call per owner in `config.json`. Each call holds four aliased searches of at most 100 results, all limited to that owner's in-scope repos (one `repo:` qualifier per repo, so the scope is read first): open team issues by label, open PRs with their last check state, PRs merged since yesterday (UTC) and issues closed since yesterday (UTC). A failed or blocked record whose issue is closed is not in Needs you. There is no paging and never a call per issue or PR, so the cost grows with the number of owners, not with the size of the board. Two owners are two calls a minute.
 
 `team-status --scope-json` also searches GitHub, one search per owner by its own design; that is do-no-work's command, not a call team-watch makes. Open tabs share one model and add no calls. `--once` and `--snapshot` do one refresh each. With `gh` missing, logged out or rate limited the call fails and the GitHub stations show `?` with the reason.
 

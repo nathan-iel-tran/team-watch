@@ -170,6 +170,7 @@ fn a_dead_github_collector_fails_every_board_but_keeps_its_data() {
                 issues: Vec::new(),
                 open_prs: Vec::new(),
                 merged: Vec::new(),
+                closed: Vec::new(),
                 truncated: false,
             };
             s.boards

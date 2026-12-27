@@ -4,7 +4,9 @@ use jiff::{Timestamp, Zoned};
 use serde_json::{json, Value};
 use team_watch::collect::{Source, Sources};
 use team_watch::model::{self, Clock, Model, State, Station};
-use team_watch::sources::{Board, BoardIssue, BoardPr, Config, MergedPr, NextTick, Record, Tick};
+use team_watch::sources::{
+    Board, BoardIssue, BoardPr, ClosedIssue, Config, MergedPr, NextTick, Record, Tick,
+};
 use team_watch::sources::{Records, Scope};
 
 const SYDNEY_MORNING: &str = "2026-12-17T08:00:00+11:00[Australia/Sydney]";
@@ -67,8 +69,94 @@ fn board(issues: Vec<BoardIssue>, open_prs: Vec<BoardPr>, merged: Vec<MergedPr>)
         issues,
         open_prs,
         merged,
+        closed: Vec::new(),
         truncated: false,
     }
+}
+
+fn closed(repo: &str, number: u64) -> ClosedIssue {
+    serde_json::from_value(json!({
+        "number": number, "repository": {"nameWithOwner": format!("{OWNER}/{repo}")},
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_failed_record_whose_issue_is_closed_is_not_in_needs_you() {
+    let mut open_board = board(vec![], vec![], vec![]);
+    let sources = world(
+        vec![
+            record("app", 1, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record(
+                "app",
+                2,
+                "blocked",
+                json!({"ended": "2026-12-16T20:10:00Z"}),
+            ),
+            record("app", 3, "failed", json!({"ended": "2026-12-16T20:20:00Z"})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    let before = build(&sources);
+    assert_eq!(
+        refs(&before.stations.needs_you),
+        ["app#1", "app#2", "app#3"]
+    );
+    assert_eq!(before.today.failed, Some(3));
+
+    open_board.closed = vec![closed("app", 1), closed("app", 2)];
+    let after = build(&world(
+        vec![
+            record("app", 1, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record(
+                "app",
+                2,
+                "blocked",
+                json!({"ended": "2026-12-16T20:10:00Z"}),
+            ),
+            record("app", 3, "failed", json!({"ended": "2026-12-16T20:20:00Z"})),
+        ],
+        open_board,
+    ));
+    assert_eq!(refs(&after.stations.needs_you), ["app#3"]);
+    assert_eq!(
+        after.needs_you_first.unwrap().reference,
+        "example-owner/app#3"
+    );
+    assert_eq!(after.today.failed, Some(1));
+}
+
+fn gone(started: &str) -> Model {
+    build(&world(
+        vec![record(
+            "app",
+            1,
+            "running",
+            json!({"started": started, "alive": false}),
+        )],
+        board(vec![], vec![], vec![]),
+    ))
+}
+
+const WAITING: &str = "finished, waiting for the next tick";
+
+#[test]
+fn a_gone_process_younger_than_one_tick_is_waiting_not_stuck() {
+    let m = gone("2026-12-16T20:55:00Z");
+    assert!(stuck_kinds(&m).is_empty());
+    assert_eq!(m.header.stuck, Some(0));
+    let job = m.stations.engineers.slots[0].job.as_ref().unwrap();
+    assert_eq!(job.flag, Some(WAITING));
+    assert_eq!(m.stations.engineers.slots[0].alive, Some(false));
+}
+
+#[test]
+fn a_gone_process_older_than_one_tick_is_stuck() {
+    let m = gone("2026-12-16T20:49:00Z");
+    assert_eq!(stuck_kinds(&m)[0].1, "process_gone");
+    assert_eq!(m.header.stuck, Some(1));
+    let job = m.stations.engineers.slots[0].job.as_ref().unwrap();
+    assert_eq!(job.flag, None);
 }
 
 fn scope(repos: &[&str]) -> Scope {
