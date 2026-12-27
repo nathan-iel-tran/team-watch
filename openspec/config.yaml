@@ -20,23 +20,35 @@ context: |
 
   Layout:
     src/main.rs            flags, --once, --snapshot, launch
-    src/source/            collectors: team-status, scope, schedule, github, state files
+    src/lib.rs             module list
+    src/sources.rs         readers and parsers: team-status, scope, schedule, github, state files
+    src/collect.rs         collector threads' fetches (local, github, schedule)
+    src/runner.rs          external commands with a timeout
+    src/live.rs            shared live state and the collector thread loop
     src/model.rs           pure: inputs -> stations and jobs (no I/O)
     src/server.rs          GET routes, Host check, CSP, server-sent events
-    web/                   index.html, app.css, app.js, fonts (embedded in the binary)
-    tests/                 integration tests: fixture JSON and fake `gh`, `team-status`,
-                           `team-schedule` scripts on PATH, model JSON compared as snapshots
+    src/page.rs            the embedded page and its CSP hashes
+    src/sprites.rs         sprite sheet loader
+    src/launch.rs          startup lines and browser opener
+    assets/                index.html, app.css, app.js, icon.svg, fonts/, sprites/ (embedded in the binary)
+    examples/              make_sprites.rs: writes assets/sprites
+    scripts/               public-safety-scan.sh, sprites/
+    tests/                 integration tests (tests/it.rs holds most modules): fixture JSON and fake `gh`,
+                           `team-status`, `team-schedule` scripts on PATH, model JSON compared as snapshots
     tests/page/            page tests against a --snapshot file
+    changelog.d/           one-line changelog fragments (README.md has the rule)
     install.sh, install.ps1  build and install the binary; kept at parity
 
   Test commands:
     - cargo test
     - cargo clippy --all-targets -- -D warnings
     - cargo fmt --check
+    - openspec validate --all --strict
 
   Conventions:
     - Commits: [type-N] type: description. Branch + PR always; never push main.
-    - CHANGELOG.md entries carry IDs type-N.
+    - IDs are type-N, N the next free number for that type across CHANGELOG.md and changelog.d/.
+    - Changelog entries are one-line fragments changelog.d/<type-N>.md; only the release fold edits CHANGELOG.md.
     - No comments except public API doc comments and constraints forced by something we cannot change.
     - Never swallow errors: a failed source shows as `?` with its reason, never as empty.
     - Design: design/refs/flow-line.html (direction B); tokens in the
@@ -49,5 +61,5 @@ rules:
   tasks:
     - Every behaviour change adds or extends a test, written before the change.
     - Keep install.sh and install.ps1 at parity.
-    - Keep README.md and CHANGELOG.md in step with flags, keys and routes.
+    - Keep README.md and a changelog.d fragment in step with flags, keys and routes.
     - UI changes carry a screenshot at 390 px and desktop width.
