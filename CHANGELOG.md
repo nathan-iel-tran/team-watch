@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- chore-1: `pr-template.yml` runs the fleet `pr-template` check on every pull request, pinned to a commit SHA of the org `.github` repo and on a hosted runner because this repo is public. Engineer PR bodies and titles are now checked against the template; `claude-review` is not added. `tests/workflows.rs` guards the pin and the runner, and skips workflow-calling jobs in the `timeout-minutes` test.
+
 - fix-8: a new `team.json` in the `.claude` directory declares the repo's checks for the unattended engineer (`cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, `openspec validate --all --strict`) and allows `cargo build` and `cargo check`. Without the file the dispatcher recorded no checks and the default tool list had no `cargo` rule, so the engineer could not run the commands this repo requires. The page tests (`npm test`) are left out: they need Chrome, which cannot open a socket in the engineer sandbox; CI's page-tests job still runs them.
 
 - fix-7: the miner and librarian cards read their last run from the newest `<YYYY-MM-DD>.json` record only. `sources::last_report` took the greatest name of any `*.json` file, so the miner's `ledger.json` sorted after every date and the board showed `"last": "ledger"` and `today: false` on a day the miner had run. A directory with no dated record gives no last run; an unreadable directory is still a `?` with its reason. Tests: `tests/state.rs`, `tests/once.rs`.
