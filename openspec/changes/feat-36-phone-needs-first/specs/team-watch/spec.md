@@ -11,6 +11,10 @@ On a viewport under 600 px wide, when the Needs you count is above 0 or its sour
 - **WHEN** Needs you is drawn first on a phone
 - **THEN** it is also first in the page order, so Tab reaches its jobs before the strip and the stations, and it returns to the flow line when the page widens
 
+#### Scenario: Focus survives the move
+- **WHEN** a Needs you job has focus and the page crosses 600 px in either direction
+- **THEN** that job still has focus after Needs you moves
+
 #### Scenario: Nothing waits
 - **WHEN** the page is 390 px wide and Needs you holds no job
 - **THEN** Needs you keeps its place in the flow line, below the captains strip

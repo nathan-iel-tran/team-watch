@@ -314,7 +314,7 @@
     if (section.nextElementSibling === target) return;
     target.before(section);
   }
-  PHONE.addEventListener("change", placeNeeds);
+  PHONE.addEventListener("change", () => repaint());
 
   function paintAux(name, st, label) {
     const section = station(name);

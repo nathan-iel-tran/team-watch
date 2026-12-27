@@ -135,6 +135,21 @@ describe("Needs you first on a phone", () => {
     await context.close();
   });
 
+  it("keeps focus on a Needs you job when the page crosses 600px either way", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    await page.keyboard.press("Tab");
+    const job = await page.evaluate(() => document.activeElement.dataset.job);
+    assert.ok(job, "Tab should land on a job pill");
+    const held = () => page.evaluate(() => document.activeElement.dataset.job ?? null);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForFunction(() => document.querySelector(".board").firstElementChild.dataset.station !== "needs_you");
+    assert.equal(await held(), job);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.querySelector(".board").firstElementChild.dataset.station === "needs_you");
+    assert.equal(await held(), job);
+    await context.close();
+  });
+
   it("puts Needs you back in the flow line when the page widens", async () => {
     const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -397,6 +412,7 @@ describe("Esc and Enter in the filter box", () => {
   it("hand the next Tab to the job after the one that had focus when / was pressed", async () => {
     const busy = snapshot("busy").url;
     const { page, context } = await open(browser, busy, { width: 390, height: 844 });
+    // 7 Tabs: the scrollable captains strip is itself a tab stop
     for (let i = 0; i < 7; i++) await page.keyboard.press("Tab");
     const before = await focused(page);
     assert.match(before, /^job /);
