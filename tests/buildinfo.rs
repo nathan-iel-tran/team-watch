@@ -13,6 +13,8 @@ fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
         .args([
             "-c",
+            "commit.gpgsign=false",
+            "-c",
             "user.name=example-owner",
             "-c",
             "user.email=owner@example.com",
@@ -41,6 +43,36 @@ fn head(dir: &Path) -> String {
         .output()
         .unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn watched_git_paths_all_exist_after_refs_are_packed() {
+    let dir = repository();
+    git(dir.path(), &["pack-refs", "--all", "--prune"]);
+    let paths = build_script::git_paths_to_watch(dir.path());
+    assert!(paths.iter().any(|p| p.ends_with("packed-refs")));
+    for path in &paths {
+        assert!(path.exists(), "{} is watched but missing", path.display());
+    }
+}
+
+#[test]
+fn a_loose_branch_ref_is_watched() {
+    let dir = repository();
+    let paths = build_script::git_paths_to_watch(dir.path());
+    assert!(paths
+        .iter()
+        .any(|p| p.starts_with(dir.path().join(".git/refs/heads"))));
+}
+
+#[test]
+fn describing_a_checkout_leaves_the_index_untouched() {
+    let dir = repository();
+    let index = dir.path().join(".git/index");
+    let before = fs::metadata(&index).unwrap().modified().unwrap();
+    fs::write(dir.path().join("src/lib.rs"), "fn a() {}\n").unwrap();
+    build_script::build_string(dir.path());
+    assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), before);
 }
 
 #[test]

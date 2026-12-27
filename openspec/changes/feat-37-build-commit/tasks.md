@@ -1,6 +1,6 @@
 ## 1. Build string
 - [x] 1.1 Tests first (`tests/binary.rs`): `--version` names the short hash of `git rev-parse --short HEAD`, or the unknown marker when there is no git checkout
-- [x] 1.2 `build.rs`: `TEAM_WATCH_BUILD`, rerun when HEAD or the index changes
+- [x] 1.2 `build.rs`: `TEAM_WATCH_BUILD`, rerun when HEAD, the index, the branch ref or packed-refs changes (only paths that exist; git never takes optional locks)
 - [x] 1.3 `src/main.rs`: `--version` prints it
 
 ## 2. Footer

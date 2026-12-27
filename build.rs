@@ -13,7 +13,13 @@ pub enum Git {
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, Git> {
-    let output = match Command::new("git").args(args).current_dir(dir).output() {
+    let output = match Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .output()
+    {
         Ok(output) => output,
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(Git::Absent),
         Err(e) => return Err(Git::Failed(format!("git {}: {e}", args.join(" ")))),
@@ -52,17 +58,29 @@ pub fn build_string(dir: &Path) -> (String, Option<String>) {
     }
 }
 
-fn watch(dir: &Path, git_path: &str) {
-    let Ok(path) = git(dir, &["rev-parse", "--git-path", git_path]) else {
-        return;
-    };
-    let path = PathBuf::from(path);
+fn existing_git_path(dir: &Path, git_path: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(git(dir, &["rev-parse", "--git-path", git_path]).ok()?);
     let path = if path.is_absolute() {
         path
     } else {
         dir.join(path)
     };
-    println!("cargo:rerun-if-changed={}", path.display());
+    path.exists().then_some(path)
+}
+
+pub fn git_paths_to_watch(dir: &Path) -> Vec<PathBuf> {
+    let mut names = vec![
+        "HEAD".to_owned(),
+        "index".to_owned(),
+        "packed-refs".to_owned(),
+    ];
+    if let Ok(reference) = git(dir, &["symbolic-ref", "-q", "HEAD"]) {
+        names.push(reference);
+    }
+    names
+        .iter()
+        .filter_map(|name| existing_git_path(dir, name))
+        .collect()
 }
 
 fn main() {
@@ -71,10 +89,8 @@ fn main() {
     for input in INPUTS {
         println!("cargo:rerun-if-changed={input}");
     }
-    watch(&dir, "HEAD");
-    watch(&dir, "index");
-    if let Ok(reference) = git(&dir, &["symbolic-ref", "-q", "HEAD"]) {
-        watch(&dir, &reference);
+    for path in git_paths_to_watch(&dir) {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
     let (build, warning) = build_string(&dir);
     if let Some(why) = warning {
