@@ -8,5 +8,5 @@
 - [x] 2.2 `assets/index.html` slot, `src/page.rs` fills it, `src/server.rs` serves it
 
 ## 3. Docs and gates
-- [x] 3.1 README flags line and `changelog.d/feat-37.md`
+- [x] 3.1 README flags line and the feat-37 changelog fragment
 - [x] 3.2 `openspec validate --all --strict`, `cargo test`, clippy, fmt
