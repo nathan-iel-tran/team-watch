@@ -5,5 +5,6 @@
     {"name": "fmt", "run": "cargo fmt --check"},
     {"name": "openspec", "run": "openspec validate --all --strict"}
   ],
-  "allow": ["Bash(cargo build:*)", "Bash(cargo check:*)"]
+  "env": ["TEAM_WATCH_CHROME"],
+  "allow":["Bash(cargo build:*)", "Bash(cargo check:*)"]
 }
