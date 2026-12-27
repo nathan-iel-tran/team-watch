@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch, open, settled } from "./browser.mjs";
@@ -31,7 +31,7 @@ export async function shoot(dir, scenario = "healthy") {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const dir = resolve(process.argv[2] ?? join(root, "target/shots"));
   const scenario = process.argv[3] ?? "healthy";
   for (const file of await shoot(dir, scenario)) console.log(file);
