@@ -5,6 +5,27 @@ edition = "2021"
 description = "Live local web view of the do-no-work team"
 license = "MIT"
 publish = false
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
+name = "binary"
+path = "tests/binary.rs"
+
+[[test]]
+name = "collectors"
+path = "tests/collectors.rs"
+
+[[test]]
+name = "public_safety"
+path = "tests/public_safety.rs"
+
+[[test]]
+name = "install"
+path = "tests/install.rs"
 
 [dependencies]
 base64 = "0.23.1"

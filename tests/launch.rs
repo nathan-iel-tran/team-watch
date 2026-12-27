@@ -1,6 +1,3 @@
-#[cfg(unix)]
-mod common;
-
 use std::collections::BTreeMap;
 
 use team_watch::launch::{plan, Opener, Plan};
