@@ -303,34 +303,78 @@ fn the_page_tests_run_the_headless_shell_cached_by_the_lockfile() {
     assert_eq!(order, Ok(()));
 }
 
+const OPT_LEVEL: &str = "CARGO_PROFILE_DEV_OPT_LEVEL";
+const OPT_LEVEL_SETTING: &str =
+    "CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.os == 'macos-26-intel' && '1' || '0' }}";
+
+fn opt_level_problems(workflow: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let all = workflow
+        .lines()
+        .map(code)
+        .filter(|l| l.contains(OPT_LEVEL))
+        .count();
+    let found = jobs(workflow).unwrap();
+    let Some(test) = found.iter().find(|job| job.name == "test") else {
+        return vec!["no test job".to_string()];
+    };
+    let at: Vec<usize> = test
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains(OPT_LEVEL))
+        .map(|(i, _)| i)
+        .collect();
+    if all != 1 || at.len() != 1 {
+        problems.push(format!(
+            "{OPT_LEVEL} must appear once, in the test job: {all} in the file, {} in the job",
+            at.len()
+        ));
+        return problems;
+    }
+    let at = at[0];
+    if test.lines[at] != OPT_LEVEL_SETTING {
+        problems.push(format!("wrong setting: {}", test.lines[at]));
+    }
+    let steps = test.lines.iter().position(|line| line == "steps:");
+    if steps.is_none_or(|steps| at > steps) {
+        problems.push("the setting is not job-level env".to_string());
+    }
+    if at == 0 || test.lines[at - 1] != "env:" {
+        problems.push("the setting is not directly under env:".to_string());
+    }
+    problems
+}
+
 #[test]
 fn only_the_macos_test_leg_builds_at_opt_level_1_for_every_step() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
-    let found = jobs(&text).unwrap();
-    let setting = "CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.os == 'macos-26-intel' && '1' || '0' }}";
-    for job in &found {
-        let at = job
-            .lines
-            .iter()
-            .position(|line| line.starts_with("CARGO_PROFILE_DEV_OPT_LEVEL"));
-        if job.name != "test" {
-            assert_eq!(at, None, "{} must keep the default opt-level", job.name);
-            continue;
-        }
-        let at = at.expect("the test job has no CARGO_PROFILE_DEV_OPT_LEVEL");
-        assert_eq!(job.lines[at], setting);
-        let steps = job
-            .lines
-            .iter()
-            .position(|line| line == "steps:")
-            .expect("the test job has no steps");
-        assert!(
-            at < steps,
-            "the opt-level is job-level env so the rust-cache key and the doc step see it"
-        );
-        assert_eq!(job.lines[at - 1], "env:");
-    }
+    assert_eq!(opt_level_problems(&text), Vec::<String>::new());
+}
+
+#[test]
+fn an_opt_level_that_drifts_is_found() {
+    let ok = format!(
+        "jobs:\n  test:\n    env:\n      {OPT_LEVEL_SETTING}\n    steps:\n      - run: cargo test\n  windows:\n    steps:\n      - run: cargo test\n"
+    );
+    assert_eq!(opt_level_problems(&ok), Vec::<String>::new());
+    let missing = ok.replace(OPT_LEVEL_SETTING, "A: 1");
+    assert_eq!(opt_level_problems(&missing).len(), 1);
+    let wrong = ok.replace("&& '1'", "&& '0'");
+    assert_eq!(opt_level_problems(&wrong).len(), 1);
+    let other_job = ok.replace(
+        "  windows:\n",
+        "  windows:\n    env:\n      CARGO_PROFILE_DEV_OPT_LEVEL: 1\n",
+    );
+    assert_eq!(opt_level_problems(&other_job).len(), 1);
+    let per_step = ok.replace(
+        "      - run: cargo test\n  windows",
+        "      - run: cargo test\n        env:\n          CARGO_PROFILE_DEV_OPT_LEVEL: 0\n  windows",
+    );
+    assert_eq!(opt_level_problems(&per_step).len(), 1);
+    let top = format!("env:\n  CARGO_PROFILE_DEV_OPT_LEVEL: 1\n{ok}");
+    assert_eq!(opt_level_problems(&top).len(), 1);
 }
 
 fn in_order(lines: &[&str], steps: &[&str]) -> Result<(), String> {
