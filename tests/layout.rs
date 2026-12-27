@@ -109,9 +109,7 @@ fn fragment_problem(name: &str, body: &str) -> Option<String> {
     if line.starts_with("- ") || line.starts_with("* ") {
         return Some(format!("{name}: the line must not be a bullet"));
     }
-    let bare = line
-        .trim_start_matches(['*', '_', '`'])
-        .to_lowercase();
+    let bare = line.trim_start_matches(['*', '_', '`']).to_lowercase();
     let names_its_id = bare
         .strip_prefix(id)
         .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
