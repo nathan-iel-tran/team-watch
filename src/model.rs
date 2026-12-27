@@ -877,7 +877,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     let counted = record_station_gap.is_none();
     let today = Today {
         shipped: (counted && gap.is_none()).then_some(merged_today.len()),
-        failed: counted.then(|| {
+        failed: (counted && gap.is_none()).then(|| {
             latest
                 .values()
                 .filter(|r| matches!(r.status.as_str(), "failed" | "blocked"))

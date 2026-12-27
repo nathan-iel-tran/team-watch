@@ -127,6 +127,25 @@ fn a_failed_record_whose_issue_is_closed_is_not_in_needs_you() {
 }
 
 #[test]
+fn failed_today_is_unknown_when_the_board_that_would_close_issues_is_down() {
+    let mut sources = world(
+        vec![
+            record("app", 1, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record("app", 2, "failed", json!({"ended": "2026-12-16T20:10:00Z"})),
+            record("app", 3, "failed", json!({"ended": "2026-12-16T20:20:00Z"})),
+        ],
+        {
+            let mut b = board(vec![], vec![], vec![]);
+            b.closed = vec![closed("app", 1), closed("app", 2)];
+            b
+        },
+    );
+    assert_eq!(build(&sources).today.failed, Some(1));
+    failed_github(&mut sources, "scope unavailable");
+    assert_eq!(build(&sources).today.failed, None);
+}
+
+#[test]
 fn a_long_run_whose_process_just_exited_is_stuck_process_gone() {
     let m = build(&world(
         vec![record(
@@ -880,7 +899,7 @@ fn github_down_marks_its_stations_unknown_and_keeps_record_jobs() {
     assert!(s.review.jobs.is_empty() && s.shipped.jobs.is_empty());
     assert_eq!(m.needs_you_first.unwrap().reference, "example-owner/web#4");
     assert_eq!(m.today.shipped, None);
-    assert_eq!(m.today.failed, Some(1));
+    assert_eq!(m.today.failed, None);
     assert!(!m.sources.github.ok);
     assert!(m.sources.local.ok);
     assert_eq!(m.header.github_at, None);

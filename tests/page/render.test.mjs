@@ -193,7 +193,7 @@ describe("GitHub down snapshot", () => {
     assert.equal((await jobs(page, "engineers")).length, 1);
     assert.equal(await page.textContent('[data-station="needs_you"] .count'), "≥1");
     assert.equal(await page.textContent('[data-foot="needs"]'), "Needs you ≥1 ? · app #7");
-    assert.equal(await page.textContent('[data-foot="today"]'), "Today ? shipped · 1 failed · 1 answered");
+    assert.equal(await page.textContent('[data-foot="today"]'), "Today ? shipped · ? failed · 1 answered");
     assert.match(await page.textContent('[data-meta="github"]'), /^GitHub \?/);
     assert.match(await page.textContent("#notes"), /GitHub.*HTTP 502/);
     await context.close();
