@@ -303,6 +303,36 @@ fn the_page_tests_run_the_headless_shell_cached_by_the_lockfile() {
     assert_eq!(order, Ok(()));
 }
 
+#[test]
+fn only_the_macos_test_leg_builds_at_opt_level_1_for_every_step() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+    let text = fs::read_to_string(&path).unwrap();
+    let found = jobs(&text).unwrap();
+    let setting = "CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.os == 'macos-26-intel' && '1' || '0' }}";
+    for job in &found {
+        let at = job
+            .lines
+            .iter()
+            .position(|line| line.starts_with("CARGO_PROFILE_DEV_OPT_LEVEL"));
+        if job.name != "test" {
+            assert_eq!(at, None, "{} must keep the default opt-level", job.name);
+            continue;
+        }
+        let at = at.expect("the test job has no CARGO_PROFILE_DEV_OPT_LEVEL");
+        assert_eq!(job.lines[at], setting);
+        let steps = job
+            .lines
+            .iter()
+            .position(|line| line == "steps:")
+            .expect("the test job has no steps");
+        assert!(
+            at < steps,
+            "the opt-level is job-level env so the rust-cache key and the doc step see it"
+        );
+        assert_eq!(job.lines[at - 1], "env:");
+    }
+}
+
 fn in_order(lines: &[&str], steps: &[&str]) -> Result<(), String> {
     let mut previous: Option<(usize, &str)> = None;
     for step in steps {

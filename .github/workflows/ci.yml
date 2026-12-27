@@ -24,6 +24,8 @@ jobs:
         os: [ubuntu-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 12 || 5 }}
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: ${{ matrix.os == 'macos-26-intel' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
