@@ -96,6 +96,7 @@ fn fragment_problem(name: &str, body: &str) -> Option<String> {
     let well_named = !kind.is_empty()
         && kind.bytes().all(|b| b.is_ascii_lowercase())
         && !number.is_empty()
+        && !number.starts_with('0')
         && number.bytes().all(|b| b.is_ascii_digit());
     if !well_named {
         return misnamed();
@@ -104,7 +105,17 @@ fn fragment_problem(name: &str, body: &str) -> Option<String> {
     if lines.len() != 1 || lines[0].trim().is_empty() {
         return Some(format!("{name}: must hold exactly one non-empty line"));
     }
-    if lines[0].trim_start().starts_with(id) {
+    let line = lines[0].trim_start();
+    if line.starts_with("- ") || line.starts_with("* ") {
+        return Some(format!("{name}: the line must not be a bullet"));
+    }
+    let bare = line
+        .trim_start_matches(['*', '_', '`'])
+        .to_lowercase();
+    let names_its_id = bare
+        .strip_prefix(id)
+        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
+    if names_its_id {
         return Some(format!("{name}: the line must not start with its ID"));
     }
     None
@@ -120,6 +131,18 @@ fn fragment_rules_reject_bad_fragments() {
     assert!(fragment_problem("fix-1.md", "  \n").is_some());
     assert!(fragment_problem("fix-1.md", "a\nb\n").is_some());
     assert!(fragment_problem("fix-1.md", "fix-1: does a thing\n").is_some());
+    assert!(fragment_problem("fix-1.md", "- fix-1: x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "* x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "- x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "**fix-1**: x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "Fix-1: x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "fix-1 x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "fix-1\n").is_some());
+    assert_eq!(
+        fragment_problem("fix-1.md", "fix-10 regression guard\n"),
+        None
+    );
+    assert!(fragment_problem("fix-01.md", "x\n").is_some());
 }
 
 #[test]
