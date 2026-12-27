@@ -301,8 +301,20 @@
     if (st.state === "ok" && list.length === 0) nodes.push(el("span", "empty", "Nothing waiting"));
     $(".jobs", section).replaceChildren(...nodes);
     section.dataset.hot = String(list.length > 0 || st.state !== "ok");
+    placeNeeds();
     return list.length > 0;
   }
+
+  const PHONE = window.matchMedia("(max-width: 599.98px)");
+
+  function placeNeeds() {
+    const section = station("needs_you");
+    const first = PHONE.matches && section.dataset.hot === "true";
+    const target = first ? $("#captains") : station("review");
+    if (section.nextElementSibling === target) return;
+    target.before(section);
+  }
+  PHONE.addEventListener("change", placeNeeds);
 
   function paintAux(name, st, label) {
     const section = station(name);

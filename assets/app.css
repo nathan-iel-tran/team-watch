@@ -312,11 +312,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   .foot-end { flex-direction: column; align-items: flex-start; }
   .foot-actions { margin-left: -8px; }
   .board { padding: 0 16px 16px; }
-  .board { display: flex; flex-direction: column; }
-  .flow { display: contents; }
-  [data-station="intake"] { margin-top: 16px; }
-  .needs[data-hot="true"] { order: -1; margin: 16px 0 0; }
-  .needs[data-hot="true"]::before { content: none; }
+  .flow { display: flex; flex-direction: column; padding-top: 16px; }
+  .board > .needs { margin: 16px 0 0; }
+  .board > .needs::before { content: none; }
   .rail { display: none; }
   .station, .ret, .chief, .needs, .aux { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); grid-template-rows: auto auto; grid-column: auto; grid-row: auto; column-gap: 0; padding: 6px 0 14px; justify-items: stretch; }
   .station::before, .ret-handoff::before, .chief::before, .needs::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 2px; background: var(--line); }

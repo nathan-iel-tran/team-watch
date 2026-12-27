@@ -125,6 +125,24 @@ describe("Needs you first on a phone", () => {
     await context.close();
   });
 
+  it("moves Needs you in the page order too, so Tab reaches its jobs before the stations", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    const first = await page.$eval(".board", (b) => b.firstElementChild.dataset.station);
+    assert.equal(first, "needs_you");
+    await page.keyboard.press("Tab");
+    const stop = await page.evaluate(() => document.activeElement.closest("[data-station]")?.dataset.station);
+    assert.equal(stop, "needs_you");
+    await context.close();
+  });
+
+  it("puts Needs you back in the flow line when the page widens", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const at = await tops(page);
+    assert.ok(at.strip < at.intake && at.intake < at.needs, JSON.stringify(at));
+    await context.close();
+  });
+
   it("leaves Needs you in the flow line when nothing waits", async () => {
     const { page, context } = await open(browser, snapshot("empty").url, { width: 390, height: 844 });
     const at = await tops(page);

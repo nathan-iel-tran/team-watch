@@ -7,6 +7,10 @@ On a viewport under 600 px wide, when the Needs you count is above 0 or its sour
 - **WHEN** the page is 390 px wide and Needs you holds a job
 - **THEN** the top of Needs you is above the top of the captains strip and above every station
 
+#### Scenario: Keyboard order follows
+- **WHEN** Needs you is drawn first on a phone
+- **THEN** it is also first in the page order, so Tab reaches its jobs before the strip and the stations, and it returns to the flow line when the page widens
+
 #### Scenario: Nothing waits
 - **WHEN** the page is 390 px wide and Needs you holds no job
 - **THEN** Needs you keeps its place in the flow line, below the captains strip
