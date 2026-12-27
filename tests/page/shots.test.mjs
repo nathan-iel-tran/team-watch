@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { shoot, SIZES } from "./shots.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const json = (path) => JSON.parse(readFileSync(join(root, path), "utf8"));
+const json = (...path) => JSON.parse(readFileSync(join(root, ...path), "utf8"));
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const widthOf = (file) => {
   const bytes = readFileSync(file);
@@ -18,7 +18,7 @@ const widthOf = (file) => {
 
 describe("engineer page tooling", () => {
   it("passes the Chrome path through the team config", () => {
-    assert.ok(json(".claude/team.json").env.includes("TEAM_WATCH_CHROME"));
+    assert.ok(json(".claude", "team.json").env.includes("TEAM_WATCH_CHROME"));
   });
 
   it("offers npm run shots", () => {

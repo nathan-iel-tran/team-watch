@@ -32,7 +32,7 @@ export async function shoot(dir, scenario = "healthy") {
 }
 
 if (realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  const dir = resolve(process.argv[2] ?? join(root, "target/shots"));
+  const dir = resolve(process.argv[2] ?? join(root, "target", "shots"));
   const scenario = process.argv[3] ?? "healthy";
   for (const file of await shoot(dir, scenario)) console.log(file);
 }
