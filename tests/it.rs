@@ -3,6 +3,7 @@ mod common;
 
 mod assets;
 mod board;
+mod buildinfo;
 mod cadence;
 mod fake_scripts;
 mod launch;

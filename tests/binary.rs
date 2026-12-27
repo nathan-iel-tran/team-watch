@@ -233,6 +233,48 @@ fn help_names_the_default_port() {
     assert!(help.contains("[default: 7341]"), "{help}");
 }
 
+fn checkout_build() -> String {
+    let head = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output();
+    match head {
+        Ok(out) if out.status.success() => String::from_utf8(out.stdout).unwrap().trim().to_owned(),
+        _ => "unknown (no git checkout)".to_owned(),
+    }
+}
+
+#[test]
+fn version_names_the_commit_it_was_built_from() {
+    let output = team_watch(&sandbox(), &["--version"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let line = String::from_utf8(output.stdout).unwrap();
+    let expected = format!(
+        "team-watch {} ({}",
+        env!("CARGO_PKG_VERSION"),
+        checkout_build()
+    );
+    assert!(line.starts_with(&expected), "{line}");
+    assert!(line.trim_end().ends_with(')'), "{line}");
+    assert_eq!(line.lines().count(), 1, "{line}");
+}
+
+#[test]
+fn a_snapshot_footer_names_the_same_build_as_version() {
+    let sandbox = sandbox();
+    let target = sandbox.state.path().join("page.html");
+    let output = snapshot_to(&sandbox, &target);
+    assert!(output.status.code().is_some_and(|c| c <= 1));
+    let html = fs::read_to_string(&target).unwrap();
+    let marker = "<span data-foot=\"build\">";
+    let start = html.find(marker).expect("a build slot in the footer") + marker.len();
+    let build = &html[start..html[start..].find("</span>").unwrap() + start];
+    assert!(build.starts_with(&checkout_build()), "{build}");
+    let version = team_watch(&sandbox, &["--version"]).output().unwrap();
+    let line = String::from_utf8(version.stdout).unwrap();
+    assert!(line.contains(&format!("({build})")), "{line}");
+}
+
 fn spawn_limited(sandbox: &Sandbox, files: u64) -> (Killed, u16) {
     use std::os::unix::process::CommandExt;
     let mut command = team_watch(sandbox, &["--port", "0", "--no-open"]);

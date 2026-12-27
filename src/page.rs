@@ -6,6 +6,9 @@ pub const INDEX: &str = include_str!("../assets/index.html");
 pub const APP_JS: &str = include_str!("../assets/app.js");
 pub const APP_CSS: &str = include_str!("../assets/app.css");
 pub const ICON: &str = include_str!("../assets/icon.svg");
+pub const BUILD: &str = env!("TEAM_WATCH_BUILD");
+
+const BUILD_SLOT: &str = r#"<span data-foot="build"></span>"#;
 
 const FONTS: [(&str, &[u8]); 5] = [
     (
@@ -65,6 +68,18 @@ fn inline_fonts(css: &str) -> String {
     })
 }
 
+/// The index page with the build string in its footer.
+pub fn index() -> String {
+    with_build(INDEX)
+}
+
+fn with_build(index: &str) -> String {
+    index.replace(
+        BUILD_SLOT,
+        &format!(r#"<span data-foot="build">{BUILD}</span>"#),
+    )
+}
+
 /// One self-contained HTML file: the page, its CSS, JS and fonts inlined, the model embedded, no event stream.
 pub fn snapshot(model_json: &str) -> Result<String, String> {
     snapshot_of(INDEX, APP_CSS, APP_JS, model_json)
@@ -78,7 +93,7 @@ fn lf(text: &str) -> String {
 /// inline script and style text after its own CRLF normalisation.
 pub fn snapshot_of(index: &str, css: &str, js: &str, model_json: &str) -> Result<String, String> {
     let (index, css, js) = (lf(index), lf(css), lf(js));
-    for marker in [STYLE_LINK, SCRIPT_TAG, ICON_HREF] {
+    for marker in [STYLE_LINK, SCRIPT_TAG, ICON_HREF, BUILD_SLOT] {
         if !index.contains(marker) {
             return Err(format!("index.html lacks {marker}"));
         }
@@ -103,7 +118,7 @@ pub fn snapshot_of(index: &str, css: &str, js: &str, model_json: &str) -> Result
         "href=\"data:image/svg+xml;base64,{}\"",
         STANDARD.encode(ICON)
     );
-    Ok(index
+    Ok(with_build(&index)
         .replace(STYLE_LINK, &head)
         .replace(SCRIPT_TAG, &body)
         .replace(ICON_HREF, &icon))
