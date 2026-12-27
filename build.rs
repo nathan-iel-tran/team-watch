@@ -1,56 +1,87 @@
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const NO_CHECKOUT: &str = "unknown (no git checkout)";
+pub const NO_CHECKOUT: &str = "unknown (no git checkout)";
+pub const GIT_FAILED: &str = "unknown (git failed)";
+pub const INPUTS: [&str; 4] = ["src", "assets", "Cargo.toml", "Cargo.lock"];
 
-fn git(args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .ok()?;
+pub enum Git {
+    Absent,
+    NotARepository,
+    Failed(String),
+}
+
+pub fn git(dir: &Path, args: &[&str]) -> Result<String, Git> {
+    let output = match Command::new("git").args(args).current_dir(dir).output() {
+        Ok(output) => output,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(Git::Absent),
+        Err(e) => return Err(Git::Failed(format!("git {}: {e}", args.join(" ")))),
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if !output.status.success() {
-        return None;
+        if stderr.contains("not a git repository") {
+            return Err(Git::NotARepository);
+        }
+        return Err(Git::Failed(format!("git {}: {stderr}", args.join(" "))));
     }
     String::from_utf8(output.stdout)
-        .ok()
         .map(|text| text.trim().to_owned())
+        .map_err(|e| Git::Failed(format!("git {}: {e}", args.join(" "))))
 }
 
-fn build() -> String {
-    let at_checkout_root = git(&["rev-parse", "--show-prefix"]).is_some_and(|p| p.is_empty());
-    if !at_checkout_root {
-        return NO_CHECKOUT.to_owned();
+fn describe(dir: &Path) -> Result<String, Git> {
+    if !git(dir, &["rev-parse", "--show-prefix"])?.is_empty() {
+        return Err(Git::NotARepository);
     }
-    let Some(hash) = git(&["rev-parse", "--short", "HEAD"]).filter(|h| !h.is_empty()) else {
-        return NO_CHECKOUT.to_owned();
-    };
-    match git(&["status", "--porcelain"]) {
-        Some(status) if status.is_empty() => hash,
-        Some(_) => format!("{hash}-dirty"),
-        None => NO_CHECKOUT.to_owned(),
+    let hash = git(dir, &["rev-parse", "--short", "HEAD"])?;
+    let mut status = vec!["status", "--porcelain", "--"];
+    status.extend(INPUTS.iter().filter(|input| dir.join(input).exists()));
+    if git(dir, &status)?.is_empty() {
+        Ok(hash)
+    } else {
+        Ok(format!("{hash}-dirty"))
     }
 }
 
-fn watch(git_path: &str) {
-    let Some(path) = git(&["rev-parse", "--git-path", git_path]) else {
+pub fn build_string(dir: &Path) -> (String, Option<String>) {
+    match describe(dir) {
+        Ok(build) => (build, None),
+        Err(Git::Absent | Git::NotARepository) => (NO_CHECKOUT.to_owned(), None),
+        Err(Git::Failed(why)) => (GIT_FAILED.to_owned(), Some(why)),
+    }
+}
+
+fn watch(dir: &Path, git_path: &str) {
+    let Ok(path) = git(dir, &["rev-parse", "--git-path", git_path]) else {
         return;
     };
     let path = PathBuf::from(path);
     let path = if path.is_absolute() {
         path
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path)
+        dir.join(path)
     };
     println!("cargo:rerun-if-changed={}", path.display());
 }
 
 fn main() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     println!("cargo:rerun-if-changed=build.rs");
-    watch("HEAD");
-    watch("index");
-    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watch(&reference);
+    for input in INPUTS {
+        println!("cargo:rerun-if-changed={input}");
     }
-    println!("cargo:rustc-env=TEAM_WATCH_BUILD={}", build());
+    watch(&dir, "HEAD");
+    watch(&dir, "index");
+    if let Ok(reference) = git(&dir, &["symbolic-ref", "-q", "HEAD"]) {
+        watch(&dir, &reference);
+    }
+    let (build, warning) = build_string(&dir);
+    if let Some(why) = warning {
+        println!(
+            "cargo:warning=build commit unknown: {}",
+            why.replace('\n', " ")
+        );
+    }
+    println!("cargo:rustc-env=TEAM_WATCH_BUILD={build}");
 }

@@ -11,6 +11,14 @@ team-watch SHALL record at build time the short git commit hash of the checkout 
 - **WHEN** the page is served or written with `--snapshot`
 - **THEN** its footer holds the same build string as `--version`
 
+#### Scenario: Dirty inputs
+- **WHEN** a file under `src`, `assets`, `Cargo.toml` or `Cargo.lock` differs from HEAD, tracked or untracked
+- **THEN** the build string is the hash followed by `-dirty`, and a rebuild after the edit says so
+
+#### Scenario: Git fails
+- **WHEN** git is present and the directory is a checkout but a git command fails
+- **THEN** the build string is `unknown (git failed)` and the build prints a warning with git's message
+
 #### Scenario: No git checkout
 - **WHEN** the crate is built where there is no git checkout
 - **THEN** the build succeeds and `--version` and the footer say `unknown (no git checkout)`
