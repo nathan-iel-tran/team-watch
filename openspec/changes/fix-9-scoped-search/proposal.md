@@ -4,7 +4,7 @@
 - A `running` record whose process is gone is labelled Stuck, but between the engineer exiting and the next dispatch tick (`dispatch_every_minutes`) that is normal.
 
 ## What Changes
-- `sources::board` builds the issue, open PR and merged PR searches from the owner's in-scope repos (`repo:a repo:b ...`) instead of `user:<owner>`, still one `gh api graphql` call per owner. `fetch_github` reads the scope first and then queries the owners at the same time. An owner with no repo in scope is not queried.
+- `sources::board` builds the issue, open PR and merged PR searches from the owner's in-scope repos (one repo search qualifier per repo) instead of the whole owner, still one `gh api graphql` call per owner. `fetch_github` reads the scope first and then queries the owners at the same time. An owner with no repo in scope is not queried.
 - The same call carries a fourth alias, issues closed since yesterday (UTC). A failed or blocked record whose issue is in it is left out of Needs you and of `today.failed`.
 - A `running` record whose process is gone and whose run started less than `dispatch_every_minutes` ago is not Stuck: its job carries `flag` "finished, waiting for the next tick". Older, or with no start time or no config, it stays `Stuck (process_gone)`.
 
