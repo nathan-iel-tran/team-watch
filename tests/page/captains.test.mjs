@@ -74,6 +74,31 @@ for (const size of SIZES) {
       await context.close();
     });
 
+    it("lays the cards out as the strip needs for this width", async () => {
+      const { page, context } = await open(browser, snapshot("healthy").url, size);
+      const info = await page.$eval(".captains", (strip) => {
+        const tops = [...strip.querySelectorAll(".captain")].map((c) => Math.round(c.getBoundingClientRect().top));
+        return {
+          rows: new Set(tops).size,
+          scrolls: strip.scrollWidth > strip.clientWidth,
+          overflowX: getComputedStyle(strip).overflowX,
+          page: document.documentElement.scrollWidth,
+          height: strip.getBoundingClientRect().height,
+        };
+      });
+      if (size.width < 600) {
+        assert.equal(info.rows, 1, "one row on a phone");
+        assert.equal(info.scrolls, true, "the row scrolls sideways");
+        assert.equal(info.overflowX, "auto");
+        assert.ok(info.height < 130, `strip is ${info.height}px tall`);
+      } else {
+        assert.equal(info.rows, 1);
+        assert.equal(info.scrolls, false);
+      }
+      assert.ok(info.page <= size.width, `page is ${info.page}px wide`);
+      await context.close();
+    });
+
     it("paints the sheet and runs a steps() animation on an idle sprite", async () => {
       const { page, context } = await open(browser, snapshot("empty").url, size);
       const idle = await page.$$eval('.captain[data-state="idle"]', (e) => e.length);

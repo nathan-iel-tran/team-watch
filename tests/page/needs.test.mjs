@@ -103,6 +103,97 @@ describe("the Needs you count in the top bar and the tab title", () => {
   }
 });
 
+describe("Needs you first on a phone", () => {
+  const tops = (page) =>
+    page.evaluate(() => {
+      const top = (s) => document.querySelector(s).getBoundingClientRect().top;
+      return {
+        needs: top('[data-station="needs_you"]'),
+        strip: top(".captains"),
+        intake: top('[data-station="intake"]'),
+        dispatch: top('[data-station="dispatch"]'),
+        shipped: top('[data-station="shipped"]'),
+      };
+    });
+
+  it("draws Needs you above the strip and the stations at 390x844 when something waits", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    const at = await tops(page);
+    assert.ok(at.needs < at.strip, `needs at ${at.needs}, strip at ${at.strip}`);
+    assert.ok(at.needs < at.intake && at.needs < at.shipped, JSON.stringify(at));
+    assert.ok(at.needs + 100 < 844, `needs at ${at.needs}`);
+    await context.close();
+  });
+
+  it("moves Needs you in the page order too, so Tab reaches its jobs before the stations", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    const first = await page.$eval(".board", (b) => b.firstElementChild.dataset.station);
+    assert.equal(first, "needs_you");
+    await page.keyboard.press("Tab");
+    const stop = await page.evaluate(() => document.activeElement.closest("[data-station]")?.dataset.station);
+    assert.equal(stop, "needs_you");
+    await context.close();
+  });
+
+  it("keeps focus on a Needs you job when the page crosses 600px either way", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    await page.keyboard.press("Tab");
+    const job = await page.evaluate(() => document.activeElement.dataset.job);
+    assert.ok(job, "Tab should land on a job pill");
+    const held = () => page.evaluate(() => document.activeElement.dataset.job ?? null);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForFunction(() => document.querySelector(".board").firstElementChild.dataset.station !== "needs_you");
+    assert.equal(await held(), job);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.querySelector(".board").firstElementChild.dataset.station === "needs_you");
+    assert.equal(await held(), job);
+    await context.close();
+  });
+
+  it("puts Needs you back in the flow line when the page widens", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForFunction(() => document.querySelector(".board").firstElementChild.dataset.station !== "needs_you");
+    const at = await tops(page);
+    assert.ok(at.strip < at.intake && at.intake < at.needs, JSON.stringify(at));
+    await context.close();
+  });
+
+  it("draws an unknown Needs you with no jobs above the strip at 390x844", async () => {
+    const model = once("github-down");
+    model.stations.needs_you.jobs = [];
+    const fake = new Fake("manual", model);
+    const port = await fake.listen();
+    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, { width: 390, height: 844 });
+    try {
+      await page.waitForSelector('[data-conn="live"]');
+      assert.equal(await page.getAttribute('[data-station="needs_you"]', "data-state"), "unknown");
+      assert.equal(await page.$$eval('[data-station="needs_you"] [data-job]', (e) => e.length), 0);
+      assert.equal(await page.$eval(".board", (b) => b.firstElementChild.dataset.station), "needs_you");
+      const at = await tops(page);
+      assert.ok(at.needs < at.strip, JSON.stringify(at));
+    } finally {
+      await context.close();
+      await fake.stop();
+    }
+  });
+
+  it("leaves Needs you in the flow line when nothing waits", async () => {
+    const { page, context } = await open(browser, snapshot("empty").url, { width: 390, height: 844 });
+    const at = await tops(page);
+    assert.ok(at.strip < at.intake, JSON.stringify(at));
+    assert.ok(at.dispatch < at.needs, JSON.stringify(at));
+    await context.close();
+  });
+
+  it("keeps the desktop order when something waits", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 1440, height: 900 });
+    const at = await tops(page);
+    assert.ok(at.strip < at.intake && at.intake < at.needs, JSON.stringify(at));
+    await context.close();
+  });
+});
+
 describe("what a Needs you row says", () => {
   const { url } = snapshot("healthy");
 
@@ -139,11 +230,11 @@ describe("what a Needs you row says", () => {
     await context.close();
   });
 
-  it("clamps a long question in the row and keeps one line for a long title", async () => {
+  it("shows a long question whole in the row and keeps one line for a long title", async () => {
     const model = once("healthy");
     const first = model.stations.needs_you.jobs.find((j) => j.issue === 7);
     first.title = "T".repeat(300);
-    first.question = "Q".repeat(1200);
+    first.question = `${"Compare the two layouts and answer in the thread. ".repeat(12)}Then close the issue.`;
     const fake = new Fake("manual", model);
     const port = await fake.listen();
     const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, { width: 390, height: 844 });
@@ -153,10 +244,20 @@ describe("what a Needs you row says", () => {
         const need = pill.closest(".need");
         const height = (sel) => need.querySelector(sel).getBoundingClientRect().height;
         const line = Number.parseFloat(getComputedStyle(need.querySelector(".reason")).lineHeight);
-        return { title: height(".need-title"), reason: height(".reason"), line, wide: document.documentElement.scrollWidth };
+        const reason = need.querySelector(".reason");
+        return {
+          title: height(".need-title"),
+          reason: height(".reason"),
+          full: reason.scrollHeight,
+          clamp: getComputedStyle(reason).webkitLineClamp,
+          line,
+          wide: document.documentElement.scrollWidth,
+        };
       });
       assert.ok(sizes.title < sizes.line * 1.6 + 8, `title is ${sizes.title}px tall`);
-      assert.ok(sizes.reason <= sizes.line * 2 + 1, `reason is ${sizes.reason}px tall`);
+      assert.equal(sizes.clamp, "none");
+      assert.ok(sizes.reason > sizes.line * 3, `reason is ${sizes.reason}px tall`);
+      assert.ok(sizes.full <= sizes.reason + 1, `reason shows ${sizes.reason} of ${sizes.full}px`);
       assert.ok(sizes.wide <= 390, `page is ${sizes.wide}px wide`);
     } finally {
       await context.close();
@@ -330,7 +431,8 @@ describe("Esc and Enter in the filter box", () => {
   it("hand the next Tab to the job after the one that had focus when / was pressed", async () => {
     const busy = snapshot("busy").url;
     const { page, context } = await open(browser, busy, { width: 390, height: 844 });
-    for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+    const tabsPastScrollableStrip = 7;
+    for (let i = 0; i < tabsPastScrollableStrip; i++) await page.keyboard.press("Tab");
     const before = await focused(page);
     assert.match(before, /^job /);
     await page.keyboard.press("/");

@@ -268,7 +268,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .need { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; min-width: 0; }
 .need .need-title, .need .reason { max-width: 100%; font-size: 12px; line-height: 18px; color: var(--ink); }
 .need .need-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.need .reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.need .reason { overflow-wrap: anywhere; }
 .empty { font-size: 12px; color: var(--faint); }
 
 .ret-librarian { grid-column: 9 / 11; grid-row: 4 / 7; position: relative; }
@@ -313,6 +313,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   .foot-actions { margin-left: -8px; }
   .board { padding: 0 16px 16px; }
   .flow { display: flex; flex-direction: column; padding-top: 16px; }
+  .board > .needs { margin: 16px 0 0; }
+  .board > .needs::before { content: none; }
   .rail { display: none; }
   .station, .ret, .chief, .needs, .aux { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); grid-template-rows: auto auto; grid-column: auto; grid-row: auto; column-gap: 0; padding: 6px 0 14px; justify-items: stretch; }
   .station::before, .ret-handoff::before, .chief::before, .needs::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 2px; background: var(--line); }
@@ -342,9 +344,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   .strip { margin-top: 8px; }
 }
 
-.captains { --cell: 48px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding-top: 16px; }
-@media (min-width: 600px) {
-  .captains { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.captains { --cell: 48px; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; padding-top: 16px; }
+@media (max-width: 599.98px) {
+  .captains { grid-template-columns: repeat(8, 76px); overflow-x: auto; padding-bottom: 8px; scrollbar-width: thin; }
+  .captains-note { position: sticky; left: 0; width: calc(100vw - 32px); }
 }
 .captain { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; padding: 12px 4px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); }
 .captain[data-state="blocked"] { border-color: var(--line); }
