@@ -1,0 +1,15 @@
+name: PR template
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-template:
+    uses: nathan-iel-tran/.github/.github/workflows/pr-template-check.yml@b4799f9f5ed49bcbb91c136cb5c5df328645625e
+    with:
+      ref: b4799f9f5ed49bcbb91c136cb5c5df328645625e
+      runs_on: '"ubuntu-latest"'
