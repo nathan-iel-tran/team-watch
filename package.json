@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test \"tests/page/*.test.mjs\""
+    "test": "node --test \"tests/page/*.test.mjs\"",
+    "shots": "node tests/page/shots.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.66.1"

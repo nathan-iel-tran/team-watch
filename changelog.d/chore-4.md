@@ -1,0 +1,1 @@
+`.claude/team.json` passes `TEAM_WATCH_CHROME` to the engineer's checks, and `npm run shots -- <dir>` renders the healthy fixture at 390 px and desktop width into PNGs (default a `shots` folder inside `target`).
