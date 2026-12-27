@@ -210,6 +210,37 @@ fn expected_model(sources: &team_watch::collect::Sources) -> Value {
     serde_json::to_value(model::build(sources, &clock)).unwrap()
 }
 
+fn checkout_build() -> String {
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output();
+    match head {
+        Ok(out) if out.status.success() => String::from_utf8(out.stdout).unwrap().trim().to_owned(),
+        _ => "unknown (no git checkout)".to_owned(),
+    }
+}
+
+#[test]
+fn the_served_footer_names_the_commit_the_binary_was_built_from() {
+    let running = start();
+    let index = get(running.port, "/");
+    assert_eq!(index.status, 200);
+    let build = team_watch::page::BUILD;
+    assert!(build.starts_with(&checkout_build()), "{build}");
+    let footer = between(&index.body, "<footer", "</footer>");
+    assert!(
+        footer.contains(&format!("<span data-foot=\"build\">{build}</span>")),
+        "{footer}"
+    );
+}
+
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+    let start = text.find(from).unwrap();
+    let end = text[start..].find(to).unwrap() + start;
+    &text[start..end]
+}
+
 #[test]
 fn model_serves_the_built_model_as_json() {
     let run = start();

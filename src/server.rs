@@ -35,7 +35,7 @@ const SECURITY: [(&str, &str); 3] = [
     ("Cache-Control", "no-store"),
 ];
 
-use crate::page::{self, APP_CSS, APP_JS, ICON, INDEX};
+use crate::page::{self, APP_CSS, APP_JS, ICON};
 
 /// How the server builds models and bounds its clients.
 #[derive(Clone)]
@@ -523,7 +523,7 @@ impl Context {
             return Some(refusal);
         }
         Some(match request.path.as_str() {
-            "/" => Reply::new(200, "text/html; charset=utf-8", INDEX),
+            "/" => Reply::new(200, "text/html; charset=utf-8", page::index()),
             "/app.js" => Reply::new(200, "text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Reply::new(200, "text/css; charset=utf-8", APP_CSS),
             "/icon.svg" => Reply::new(200, "image/svg+xml", ICON),

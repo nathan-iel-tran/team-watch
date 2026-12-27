@@ -22,7 +22,7 @@ const LOCAL_EVERY: &str = "TEAM_WATCH_LOCAL_EVERY_MS";
 
 /// Live local web view of the do-no-work team.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("TEAM_WATCH_BUILD"), ")"))]
 struct Cli {
     /// Run every collector once, print the model as JSON, exit 0, or 1 when a source failed.
     #[arg(long, conflicts_with = "snapshot")]
