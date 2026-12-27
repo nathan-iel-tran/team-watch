@@ -159,6 +159,25 @@ describe("Needs you first on a phone", () => {
     await context.close();
   });
 
+  it("draws an unknown Needs you with no jobs above the strip at 390x844", async () => {
+    const model = once("github-down");
+    model.stations.needs_you.jobs = [];
+    const fake = new Fake("manual", model);
+    const port = await fake.listen();
+    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, { width: 390, height: 844 });
+    try {
+      await page.waitForSelector('[data-conn="live"]');
+      assert.equal(await page.getAttribute('[data-station="needs_you"]', "data-state"), "unknown");
+      assert.equal(await page.$$eval('[data-station="needs_you"] [data-job]', (e) => e.length), 0);
+      assert.equal(await page.$eval(".board", (b) => b.firstElementChild.dataset.station), "needs_you");
+      const at = await tops(page);
+      assert.ok(at.needs < at.strip, JSON.stringify(at));
+    } finally {
+      await context.close();
+      await fake.stop();
+    }
+  });
+
   it("leaves Needs you in the flow line when nothing waits", async () => {
     const { page, context } = await open(browser, snapshot("empty").url, { width: 390, height: 844 });
     const at = await tops(page);
@@ -412,8 +431,8 @@ describe("Esc and Enter in the filter box", () => {
   it("hand the next Tab to the job after the one that had focus when / was pressed", async () => {
     const busy = snapshot("busy").url;
     const { page, context } = await open(browser, busy, { width: 390, height: 844 });
-    // 7 Tabs: the scrollable captains strip is itself a tab stop
-    for (let i = 0; i < 7; i++) await page.keyboard.press("Tab");
+    const tabsPastScrollableStrip = 7;
+    for (let i = 0; i < tabsPastScrollableStrip; i++) await page.keyboard.press("Tab");
     const before = await focused(page);
     assert.match(before, /^job /);
     await page.keyboard.press("/");
