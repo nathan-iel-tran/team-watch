@@ -1,0 +1,9 @@
+{
+  "checks": [
+    {"name": "test", "run": "cargo test", "timeout": 1200},
+    {"name": "clippy", "run": "cargo clippy --all-targets -- -D warnings", "timeout": 1200},
+    {"name": "fmt", "run": "cargo fmt --check"},
+    {"name": "openspec", "run": "openspec validate --all --strict"}
+  ],
+  "allow": ["Bash(cargo build:*)", "Bash(cargo check:*)"]
+}
