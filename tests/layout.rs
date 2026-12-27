@@ -49,6 +49,42 @@ fn every_test_file_is_compiled() {
     );
 }
 
+fn section(manifest: &str, name: &str) -> Vec<String> {
+    let header = format!("[{name}]");
+    manifest
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != header)
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_dev_profile_keeps_line_tables_only_debuginfo() {
+    let manifest = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    let dev = section(&manifest, "profile.dev");
+    assert!(
+        dev.iter()
+            .any(|line| line == "debug = \"line-tables-only\""),
+        "[profile.dev] must set debug = \"line-tables-only\" (perf-22): {dev:?}"
+    );
+    let overrides: Vec<&str> = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.starts_with("[profile.test")
+                || line.starts_with("[profile.dev.package")
+                || line.starts_with("[profile.dev.build-override")
+        })
+        .collect();
+    assert!(
+        overrides.is_empty(),
+        "these profile tables can undo perf-22's debuginfo setting: {overrides:?}"
+    );
+}
+
 #[test]
 fn every_declaration_has_a_file() {
     let tests = root().join("tests");
