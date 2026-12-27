@@ -43,11 +43,12 @@ context: |
     - cargo test
     - cargo clippy --all-targets -- -D warnings
     - cargo fmt --check
+    - openspec validate --all --strict
 
   Conventions:
     - Commits: [type-N] type: description. Branch + PR always; never push main.
     - IDs are type-N, N the next free number for that type across CHANGELOG.md and changelog.d/.
-    - Changelog entries are one-line fragments changelog.d/<type-N>.md; PRs never edit CHANGELOG.md.
+    - Changelog entries are one-line fragments changelog.d/<type-N>.md; only the release fold edits CHANGELOG.md.
     - No comments except public API doc comments and constraints forced by something we cannot change.
     - Never swallow errors: a failed source shows as `?` with its reason, never as empty.
     - Design: design/refs/flow-line.html (direction B); tokens in the

@@ -1,6 +1,6 @@
 # Changelog fragments
 
-A PR never edits `CHANGELOG.md`. Each change adds one file, `changelog.d/<type-N>.md`, where `<type-N>` is the change ID (`feat-36`, `fix-9`, `perf-24`, `chore-3`).
+A PR never edits `CHANGELOG.md` (only the release fold does). Each change adds one file, `changelog.d/<type-N>.md`, where `<type-N>` is the change ID (`feat-36`, `fix-9`, `perf-24`, `chore-3`).
 
 - The file holds exactly one non-empty markdown line: the description, without the ID.
 - `<type>` is lower-case letters, `<N>` is the next free number for that type across `CHANGELOG.md` and the files here. Check open branches and worktrees named `<type-N>-<slug>` too; a branch name reserves its ID. Existing IDs are mixed and are never renumbered.
