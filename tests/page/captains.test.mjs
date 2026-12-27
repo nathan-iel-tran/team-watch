@@ -52,18 +52,19 @@ for (const size of SIZES) {
       );
       const names = (await cards(page)).map((c) => c.name);
       assert.deepEqual(names, ["Chief", "Eng", "Designer", "Reviewer", "Security", "Mechanic", "Librarian", "Miner"]);
-      const box = await page.evaluate(() => {
+      const flowSelector = size.width < 600 ? '[data-station="intake"]' : ".flow";
+      const box = await page.evaluate((flowSelector) => {
         const rect = (s) => document.querySelector(s).getBoundingClientRect().toJSON();
         const board = document.querySelector(".board");
         const pad = getComputedStyle(board);
         return {
           strip: rect(".captains"),
-          flow: rect(".flow"),
+          flow: rect(flowSelector),
           board: rect(".board"),
           left: parseFloat(pad.paddingLeft) + parseFloat(pad.borderLeftWidth),
           inner: board.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight),
         };
-      });
+      }, flowSelector);
       assert.ok(box.strip.bottom <= box.flow.top + 0.5, "the strip is above the flow line");
       assert.equal(box.flow.left, box.board.left + box.left);
       assert.equal(box.flow.width, box.inner);
@@ -71,6 +72,31 @@ for (const size of SIZES) {
       assert.deepEqual(await violations(), []);
       assert.deepEqual(problems, []);
       assert.equal(await page.$$eval("[style]", (e) => e.length), 0);
+      await context.close();
+    });
+
+    it("lays the cards out as the strip needs for this width", async () => {
+      const { page, context } = await open(browser, snapshot("healthy").url, size);
+      const info = await page.$eval(".captains", (strip) => {
+        const tops = [...strip.querySelectorAll(".captain")].map((c) => Math.round(c.getBoundingClientRect().top));
+        return {
+          rows: new Set(tops).size,
+          scrolls: strip.scrollWidth > strip.clientWidth,
+          overflowX: getComputedStyle(strip).overflowX,
+          page: document.documentElement.scrollWidth,
+          height: strip.getBoundingClientRect().height,
+        };
+      });
+      if (size.width < 600) {
+        assert.equal(info.rows, 1, "one row on a phone");
+        assert.equal(info.scrolls, true, "the row scrolls sideways");
+        assert.equal(info.overflowX, "auto");
+        assert.ok(info.height < 130, `strip is ${info.height}px tall`);
+      } else {
+        assert.equal(info.rows, 1);
+        assert.equal(info.scrolls, false);
+      }
+      assert.ok(info.page <= size.width, `page is ${info.page}px wide`);
       await context.close();
     });
 

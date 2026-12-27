@@ -103,6 +103,44 @@ describe("the Needs you count in the top bar and the tab title", () => {
   }
 });
 
+describe("Needs you first on a phone", () => {
+  const tops = (page) =>
+    page.evaluate(() => {
+      const top = (s) => document.querySelector(s).getBoundingClientRect().top;
+      return {
+        needs: top('[data-station="needs_you"]'),
+        strip: top(".captains"),
+        intake: top('[data-station="intake"]'),
+        dispatch: top('[data-station="dispatch"]'),
+        shipped: top('[data-station="shipped"]'),
+      };
+    });
+
+  it("draws Needs you above the strip and the stations at 390x844 when something waits", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
+    const at = await tops(page);
+    assert.ok(at.needs < at.strip, `needs at ${at.needs}, strip at ${at.strip}`);
+    assert.ok(at.needs < at.intake && at.needs < at.shipped, JSON.stringify(at));
+    assert.ok(at.needs + 100 < 844, `needs at ${at.needs}`);
+    await context.close();
+  });
+
+  it("leaves Needs you in the flow line when nothing waits", async () => {
+    const { page, context } = await open(browser, snapshot("empty").url, { width: 390, height: 844 });
+    const at = await tops(page);
+    assert.ok(at.strip < at.intake, JSON.stringify(at));
+    assert.ok(at.dispatch < at.needs, JSON.stringify(at));
+    await context.close();
+  });
+
+  it("keeps the desktop order when something waits", async () => {
+    const { page, context } = await open(browser, snapshot("healthy").url, { width: 1440, height: 900 });
+    const at = await tops(page);
+    assert.ok(at.strip < at.intake && at.intake < at.needs, JSON.stringify(at));
+    await context.close();
+  });
+});
+
 describe("what a Needs you row says", () => {
   const { url } = snapshot("healthy");
 
@@ -139,11 +177,11 @@ describe("what a Needs you row says", () => {
     await context.close();
   });
 
-  it("clamps a long question in the row and keeps one line for a long title", async () => {
+  it("shows a long question whole in the row and keeps one line for a long title", async () => {
     const model = once("healthy");
     const first = model.stations.needs_you.jobs.find((j) => j.issue === 7);
     first.title = "T".repeat(300);
-    first.question = "Q".repeat(1200);
+    first.question = `${"Compare the two layouts and answer in the thread. ".repeat(12)}Then close the issue.`;
     const fake = new Fake("manual", model);
     const port = await fake.listen();
     const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, { width: 390, height: 844 });
@@ -153,10 +191,20 @@ describe("what a Needs you row says", () => {
         const need = pill.closest(".need");
         const height = (sel) => need.querySelector(sel).getBoundingClientRect().height;
         const line = Number.parseFloat(getComputedStyle(need.querySelector(".reason")).lineHeight);
-        return { title: height(".need-title"), reason: height(".reason"), line, wide: document.documentElement.scrollWidth };
+        const reason = need.querySelector(".reason");
+        return {
+          title: height(".need-title"),
+          reason: height(".reason"),
+          full: reason.scrollHeight,
+          clamp: getComputedStyle(reason).webkitLineClamp,
+          line,
+          wide: document.documentElement.scrollWidth,
+        };
       });
       assert.ok(sizes.title < sizes.line * 1.6 + 8, `title is ${sizes.title}px tall`);
-      assert.ok(sizes.reason <= sizes.line * 2 + 1, `reason is ${sizes.reason}px tall`);
+      assert.equal(sizes.clamp, "none");
+      assert.ok(sizes.reason > sizes.line * 3, `reason is ${sizes.reason}px tall`);
+      assert.ok(sizes.full <= sizes.reason + 1, `reason shows ${sizes.reason} of ${sizes.full}px`);
       assert.ok(sizes.wide <= 390, `page is ${sizes.wide}px wide`);
     } finally {
       await context.close();
@@ -330,7 +378,7 @@ describe("Esc and Enter in the filter box", () => {
   it("hand the next Tab to the job after the one that had focus when / was pressed", async () => {
     const busy = snapshot("busy").url;
     const { page, context } = await open(browser, busy, { width: 390, height: 844 });
-    for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+    for (let i = 0; i < 7; i++) await page.keyboard.press("Tab");
     const before = await focused(page);
     assert.match(before, /^job /);
     await page.keyboard.press("/");

@@ -1,0 +1,9 @@
+## 1. Tests
+- [x] 1.1 Page tests first (`tests/page/needs.test.mjs`, `tests/page/captains.test.mjs`): at 390x844 Needs you is above the strip when its count is above 0 and in the flow line when 0; the strip is one scrollable row; the reason is not clamped; desktop order unchanged
+
+## 2. Page
+- [x] 2.1 `assets/app.css`: phone order, one-row strip, unclamped reason
+
+## 3. Docs and gates
+- [x] 3.1 Screenshots at 390 px and desktop, before and after (`docs/screenshots/feat-36/`)
+- [x] 3.2 `changelog.d/feat-36.md`; `openspec validate --all --strict`; `npm test`
