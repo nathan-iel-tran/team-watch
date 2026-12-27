@@ -9,7 +9,7 @@
 ## Non-goals
 - A "finished, waiting for the next tick" label for a gone process: `team-status --json` has no exit time for a `running` record, so it cannot be told from a crash. Left as `Stuck (process_gone)`; its own issue.
 - No paging. A scope with so many repos that the search query is too long fails the owner's board with GitHub's reason.
-- No page change: the engineer card still reads `process gone`; the new label is in the job's `flag` field.
+- No page change.
 
 ## Impact
 - `src/sources.rs`, `src/collect.rs`, `src/model.rs`, tests. `Board` gains `closed`.
