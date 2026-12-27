@@ -99,7 +99,7 @@ The `.html` files next to the SVGs are the editable sources, drawn with the diag
 - `cargo test`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo fmt --check`
-- `openspec validate feat-1-factory-view --strict`
+- `openspec validate --all --strict`
 - `bash scripts/public-safety-scan.sh`
 - `npm ci`, once, then `npm test` for the page tests
 - `TEAM_WATCH_CHROME=/path/to/chrome npm test` to use a specific Chrome or Chromium binary

@@ -85,6 +85,64 @@ fn the_dev_profile_keeps_line_tables_only_debuginfo() {
     );
 }
 
+fn fragment_problem(name: &str, body: &str) -> Option<String> {
+    let misnamed = || Some(format!("{name}: not named <type>-<N>.md"));
+    let Some(id) = name.strip_suffix(".md") else {
+        return misnamed();
+    };
+    let Some((kind, number)) = id.split_once('-') else {
+        return misnamed();
+    };
+    let well_named = !kind.is_empty()
+        && kind.bytes().all(|b| b.is_ascii_lowercase())
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit());
+    if !well_named {
+        return misnamed();
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    if lines.len() != 1 || lines[0].trim().is_empty() {
+        return Some(format!("{name}: must hold exactly one non-empty line"));
+    }
+    if lines[0].trim_start().starts_with(id) {
+        return Some(format!("{name}: the line must not start with its ID"));
+    }
+    None
+}
+
+#[test]
+fn fragment_rules_reject_bad_fragments() {
+    assert_eq!(fragment_problem("fix-1.md", "Does a thing.\n"), None);
+    assert!(fragment_problem("fix.md", "x\n").is_some());
+    assert!(fragment_problem("Fix-1.md", "x\n").is_some());
+    assert!(fragment_problem("fix-1.txt", "x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "").is_some());
+    assert!(fragment_problem("fix-1.md", "  \n").is_some());
+    assert!(fragment_problem("fix-1.md", "a\nb\n").is_some());
+    assert!(fragment_problem("fix-1.md", "fix-1: does a thing\n").is_some());
+}
+
+#[test]
+fn every_changelog_fragment_follows_the_convention() {
+    let dir = root().join("changelog.d");
+    let mut problems = Vec::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if name == "README.md" {
+            continue;
+        }
+        let body = fs::read_to_string(&path).unwrap();
+        if let Some(problem) = fragment_problem(&name, &body) {
+            problems.push(problem);
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "changelog.d fragments must follow changelog.d/README.md: {problems:?}"
+    );
+}
+
 #[test]
 fn every_declaration_has_a_file() {
     let tests = root().join("tests");
