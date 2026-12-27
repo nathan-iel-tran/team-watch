@@ -7,11 +7,12 @@ struct Job {
     name: String,
     timeout: Option<String>,
     lines: Vec<String>,
+    uses: Option<String>,
 }
 
 impl Job {
     fn calls_a_workflow(&self) -> bool {
-        self.lines.iter().any(|line| line.starts_with("uses: "))
+        self.uses.is_some()
     }
 
     fn timeout_problem(&self) -> Option<String> {
@@ -84,6 +85,7 @@ fn jobs(workflow: &str) -> Result<Vec<Job>, String> {
                 name: name.to_string(),
                 timeout: None,
                 lines: Vec::new(),
+                uses: None,
             });
             key_indent = None;
             continue;
@@ -93,6 +95,9 @@ fn jobs(workflow: &str) -> Result<Vec<Job>, String> {
         if indent == *key_indent.get_or_insert(indent) {
             if let Some(value) = text.strip_prefix("timeout-minutes:") {
                 job.timeout = Some(code(value).trim().to_string());
+            }
+            if let Some(value) = text.strip_prefix("uses:") {
+                job.uses = Some(code(value).trim().to_string());
             }
         }
     }
@@ -255,7 +260,7 @@ fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
 
 #[test]
 fn a_job_that_calls_a_workflow_needs_no_timeout_but_a_step_that_uses_an_action_does() {
-    let workflow = "jobs:\n  call:\n    uses: o/r/.github/workflows/w.yml@abc\n  test:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n";
+    let workflow = "jobs:\n  call:\n    uses: o/r/.github/workflows/w.yml@abc\n  test:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n  lint:\n    runs-on: x\n    steps:\n      - name: Checkout\n        uses: actions/checkout@v4\n";
     let found = jobs(workflow).unwrap();
     let calling: Vec<&str> = found
         .iter()
@@ -265,21 +270,19 @@ fn a_job_that_calls_a_workflow_needs_no_timeout_but_a_step_that_uses_an_action_d
     assert_eq!(calling, ["call"]);
 }
 
-fn pr_template_job(text: &str) -> Vec<String> {
+fn pr_template_job(text: &str) -> Job {
     let found = jobs(text).unwrap();
     assert_eq!(found.len(), 1, "one job expected");
-    found.into_iter().next().unwrap().lines
+    found.into_iter().next().unwrap()
 }
 
 #[test]
 fn the_pr_template_check_runs_the_pinned_fleet_workflow_on_a_hosted_runner() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/pr-template.yml");
     let text = fs::read_to_string(&path).expect("no pr-template.yml workflow");
-    let lines = pr_template_job(&text);
-    let uses = lines
-        .iter()
-        .find_map(|line| line.strip_prefix("uses: "))
-        .expect("job does not call a workflow");
+    let job = pr_template_job(&text);
+    let lines = job.lines;
+    let uses = job.uses.as_deref().expect("job does not call a workflow");
     let (target, sha) = uses.split_once('@').expect("uses is not pinned");
     assert_eq!(
         target,
