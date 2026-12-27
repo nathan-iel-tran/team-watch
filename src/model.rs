@@ -504,20 +504,6 @@ struct Timing {
     elapsed: Option<i64>,
     alive: bool,
     max_run_minutes: Option<u32>,
-    tick_minutes: Option<u32>,
-}
-
-const WAITING_FOR_TICK: &str = "finished, waiting for the next tick";
-
-fn waiting_for_tick(at: Where, timing: &Timing) -> bool {
-    let Some(tick) = timing.tick_minutes else {
-        return false;
-    };
-    at == Where::Engineers
-        && !timing.alive
-        && timing
-            .elapsed
-            .is_some_and(|elapsed| elapsed < i64::from(tick) * 60)
 }
 
 fn stuck_of(at: Where, job: &Job, timing: &Timing) -> Option<Stuck> {
@@ -760,7 +746,6 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     let mut keys: BTreeSet<(String, u64)> = latest.keys().cloned().collect();
     keys.extend(view.issues.keys().cloned());
     let max_run_minutes = config.as_ref().ok().map(|c| c.max_run_minutes);
-    let tick_minutes = config.as_ref().ok().map(|c| c.dispatch_every_minutes);
     let mut buckets: [Vec<Entry>; PLACES] = Default::default();
     let mut candidates = Candidates::default();
     if records_gap.is_none() {
@@ -811,19 +796,17 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
                     &mut warnings,
                 )
             });
-            let timing = Timing {
-                started,
-                ended,
-                elapsed,
-                alive,
-                max_run_minutes,
-                tick_minutes,
-            };
-            if waiting_for_tick(at, &timing) {
-                job.flag = Some(WAITING_FOR_TICK);
-            } else {
-                job.stuck = stuck_of(at, &job, &timing);
-            }
+            job.stuck = stuck_of(
+                at,
+                &job,
+                &Timing {
+                    started,
+                    ended,
+                    elapsed,
+                    alive,
+                    max_run_minutes,
+                },
+            );
             buckets[at as usize].push(Entry {
                 key: (order.is_none(), order, key.clone(), number),
                 job,

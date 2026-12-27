@@ -126,35 +126,18 @@ fn a_failed_record_whose_issue_is_closed_is_not_in_needs_you() {
     assert_eq!(after.today.failed, Some(1));
 }
 
-fn gone(started: &str) -> Model {
-    build(&world(
+#[test]
+fn a_long_run_whose_process_just_exited_is_stuck_process_gone() {
+    let m = build(&world(
         vec![record(
             "app",
             1,
             "running",
-            json!({"started": started, "alive": false}),
+            json!({"started": "2026-12-16T20:00:00Z", "alive": false}),
         )],
         board(vec![], vec![], vec![]),
-    ))
-}
-
-const WAITING: &str = "finished, waiting for the next tick";
-
-#[test]
-fn a_gone_process_younger_than_one_tick_is_waiting_not_stuck() {
-    let m = gone("2026-12-16T20:55:00Z");
-    assert!(stuck_kinds(&m).is_empty());
-    assert_eq!(m.header.stuck, Some(0));
-    let job = m.stations.engineers.slots[0].job.as_ref().unwrap();
-    assert_eq!(job.flag, Some(WAITING));
-    assert_eq!(m.stations.engineers.slots[0].alive, Some(false));
-}
-
-#[test]
-fn a_gone_process_older_than_one_tick_is_stuck() {
-    let m = gone("2026-12-16T20:49:00Z");
+    ));
     assert_eq!(stuck_kinds(&m)[0].1, "process_gone");
-    assert_eq!(m.header.stuck, Some(1));
     let job = m.stations.engineers.slots[0].job.as_ref().unwrap();
     assert_eq!(job.flag, None);
 }

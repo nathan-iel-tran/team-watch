@@ -419,18 +419,11 @@ struct Nodes<T> {
     nodes: Vec<T>,
 }
 
-impl<T> Default for Nodes<T> {
-    fn default() -> Self {
-        Self { nodes: Vec::new() }
-    }
-}
-
 #[derive(Deserialize)]
 struct Data {
     issues: Nodes<BoardIssue>,
     open_prs: Nodes<BoardPr>,
     merged: Nodes<MergedPr>,
-    #[serde(default)]
     closed: Nodes<ClosedIssue>,
 }
 

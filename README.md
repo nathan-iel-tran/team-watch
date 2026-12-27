@@ -37,7 +37,7 @@ Environment: `BROWSER` names the program that opens the page (the program only, 
 ## Needs you and stuck work
 The top bar leads with `Needs you <n>` (`≥n ?` when GitHub is down), the tab title reads `(<n>) team-watch` while anything waits, and each Needs you row shows the issue title and the engineer's own question from its run record (else the record's reason). Needs you never hides a row behind `+n`.
 
-A job is marked `Stuck`, in full ink and never vermillion, with its age, when its engineer process is gone and the run started more than `dispatch_every_minutes` ago (default 10; a younger one has the flag `finished, waiting for the next tick`), when a run is older than `max_run_minutes` from `config.json` (default 90), or when its PR at review has failed checks. The bar shows `Stuck <n>` while any job is.
+A job is marked `Stuck`, in full ink and never vermillion, with its age, when its engineer process is gone, when a run is older than `max_run_minutes` from `config.json` (default 90), or when its PR at review has failed checks. The bar shows `Stuck <n>` while any job is.
 
 ## Keys
 - `←` `→` `↑` `↓`: move the selection along the loop, jobs in loop order; a click selects too.

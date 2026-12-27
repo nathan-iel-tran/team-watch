@@ -1,1 +1,1 @@
-The GitHub searches name the in-scope repos instead of the whole owner (so `header.truncated` is no longer always true), a failed or blocked record whose issue is closed leaves Needs you, and a dead engineer process younger than one dispatch tick reads "finished, waiting for the next tick" instead of Stuck.
+The GitHub searches name the in-scope repos instead of the whole owner (so `header.truncated` is no longer always true), and a failed or blocked record whose issue is closed leaves Needs you.

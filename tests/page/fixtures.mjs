@@ -51,7 +51,7 @@ const nextTick = (over = {}) =>
 
 function board(issues, openPrs = [], merged = []) {
   return JSON.stringify({
-    data: { issues: { nodes: issues }, open_prs: { nodes: openPrs }, merged: { nodes: merged } },
+    data: { issues: { nodes: issues }, open_prs: { nodes: openPrs }, merged: { nodes: merged }, closed: { nodes: [] } },
   });
 }
 
@@ -279,7 +279,7 @@ export function sources(name, { sprites } = {}) {
     join(bin, "gh"),
     s.ghFails
       ? "echo 'HTTP 502: bad gateway' >&2\nexit 1"
-      : `case "$*" in *user:example-org*) cat ${bin}/org.json;; *) cat ${bin}/owner.json;; esac`,
+      : `case "$*" in *repo:example-org/*) cat ${bin}/org.json;; *) cat ${bin}/owner.json;; esac`,
   );
   writeFileSync(
     join(config, "config.json"),
