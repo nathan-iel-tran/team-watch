@@ -6,4 +6,4 @@
 
 ## 3. Docs and gates
 - [x] 3.1 Screenshots at 390 px and desktop, before and after (`docs/screenshots/feat-36/`)
-- [x] 3.2 `changelog.d/feat-36.md`; `openspec validate --all --strict`; `npm test`
+- [x] 3.2 the feat-36 changelog fragment; `openspec validate --all --strict`; `npm test`

@@ -138,6 +138,7 @@ describe("Needs you first on a phone", () => {
   it("puts Needs you back in the flow line when the page widens", async () => {
     const { page, context } = await open(browser, snapshot("healthy").url, { width: 390, height: 844 });
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForFunction(() => document.querySelector(".board").firstElementChild.dataset.station !== "needs_you");
     const at = await tops(page);
     assert.ok(at.strip < at.intake && at.intake < at.needs, JSON.stringify(at));
     await context.close();
