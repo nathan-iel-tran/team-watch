@@ -8,6 +8,9 @@
 - The macOS leg is trialled on `macos-26` (Apple silicon), then `macos-15` if that never starts. Queue time per image is measured as job `startedAt` minus run `createdAt`. If neither starts within 15 minutes, the leg returns to `macos-26-intel` and the queue result is recorded in the PR and CHANGELOG.
 - `tests/workflows.rs` fails if the powershell filter is missing from the macOS leg or present on another leg.
 
+## Result
+- `macos-26` and `macos-15` each got no runner within 15 minutes on one run, so the leg stays on `macos-26-intel`; the `powershell::` filter stays.
+
 ## Non-goals
 - No self-hosted runner in this public repo.
 - No test is deleted or weakened; the same tests still run on ubuntu and windows.
