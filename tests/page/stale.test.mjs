@@ -80,6 +80,28 @@ describe("last good jobs while GitHub is failing", () => {
     });
   });
 
+  it("counts live jobs only in the station heads and the footer", async () => {
+    const model = staleModel();
+    const live = model.stations.needs_you.jobs.filter((j) => !j.stale_since).length;
+    await served(model, async (page) => {
+      assert.equal(await page.textContent('[data-station="needs_you"] .head .count'), `≥${live}`);
+      assert.equal(await page.$('[data-station="intake"] .head .count'), null);
+      assert.match(await page.textContent('[data-foot="needs"] .lead'), new RegExp(`^Needs you ≥${live} \\?$`));
+    });
+  });
+
+  it("does not let stale jobs drive the captains or the escalated path", async () => {
+    const model = staleModel();
+    model.stations.needs_you.jobs = model.stations.needs_you.jobs.filter((j) => j.stale_since);
+    model.stations.chief_answer.jobs = [];
+    model.today.answered = 0;
+    await served(model, async (page) => {
+      assert.equal(await page.$('.captain[data-state="blocked"]'), null);
+      assert.equal(await page.getAttribute('.captain[data-role="chief"]', "data-state"), "idle");
+      assert.equal(await page.getAttribute('[data-return="escalated"]', "data-occupied"), "false");
+    });
+  });
+
   it("reads ≥0 ? when only stale jobs are held", async () => {
     const model = staleModel();
     model.stations.needs_you.jobs = model.stations.needs_you.jobs.filter((j) => j.stale_since);

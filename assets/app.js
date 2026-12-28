@@ -314,7 +314,7 @@
     $(".jobs", section).replaceChildren(...nodes);
     section.dataset.hot = String(list.length > 0 || st.state !== "ok");
     placeNeeds();
-    return list.length > 0;
+    return liveCount(list) > 0;
   }
 
   const PHONE = window.matchMedia("(max-width: 599.98px)");
@@ -479,6 +479,7 @@
     const { stations, today } = model;
     const facts = new Map(ROLES.map((role) => [role, { jobs: 0, blocked: false, done: false, unknown: [] }]));
     const hold = (role, job, blocked) => {
+      if (job.stale_since) return;
       const fact = facts.get(role);
       fact.jobs += 1;
       if (blocked || job.stuck) fact.blocked = true;
