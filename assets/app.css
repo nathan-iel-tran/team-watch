@@ -225,6 +225,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .card .who { display: flex; align-items: center; gap: 6px; min-width: 0; font-family: var(--mono); }
 .card .ref { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .run { min-width: 0; color: var(--sec); overflow-wrap: anywhere; }
+.card[data-stuck] { flex-wrap: nowrap; min-width: 0; max-width: 100%; }
+.card[data-stuck] .who { flex: 0 1 auto; }
+.card[data-stuck] .run { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 .stuck-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--ink); border-radius: 4px; font-size: 12px; font-weight: 600; line-height: 16px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); }
 .stuck-text, .caption.stuck { font-size: 12px; font-weight: 600; color: var(--ink); }
 .card[data-stuck]:not([data-dim="true"]) { border-color: var(--ink); }
