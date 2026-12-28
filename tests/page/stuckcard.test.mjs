@@ -18,6 +18,28 @@ const SIZES = [
   { width: 1280, height: 800 },
 ];
 
+describe("the title of a Stuck card's text", () => {
+  it("follows the clock", async () => {
+    const fake = new Fake("manual", once("stuck"));
+    const port = await fake.listen();
+    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, { fakeClock: true });
+    try {
+      await page.waitForSelector('[data-conn="live"]');
+      const run = '.card[data-stuck="overrun"] .run';
+      const read = () => page.$eval(run, (e) => ({ title: e.title, text: e.textContent }));
+      const first = await read();
+      assert.equal(first.title, first.text);
+      await page.clock.fastForward(120000);
+      const later = await read();
+      assert.notEqual(later.text, first.text);
+      assert.equal(later.title, later.text);
+    } finally {
+      await context.close();
+      await fake.stop();
+    }
+  });
+});
+
 for (const size of SIZES) {
   describe(`a Stuck card with long text at ${size.width}x${size.height}`, () => {
     it("stays on one line, cut with an ellipsis, with the full text in its title", async () => {
