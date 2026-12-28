@@ -7,5 +7,5 @@
 - [x] 2.2 `assets/app.js`: draw `stale_since`
 
 ## 3. Docs and gates
-- [x] 3.1 `changelog.d/feat-38.md`
+- [x] 3.1 The feat-38 changelog fragment
 - [x] 3.2 `openspec validate --all --strict`, `cargo test`, clippy, fmt, `npm test`
