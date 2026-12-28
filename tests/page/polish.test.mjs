@@ -257,4 +257,27 @@ describe("an unknown's cause comes from the model and its reason shows once", ()
       assert.equal(count(await pageText(page), "no timer installed"), 1);
     });
   });
+
+  it("keeps the reason out of every attribute too, not only the text", async () => {
+    const model = once("github-down");
+    const reason = model.sources.github.error;
+    await served(model, SIZES[1], async (page) => {
+      const held = await page.$$eval("[title], [aria-label]", (all) =>
+        all.flatMap((e) => [e.getAttribute("title"), e.getAttribute("aria-label")]).filter(Boolean),
+      );
+      assert.ok(held.length > 0);
+      assert.deepEqual(held.filter((v) => v.includes("HTTP 502")), []);
+      assert.equal(count(await pageText(page), reason), 1);
+    });
+  });
+
+  it("points the Librarian and Miner rows to the banner when the schedule failed", async () => {
+    const model = once("schedule-down");
+    assert.equal(model.up_next.librarian.cause, "schedule");
+    assert.equal(model.up_next.miner.cause, "schedule");
+    await served(model, SIZES[1], async (page) => {
+      const rows = await page.$$eval("#panel .facts dd", (all) => all.map((d) => d.textContent));
+      assert.deepEqual(rows.slice(0, 2), ["? Schedule failed, reason at the top", "? Schedule failed, reason at the top"]);
+    });
+  });
 });

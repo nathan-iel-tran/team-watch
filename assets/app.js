@@ -237,9 +237,9 @@
   function markUnknown(head, st, count) {
     if (st.state === "ok") return;
     const mark = el("span", "unknown-mark", "?");
-    mark.title = st.error ?? "unknown";
+    mark.title = "unknown, reason at the top";
     mark.setAttribute("role", "img");
-    mark.setAttribute("aria-label", `unknown: ${st.error ?? "no reason given"}`);
+    mark.setAttribute("aria-label", "unknown, reason at the top");
     head.append(mark);
     if (count > 0) head.append(el("span", "count", `≥${count}`));
   }
@@ -495,7 +495,7 @@
     const feed = (roles, name) => {
       const st = stations[name];
       if (st.state === "ok") return;
-      for (const role of roles) facts.get(role).unknown.push(`${STATION_LABELS[name] ?? name}: ${st.error ?? "unknown"}`);
+      for (const role of roles) facts.get(role).unknown.push(`${STATION_LABELS[name] ?? name}: reason at the top`);
     };
     const makers = ["eng", "designer", "security", "mechanic"];
     for (const job of stations.intake.jobs) hold("chief", job, false);
@@ -516,7 +516,7 @@
     for (const name of ["librarian", "miner"]) {
       const report = stations[name];
       const fact = facts.get(name);
-      if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: ${report.error ?? "unknown"}`);
+      if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: reason at the top`);
       else if (report.today) fact.done = true;
     }
     return facts;

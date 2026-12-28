@@ -199,9 +199,9 @@ describe("GitHub down snapshot", () => {
     await context.close();
   });
 
-  it("gives each unknown mark an accessible name carrying the reason", async () => {
+  it("gives each unknown mark an accessible name pointing to the reason", async () => {
     const { page, context } = await open(browser, url);
-    const marks = page.getByRole("img", { name: /^unknown: .*HTTP 502/ });
+    const marks = page.getByRole("img", { name: /^unknown, reason at the top$/ });
     assert.equal(await marks.count(), 5);
     await context.close();
   });
