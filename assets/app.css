@@ -280,7 +280,6 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 .panel-title { font-size: 12px; font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sec); }
 .panel-sub { font-size: 12px; font-weight: 500; }
-.big { margin: 0; font-size: 28px; line-height: 1.1; }
 .panel .caption { text-align: left; }
 .queue-note { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px; color: var(--ink); }
 .queue-note.bad { border-color: var(--shu); background: var(--shu-tint); }

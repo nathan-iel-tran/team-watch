@@ -19,16 +19,16 @@ const SIZES = [
 
 for (const size of SIZES) {
   describe(`the Up next panel at ${size.width}x${size.height}`, () => {
-    it("healthy: leads with the countdown, the claims in order and the next runs", async () => {
+    it("healthy: leads with the slots, the claims in order and the next runs", async () => {
       const { page, context } = await open(browser, snapshot("healthy").url, size);
       const text = await panel(page);
       assert.match(text, /Up next/);
-      assert.match(text, /to the next claim/);
+      assert.match(text, /slots free/);
       assert.match(text, /Will be claimed, in order/);
       assert.match(text, /1st/);
       assert.match(text, /Librarian/);
       assert.match(text, /Miner/);
-      assert.equal(await page.$$eval("#panel [data-countdown]", (e) => e.length), 1);
+      assert.equal(await page.$$eval("#panel [data-countdown]", (e) => e.length), 0);
       await context.close();
     });
 

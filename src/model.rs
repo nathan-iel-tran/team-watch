@@ -65,11 +65,24 @@ impl Model {
     }
 }
 
+/// Why a value is unknown. The reason text itself is shown once, in the top banner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Records,
+    Config,
+    Scope,
+    Github,
+    Truncated,
+    Schedule,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Header {
     pub engineers: EngineerCount,
     pub next_tick: Option<String>,
     pub next_tick_reason: Option<String>,
+    pub next_tick_cause: Option<Cause>,
     pub github_at: Option<String>,
     pub truncated: bool,
     pub stuck: Option<usize>,
@@ -162,7 +175,7 @@ pub struct Stations {
 #[derive(Debug, Serialize)]
 pub struct Today {
     pub shipped: Option<usize>,
-    /// In-scope PRs merged today that no run record names; `None` while GitHub is unknown.
+    /// In-scope PRs merged today that no run record names; `None` while GitHub is unknown or a search hit its result limit.
     pub by_hand: Option<usize>,
     pub failed: Option<usize>,
     pub answered: Option<usize>,
@@ -173,6 +186,7 @@ pub struct Today {
 pub struct UpNext {
     pub free_slots: Option<usize>,
     pub claims: Option<Vec<Claim>>,
+    pub claims_unknown_because: Vec<Cause>,
     pub skipped: Vec<Skip>,
     pub librarian: Next,
     pub miner: Next,
@@ -198,6 +212,7 @@ pub struct Skip {
 pub struct Next {
     pub at: Option<String>,
     pub reason: Option<String>,
+    pub cause: Option<Cause>,
 }
 
 #[derive(Debug, Serialize)]
@@ -628,14 +643,17 @@ fn next_of(source: &Source<NextTick>, pick: impl Fn(&NextTick) -> &Tick) -> Next
         Ok(Tick::At(at)) => Next {
             at: Some(iso(*at)),
             reason: None,
+            cause: None,
         },
         Ok(Tick::Unknown(reason)) => Next {
             at: None,
             reason: Some(reason.clone()),
+            cause: None,
         },
-        Err(e) => Next {
+        Err(_) => Next {
             at: None,
-            reason: Some(e),
+            reason: None,
+            cause: Some(Cause::Schedule),
         },
     }
 }
@@ -970,7 +988,7 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
         .collect();
     let today = Today {
         shipped: (counted && gap.is_none()).then_some(merged_today.len()),
-        by_hand: (counted && gap.is_none()).then(|| {
+        by_hand: (counted && gap.is_none() && !view.truncated).then(|| {
             view.merged
                 .iter()
                 .filter(|(url, _)| !recorded_prs.contains(*url))
@@ -1001,11 +1019,12 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
         }),
     };
 
-    let (next_tick, next_tick_reason) = match src.next_tick.good().map(|t| &t.dispatch) {
-        Ok(Tick::At(at)) => (Some(iso(*at)), None),
-        Ok(Tick::Unknown(reason)) => (None, Some(reason.clone())),
-        Err(_) => (None, None),
-    };
+    let (next_tick, next_tick_reason, next_tick_cause) =
+        match src.next_tick.good().map(|t| &t.dispatch) {
+            Ok(Tick::At(at)) => (Some(iso(*at)), None, None),
+            Ok(Tick::Unknown(reason)) => (None, Some(reason.clone()), None),
+            Err(_) => (None, None, Some(Cause::Schedule)),
+        };
 
     let (claims, skipped_ready) = candidates.claims();
     let up_next = UpNext {
@@ -1013,6 +1032,16 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
             .filter(|_| record_station_gap.is_none())
             .map(|w| w.saturating_sub(busy_now)),
         claims: github_gap.is_none().then_some(claims),
+        claims_unknown_because: [
+            (records_gap.is_some(), Cause::Records),
+            (config.is_err(), Cause::Config),
+            (scope.is_err(), Cause::Scope),
+            (!view.unusable.is_empty(), Cause::Github),
+            (truncated_gap.is_some(), Cause::Truncated),
+        ]
+        .into_iter()
+        .filter_map(|(on, cause)| on.then_some(cause))
+        .collect(),
         skipped: if github_gap.is_none() {
             skipped_ready
         } else {
@@ -1054,8 +1083,11 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
             },
             next_tick,
             next_tick_reason,
+            next_tick_cause,
             github_at: view.at.map(iso),
-            truncated: view.truncated || scope.as_ref().is_ok_and(|s| s.truncated),
+            truncated: view.truncated
+                || truncated_gap.is_some()
+                || scope.as_ref().is_ok_and(|s| s.truncated),
             stuck,
         },
         sources: SourceStates {

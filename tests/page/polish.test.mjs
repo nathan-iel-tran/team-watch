@@ -35,12 +35,31 @@ const count = (text, part) => text.split(part).length - 1;
 
 for (const size of SIZES) {
   describe(`page polish at ${size.width}x${size.height}`, () => {
-    it("shows the dispatch countdown once, in Up next", async () => {
-      const { page, context } = await open(browser, snapshot("healthy").url, size);
-      assert.equal(await page.$$eval("[data-countdown]", (n) => n.length), 1);
-      assert.equal(await page.$$eval("#panel [data-countdown]", (n) => n.length), 1);
-      assert.equal(count(await pageText(page), "6:12"), 1);
-      await context.close();
+    it("shows the dispatch countdown once, in the header, on every panel view", async () => {
+      const model = once("healthy");
+      const jobs = model.stations.intake.jobs;
+      while (jobs.length < 9) jobs.push({ ...jobs[0], issue: 900 + jobs.length });
+      await served(model, size, async (page) => {
+        const exactlyOnce = async (view) => {
+          assert.equal(await page.$$eval("[data-countdown]", (n) => n.length), 1, view);
+          assert.equal(await page.$$eval("#panel [data-countdown]", (n) => n.length), 0, view);
+          assert.equal(await page.$$eval('[data-meta="tick"] [data-countdown]', (n) => n.length), 1, view);
+          const clock = await page.textContent("[data-countdown]");
+          assert.match(clock, /^\d+:\d\d$/, view);
+          assert.equal(count(await pageText(page), clock), 1, view);
+        };
+        await exactlyOnce("overview");
+        await page.click("[data-job]");
+        assert.equal(await page.getAttribute("#panel", "data-open"), "true");
+        await exactlyOnce("job");
+        await page.keyboard.press("Escape");
+        await page.click(".more");
+        assert.equal(await page.getAttribute("#panel", "data-open"), "true");
+        await exactlyOnce("list");
+        await page.keyboard.press("Escape");
+        await page.click("#keys-button");
+        await exactlyOnce("help");
+      });
     });
 
     it("shows a failed source's reason once and points to it elsewhere", async () => {
@@ -49,7 +68,7 @@ for (const size of SIZES) {
       assert.ok(reason.length > 20, reason);
       const text = await pageText(page);
       assert.equal(count(text, reason), 1, text);
-      assert.match(await page.textContent("#panel"), /GitHub failed \(reason at the top\)/);
+      assert.match(await page.textContent("#panel"), /GitHub failed, reason at the top/);
       assert.match(await page.textContent("#panel"), /failed, reason at the top/);
       await context.close();
     });
@@ -130,11 +149,12 @@ for (const size of SIZES) {
     it("names no failed source for an unknown queue when every source is ok", async () => {
       const model = once("healthy");
       model.up_next.claims = null;
+      model.up_next.claims_unknown_because = ["truncated"];
       model.header.truncated = true;
       for (const source of Object.values(model.sources)) assert.equal(source.ok, true);
       await served(model, size, async (page) => {
         const note = await page.textContent("#panel .queue-note");
-        assert.match(note, /^The queue is unknown because the list was cut off \(see the note at the top\)\./);
+        assert.match(note, /^The queue is unknown because the list was cut off, see the note at the top\./);
         assert.doesNotMatch(note, /failed/);
       });
     });
@@ -169,5 +189,72 @@ describe("the Disconnected banner", () => {
       await context.close();
       await fake.stop().catch(() => {});
     }
+  });
+});
+
+describe("an unknown's cause comes from the model and its reason shows once", () => {
+  it("points to GitHub's failure and shows its reason once", async () => {
+    const model = once("github-down");
+    assert.ok(model.up_next.claims_unknown_because.includes("github"));
+    await served(model, SIZES[1], async (page) => {
+      assert.match(await page.textContent("#panel .queue-note"), /GitHub failed, reason at the top/);
+      const reason = model.sources.github.error;
+      assert.ok(reason.length > 10, reason);
+      assert.equal(count(await pageText(page), reason), 1);
+    });
+  });
+
+  it("points to the run records' failure and shows its reason once", async () => {
+    const model = once("records-down");
+    assert.ok(model.up_next.claims_unknown_because.includes("records"));
+    await served(model, SIZES[1], async (page) => {
+      assert.match(await page.textContent("#panel .queue-note"), /Run records failed, reason at the top/);
+      const reason = model.sources.local.error.replace(/^records: /, "");
+      assert.ok(reason.length > 10, reason);
+      assert.equal(count(await pageText(page), reason), 1);
+    });
+  });
+
+  it("points to the scope's failure", async () => {
+    const model = once("healthy");
+    model.up_next.claims = null;
+    model.up_next.claims_unknown_because = ["scope"];
+    model.sources.scope = { ok: false, error: "team-status exited 2", at: model.now };
+    await served(model, SIZES[1], async (page) => {
+      assert.match(await page.textContent("#panel .queue-note"), /Scope failed, reason at the top/);
+      assert.equal(count(await pageText(page), "team-status exited 2"), 1);
+    });
+  });
+
+  it("points to the config's failure", async () => {
+    const model = once("healthy");
+    model.up_next.claims = null;
+    model.up_next.claims_unknown_because = ["config"];
+    await served(model, SIZES[1], async (page) => {
+      assert.match(await page.textContent("#panel .queue-note"), /config failed, reason at the top/);
+    });
+  });
+
+  it("renders truncation as a pointer to the cut-off note and shows that note once", async () => {
+    const model = once("truncated");
+    assert.deepEqual(model.up_next.claims_unknown_because, ["truncated"]);
+    await served(model, SIZES[1], async (page) => {
+      assert.match(await page.textContent("#panel .queue-note"), /the list was cut off, see the note at the top/);
+      assert.equal(count(await pageText(page), "may be cut off"), 1);
+    });
+  });
+
+  it("blames only truncation when the schedule also failed, and shows the schedule error once", async () => {
+    const model = once("truncated");
+    model.sources.schedule = { ok: false, error: "no timer installed", at: model.now };
+    model.header.next_tick = null;
+    model.header.next_tick_cause = "schedule";
+    await served(model, SIZES[1], async (page) => {
+      const note = await page.textContent("#panel .queue-note");
+      assert.match(note, /cut off/);
+      assert.doesNotMatch(note, /Schedule/);
+      assert.match(await page.textContent("#panel .panel-title + .caption"), /^Schedule failed, reason at the top/);
+      assert.equal(count(await pageText(page), "no timer installed"), 1);
+    });
   });
 });

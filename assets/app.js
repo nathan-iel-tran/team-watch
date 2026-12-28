@@ -8,6 +8,14 @@
   const RETRY_MS = 3000;
   const CHECK_MS = 5000;
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const CAUSE_TEXT = {
+    records: "Run records failed, reason at the top",
+    config: "config failed, reason at the top",
+    scope: "Scope failed, reason at the top",
+    github: "GitHub failed, reason at the top",
+    truncated: "the list was cut off, see the note at the top",
+    schedule: "Schedule failed, reason at the top",
+  };
   const SOURCE_NAMES = { local: "Run records", github: "GitHub", schedule: "Schedule", scope: "Scope" };
   const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
   const CI_TEXT = { pending: "CI running", success: "CI passed", failure: "CI failed", none: "no checks", unknown: "CI ?" };
@@ -365,6 +373,11 @@
     const value = (v) => (v === null || v === undefined ? "?" : String(v));
     const engineers = $('[data-meta="engineers"]');
     engineers.replaceChildren("engineers ", el("span", "v", `${value(header.engineers.busy)} of ${value(header.engineers.slots)}`));
+    const tick = $('[data-meta="tick"]');
+    const clock = el("span", "v mono");
+    if (header.next_tick) clock.dataset.countdown = header.next_tick;
+    else clock.textContent = "?";
+    tick.replaceChildren("next tick ", clock);
     const github = $('[data-meta="github"]');
     if (header.github_at) {
       const ago = el("span", "v");
@@ -744,10 +757,7 @@
   function queueBlock(model) {
     const { claims, free_slots: free } = model.up_next;
     if (claims === null) {
-      const failed = Object.entries(SOURCE_NAMES).filter(([key]) => !model.sources[key].ok);
-      const cause = failed.length
-        ? `${failed.map(([, name]) => name).join(" and ")} failed (reason at the top)`
-        : "the list was cut off (see the note at the top)";
+      const cause = model.up_next.claims_unknown_because.map((c) => CAUSE_TEXT[c]).join("; ");
       return [queueNote(`The queue is unknown because ${cause}. The tick may still claim work.`, true)];
     }
     if (claims.length === 0) return [queueNote("Nothing is waiting. The next tick will not claim anything.")];
@@ -768,7 +778,7 @@
 
   function nextRun(next) {
     if (next.at) return formatTime(Date.parse(next.at));
-    return el("span", "unknown-mark", `? ${next.reason ?? "unknown"}`);
+    return el("span", "unknown-mark", `? ${next.reason ?? CAUSE_TEXT[next.cause] ?? "unknown"}`);
   }
 
   function panelOverview(model) {
@@ -776,17 +786,9 @@
     const slots = header.engineers.slots;
     const free = next.free_slots;
     const slotText = free === null || slots === null ? "slots unknown" : `${free} of ${slots} slots free`;
-    const clock = el("p", "big mono");
-    if (header.next_tick) {
-      clock.dataset.countdown = header.next_tick;
-      clock.textContent = formatClock((Date.parse(header.next_tick) - nowMs()) / 1000);
-    } else {
-      clock.textContent = "?";
-    }
-    const caption = header.next_tick
-      ? `to the next claim · ${slotText}`
-      : `${header.next_tick_reason ?? model.sources.schedule.error ?? "tick time unknown"} · ${slotText}`;
-    const out = [el("h2", "panel-title", "Up next"), clock, el("p", "caption", caption), ...queueBlock(model)];
+    const tickText = header.next_tick_reason ?? CAUSE_TEXT[header.next_tick_cause] ?? "tick time unknown";
+    const caption = header.next_tick ? slotText : `${tickText} · ${slotText}`;
+    const out = [el("h2", "panel-title", "Up next"), el("p", "caption", caption), ...queueBlock(model)];
     if (next.skipped.length) {
       out.push(el("p", "caption", `Skipped: ${next.skipped.map((s) => `#${s.issue} ${s.reason}`).join(" · ")}`));
     }

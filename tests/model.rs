@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jiff::{Timestamp, Zoned};
 use serde_json::{json, Value};
 use team_watch::collect::{Source, Sources};
-use team_watch::model::{self, Clock, Model, State, Station};
+use team_watch::model::{self, Cause, Clock, Model, State, Station};
 use team_watch::sources::{
     Board, BoardIssue, BoardPr, ClosedIssue, Config, MergedPr, NextTick, Record, Tick,
 };
@@ -1866,14 +1866,10 @@ fn up_next_carries_the_librarian_and_miner_times_or_their_reasons() {
     sources.next_tick = Source::failed("no timer installed");
     let m = build(&sources);
     assert_eq!(m.up_next.librarian.at, None);
-    assert_eq!(
-        m.up_next.librarian.reason.as_deref(),
-        Some("no timer installed")
-    );
-    assert_eq!(
-        m.up_next.miner.reason.as_deref(),
-        Some("no timer installed")
-    );
+    assert_eq!(m.up_next.librarian.reason, None);
+    assert_eq!(m.up_next.librarian.cause, Some(Cause::Schedule));
+    assert_eq!(m.up_next.miner.reason, None);
+    assert_eq!(m.up_next.miner.cause, Some(Cause::Schedule));
 }
 
 #[test]
@@ -1932,4 +1928,119 @@ fn a_needs_you_job_on_a_closed_issue_says_so() {
     assert!(json["stations"]["needs_you"]["jobs"][1]
         .get("closed")
         .is_none());
+}
+
+fn causes(sources: &Sources) -> Vec<Cause> {
+    build(sources).up_next.claims_unknown_because
+}
+
+#[test]
+fn a_known_queue_has_no_cause() {
+    let sources = world(vec![], board(vec![], vec![], vec![]));
+    let m = build(&sources);
+    assert!(m.up_next.claims.is_some());
+    assert!(m.up_next.claims_unknown_because.is_empty());
+    assert_eq!(m.header.next_tick_cause, None);
+}
+
+#[test]
+fn the_queue_cause_is_the_records_when_they_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.records = Source::failed("team-status exited 1");
+    assert_eq!(causes(&sources), [Cause::Records]);
+}
+
+#[test]
+fn the_queue_cause_is_github_when_an_owner_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    failed_github(&mut sources, "HTTP 502");
+    assert_eq!(causes(&sources), [Cause::Github]);
+}
+
+#[test]
+fn the_queue_cause_is_the_scope_when_it_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.scope = Source::failed("team-status exited 2");
+    let m = build(&sources);
+    assert!(m.up_next.claims_unknown_because.contains(&Cause::Scope));
+    assert!(!m.up_next.claims_unknown_because.contains(&Cause::Truncated));
+}
+
+#[test]
+fn the_queue_cause_is_the_config_when_it_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.config = Source::failed("config.json: missing");
+    assert!(causes(&sources).contains(&Cause::Config));
+}
+
+#[test]
+fn the_queue_cause_is_truncation_alone_when_every_source_is_ok() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER], "repos": [format!("{OWNER}/app")],
+            "truncated": true, "truncated_owners": [OWNER],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources.next_tick = Source::failed("no timer installed");
+    let m = build(&sources);
+    assert_eq!(m.up_next.claims_unknown_because, [Cause::Truncated]);
+    assert!(m.header.truncated);
+    assert!(m.sources.local.ok && m.sources.github.ok && m.sources.scope.ok);
+}
+
+#[test]
+fn a_schedule_failure_is_never_a_queue_cause() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.next_tick = Source::failed("no timer installed");
+    let m = build(&sources);
+    assert!(m.up_next.claims.is_some());
+    assert!(m.up_next.claims_unknown_because.is_empty());
+}
+
+#[test]
+fn the_next_tick_cause_is_the_schedule_when_it_failed_and_none_for_a_dispatcher_reason() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.next_tick = Source::failed("no timer installed");
+    assert_eq!(
+        build(&sources).header.next_tick_cause,
+        Some(Cause::Schedule)
+    );
+
+    sources.next_tick = Source::fetched(
+        NextTick {
+            scheduler: "launchd".into(),
+            dispatch: Tick::Unknown("launchd has no next time".into()),
+            librarian: Tick::Unknown("x".into()),
+            miner: Tick::Unknown("x".into()),
+        },
+        at("2026-12-16T21:00:00Z"),
+    );
+    let m = build(&sources);
+    assert_eq!(m.header.next_tick_cause, None);
+    assert!(m.header.next_tick_reason.is_some());
+}
+
+#[test]
+fn causes_serialize_as_snake_case_words() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.records = Source::failed("x");
+    sources.next_tick = Source::failed("y");
+    let json = serde_json::to_value(build(&sources)).unwrap();
+    assert_eq!(
+        json["up_next"]["claims_unknown_because"],
+        json!(["records"])
+    );
+    assert_eq!(json["header"]["next_tick_cause"], json!("schedule"));
+}
+
+#[test]
+fn by_hand_is_unknown_when_a_search_hit_its_limit() {
+    let mut full = board(vec![], vec![], vec![]);
+    full.truncated = true;
+    let m = build(&world(vec![], full));
+    assert!(m.header.truncated);
+    assert_eq!(m.today.by_hand, None);
 }
