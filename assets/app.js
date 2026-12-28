@@ -983,6 +983,9 @@
     document.querySelectorAll("[data-ago]").forEach((n) => {
       n.textContent = formatAgo((nowMs() - Date.parse(n.dataset.ago)) / 1000);
     });
+    document.querySelectorAll(".card[data-stuck] .run").forEach((n) => {
+      n.title = n.textContent;
+    });
   }
 
   function setConn(conn, why = "") {
