@@ -265,7 +265,7 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
 /// Runs `team-status --scope-json`, then one `gh api graphql` per owner at the same time, each
 /// searching only that owner's in-scope repos. Without owners (the config failed) no board is
 /// queried and the config error is carried to `apply_github`; without a scope every board fails
-/// with the scope error.
+/// pointing at the Scope source, which alone carries the scope error.
 pub fn fetch_github(runner: &Runner, owners: Fetch<Vec<String>>, now: Timestamp) -> GithubFetch {
     let scope = sources::scope(runner);
     let (config_error, boards) = match owners {
