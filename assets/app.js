@@ -381,7 +381,7 @@
   function paintNotes(model) {
     const notes = [];
     if (state.conn === "disconnected") {
-      notes.push(["conn", `Disconnected. ${state.why} Showing the model from ${formatTime(state.receivedAt)}. Retrying.`]);
+      notes.push(["conn", `Disconnected. ${state.why} Showing the model from ${formatTime(state.receivedAt, true)}. Retrying.`]);
     }
     if (state.fault) notes.push(["fault", `Unreadable update: ${state.fault}`]);
     for (const [key, name] of Object.entries(SOURCE_NAMES)) {
@@ -744,8 +744,11 @@
   function queueBlock(model) {
     const { claims, free_slots: free } = model.up_next;
     if (claims === null) {
-      const name = !model.sources.github.ok ? SOURCE_NAMES.github : SOURCE_NAMES.local;
-      return [queueNote(`The queue is unknown because ${name} failed (reason at the top). The tick may still claim work.`, true)];
+      const failed = Object.entries(SOURCE_NAMES).filter(([key]) => !model.sources[key].ok);
+      const cause = failed.length
+        ? `${failed.map(([, name]) => name).join(" and ")} failed (reason at the top)`
+        : "the list was cut off (see the note at the top)";
+      return [queueNote(`The queue is unknown because ${cause}. The tick may still claim work.`, true)];
     }
     if (claims.length === 0) return [queueNote("Nothing is waiting. The next tick will not claim anything.")];
     if (free === 0) {

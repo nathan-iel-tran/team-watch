@@ -127,6 +127,18 @@ for (const size of SIZES) {
       });
     });
 
+    it("names no failed source for an unknown queue when every source is ok", async () => {
+      const model = once("healthy");
+      model.up_next.claims = null;
+      model.header.truncated = true;
+      for (const source of Object.values(model.sources)) assert.equal(source.ok, true);
+      await served(model, size, async (page) => {
+        const note = await page.textContent("#panel .queue-note");
+        assert.match(note, /^The queue is unknown because the list was cut off \(see the note at the top\)\./);
+        assert.doesNotMatch(note, /failed/);
+      });
+    });
+
     it("shows times without seconds and drops the day when it is the model's day", async () => {
       const model = once("healthy");
       assert.equal(model.up_next.librarian.at, "2026-12-17T14:00:00Z");
@@ -140,3 +152,22 @@ for (const size of SIZES) {
     });
   });
 }
+
+describe("the Disconnected banner", () => {
+  it("always carries the day of the model it shows", async () => {
+    const model = once("healthy");
+    model.now = new Date().toISOString();
+    const fake = new Fake("manual", model);
+    const port = await fake.listen();
+    const { page, context } = await open(browser, `http://127.0.0.1:${port}/`, SIZES[0]);
+    try {
+      await page.waitForSelector('[data-conn="live"]');
+      await fake.stop();
+      await page.waitForSelector('[data-conn="disconnected"]', { timeout: 15000 });
+      assert.match(await page.textContent("#notes"), /Showing the model from \d{1,2} [A-Z][a-z]{2} \d{2}:\d{2}\./);
+    } finally {
+      await context.close();
+      await fake.stop().catch(() => {});
+    }
+  });
+});
