@@ -229,10 +229,20 @@ fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
     let uses = toolchain_lines(&lines);
     assert_eq!(uses.len(), 1, "one toolchain step, in the test job");
     let step = uses[0];
+    let pin = lines[step]
+        .trim()
+        .strip_prefix("- uses: dtolnay/rust-toolchain@")
+        .unwrap_or("");
+    assert!(
+        pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+        "the toolchain step is pinned to a commit: {}",
+        lines[step]
+    );
+    assert_eq!(lines[step + 2].trim(), "with:");
     assert_eq!(
-        lines[step].trim(),
-        "- uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1",
-        "the toolchain step is the pinned stable branch"
+        lines[step + 3].trim(),
+        "toolchain: stable",
+        "the toolchain step names the stable channel"
     );
     let job = lines[..step]
         .iter()
