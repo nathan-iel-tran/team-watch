@@ -278,7 +278,7 @@ pub fn fetch_github(runner: &Runner, owners: Fetch<Vec<String>>, now: Timestamp)
                         s.spawn(move || {
                             let board = match repos {
                                 Ok(repos) => sources::board(runner, &owner, repos, now),
-                                Err(e) => Err(SourceError(format!("scope unavailable: {e}"))),
+                                Err(_) => Err(SourceError("scope unavailable (see Scope)".into())),
                             };
                             (owner, board)
                         })
