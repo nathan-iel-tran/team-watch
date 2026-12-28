@@ -172,7 +172,7 @@ describe("served page", () => {
       for (const [scheme, { page, context }] of Object.entries(opened)) {
         await page.waitForSelector('[data-conn="disconnected"]', { timeout: 15000 });
         const color = (selector) => page.$eval(selector, (e) => getComputedStyle(e).color);
-        for (const selector of [".board .clock", ".board .card .ref"]) {
+        for (const selector of [".board .pill .ref", ".board .card .ref"]) {
           assert.equal(await color(selector), frozen[scheme], `${scheme} ${selector}`);
         }
         await context.close();

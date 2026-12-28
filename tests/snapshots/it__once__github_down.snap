@@ -10,6 +10,7 @@ expression: model(&output)
     },
     "github_at": null,
     "next_tick": "2026-12-16T21:06:00Z",
+    "next_tick_cause": null,
     "next_tick_reason": null,
     "stuck": 0,
     "truncated": false
@@ -258,18 +259,24 @@ expression: model(&output)
   },
   "today": {
     "answered": 1,
+    "by_hand": null,
     "failed": null,
     "shipped": null
   },
   "up_next": {
     "claims": null,
+    "claims_unknown_because": [
+      "github"
+    ],
     "free_slots": 1,
     "librarian": {
       "at": "2026-12-17T14:00:00Z",
+      "cause": null,
       "reason": null
     },
     "miner": {
       "at": null,
+      "cause": null,
       "reason": "not scheduled"
     },
     "skipped": []

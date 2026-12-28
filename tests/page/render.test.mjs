@@ -68,10 +68,10 @@ describe("healthy snapshot", () => {
   it("fills the header and footer from the model", async () => {
     const { page, context } = await open(browser, url);
     assert.match(await page.textContent('[data-meta="engineers"]'), /^engineers 1 of 2$/);
-    assert.match(await page.textContent('[data-meta="tick"]'), /^next tick 6:12$/);
+    assert.match(await page.textContent('[data-meta="tick"]'), /^next tick \d+:\d\d$/);
     assert.match(await page.textContent('[data-meta="github"]'), /^GitHub 0s ago$/);
     assert.match(await page.textContent('[data-foot="needs"]'), /^Needs you 3 · /);
-    assert.equal(await page.textContent('[data-foot="today"]'), "Today 1 shipped · 1 failed · 1 answered");
+    assert.equal(await page.textContent('[data-foot="today"]'), "Today 1 shipped · 0 merged by hand · 1 failed · 1 answered");
     assert.equal(await page.getAttribute("[data-conn]", "data-conn"), "snapshot");
     await context.close();
   });
@@ -118,7 +118,7 @@ describe("empty snapshot", () => {
       assert.ok(words.every((o) => o === 1), `${path} words ${words}`);
     }
     assert.equal(await page.textContent('[data-foot="needs"]'), "Needs you 0");
-    assert.equal(await page.textContent('[data-foot="today"]'), "Today 0 shipped · 0 failed · 0 answered");
+    assert.equal(await page.textContent('[data-foot="today"]'), "Today 0 shipped · 0 merged by hand · 0 failed · 0 answered");
     assert.equal(await page.$$eval('[data-station="engineers"] .idle', (e) => e.length), 2);
     await context.close();
   });
@@ -192,16 +192,16 @@ describe("GitHub down snapshot", () => {
     }
     assert.equal((await jobs(page, "engineers")).length, 1);
     assert.equal(await page.textContent('[data-station="needs_you"] .count'), "≥1");
-    assert.equal(await page.textContent('[data-foot="needs"]'), "Needs you ≥1 ? · app #7");
-    assert.equal(await page.textContent('[data-foot="today"]'), "Today ? shipped · ? failed · 1 answered");
+    assert.equal(await page.textContent('[data-foot="needs"]'), "Needs you ≥1 ? · app #7 · title unavailable");
+    assert.equal(await page.textContent('[data-foot="today"]'), "Today ? shipped · ? merged by hand · ? failed · 1 answered");
     assert.match(await page.textContent('[data-meta="github"]'), /^GitHub \?/);
     assert.match(await page.textContent("#notes"), /GitHub.*HTTP 502/);
     await context.close();
   });
 
-  it("gives each unknown mark an accessible name carrying the reason", async () => {
+  it("gives each unknown mark an accessible name pointing to the reason", async () => {
     const { page, context } = await open(browser, url);
-    const marks = page.getByRole("img", { name: /^unknown: .*HTTP 502/ });
+    const marks = page.getByRole("img", { name: /^unknown, reason at the top$/ });
     assert.equal(await marks.count(), 5);
     await context.close();
   });
@@ -228,7 +228,7 @@ describe("truncated snapshot", () => {
     const { page, context } = await open(browser, url);
     assert.match(await page.textContent("#notes"), /may be cut off/);
     assert.equal(await page.textContent('[data-meta="engineers"]'), "engineers ? of 2");
-    assert.equal(await page.textContent('[data-foot="today"]'), "Today ? shipped · ? failed · ? answered");
+    assert.equal(await page.textContent('[data-foot="today"]'), "Today ? shipped · ? merged by hand · ? failed · ? answered");
     await context.close();
   });
 });

@@ -40,10 +40,9 @@ describe("unknown values are never drawn as known ones", () => {
       await live(page);
       assert.equal(await text(page, '[data-station="review"] .caption'), "CI ? · review ?");
       assert.equal(await text(page, '[data-meta="tick"]'), "next tick ?");
-      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
-      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), "tick time unknown");
+      assert.match(await text(page, "#panel .panel-title + .caption"), /^tick time unknown · /);
       assert.equal(await text(page, '[data-station="chief_answer"] .note'), "? answered today");
-      assert.equal(await text(page, '[data-foot="today"]'), "Today 1 shipped · 1 failed · ? answered");
+      assert.equal(await text(page, '[data-foot="today"]'), "Today 1 shipped · 0 merged by hand · 1 failed · ? answered");
       assert.match(await text(page, '[data-station="librarian"] .note'), /last \?$/);
     });
   });
@@ -54,20 +53,22 @@ describe("unknown values are never drawn as known ones", () => {
     assert.equal(model.header.next_tick_reason, TICK_REASON);
     await served(model, "manual", async (page) => {
       await live(page);
-      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
-      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), TICK_REASON);
+      assert.equal(await text(page, '[data-meta="tick"]'), "next tick ?");
+      assert.match(await text(page, "#panel .panel-title + .caption"), new RegExp(`^${TICK_REASON} · `));
     });
   });
 
-  it("shows the schedule's own error there when the tick has no reason", async () => {
+  it("points to the banner for a failed schedule and shows its error once", async () => {
     const model = once("schedule-down");
     assert.equal(model.header.next_tick, null);
     assert.equal(model.header.next_tick_reason, null);
     assert.ok(model.sources.schedule.error.includes(SCHEDULE_ERROR), model.sources.schedule.error);
     await served(model, "manual", async (page) => {
       await live(page);
-      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
-      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), model.sources.schedule.error);
+      assert.equal(await text(page, '[data-meta="tick"]'), "next tick ?");
+      assert.ok((await text(page, "#panel .panel-title + .caption")).startsWith("Schedule failed, reason at the top · "));
+      const all = await page.evaluate(() => document.body.innerText);
+      assert.equal(all.split(SCHEDULE_ERROR).length - 1, 1, all);
     });
   });
 

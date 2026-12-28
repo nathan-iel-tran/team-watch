@@ -8,6 +8,14 @@
   const RETRY_MS = 3000;
   const CHECK_MS = 5000;
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const CAUSE_TEXT = {
+    records: "Run records failed, reason at the top",
+    config: "config failed, reason at the top",
+    scope: "Scope failed, reason at the top",
+    github: "GitHub failed, reason at the top",
+    truncated: "the list was cut off, see the note at the top",
+    schedule: "Schedule failed, reason at the top",
+  };
   const SOURCE_NAMES = { local: "Run records", github: "GitHub", schedule: "Schedule", scope: "Scope" };
   const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
   const CI_TEXT = { pending: "CI running", success: "CI passed", failure: "CI failed", none: "no checks", unknown: "CI ?" };
@@ -110,10 +118,11 @@
     return month ? `${Number(match[2])} ${month}` : String(iso);
   }
 
-  function formatTime(ms) {
+  function formatTime(ms, alwaysDay = false) {
     const d = new Date(ms);
-    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    return d.toDateString() === new Date().toDateString() ? time : `${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`;
+    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const today = !alwaysDay && d.toDateString() === new Date(Date.parse(state.model.now)).toDateString();
+    return today ? time : `${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`;
   }
 
   function repoOf(name) {
@@ -228,14 +237,14 @@
   function markUnknown(head, st, count) {
     if (st.state === "ok") return;
     const mark = el("span", "unknown-mark", "?");
-    mark.title = st.error ?? "unknown";
+    mark.title = "unknown, reason at the top";
     mark.setAttribute("role", "img");
-    mark.setAttribute("aria-label", `unknown: ${st.error ?? "no reason given"}`);
+    mark.setAttribute("aria-label", "unknown, reason at the top");
     head.append(mark);
     if (count > 0) head.append(el("span", "count", `≥${count}`));
   }
 
-  function paintStation(name, st, build) {
+  function paintStation(name, st, build, quietWhenEmpty = false) {
     const section = station(name);
     const head = resetHead(section, st);
     const jobs = $(".jobs", section);
@@ -245,6 +254,7 @@
     const nodes = shown.map(build);
     if (list.length > OVERFLOW_OVER) nodes.push(moreButton(name, list.length - SHOWN));
     if (st.state !== "ok" && list.length === 0) nodes.push(el("span", "empty-mark", "?"));
+    if (st.state === "ok" && list.length === 0 && quietWhenEmpty) nodes.push(el("span", "empty", "none"));
     jobs.replaceChildren(...nodes);
     return { section, head, jobs, list };
   }
@@ -256,17 +266,8 @@
     return wrap;
   };
 
-  function paintDispatch(st, header, sources) {
-    const { jobs } = paintStation("dispatch", st, (job) =>
-      unit(job, job.flag ? el("span", "caption", job.flag) : null),
-    );
-    const tick = el("div", "tick");
-    const clock = el("span", "clock");
-    if (header.next_tick) clock.dataset.countdown = header.next_tick;
-    else clock.textContent = "?";
-    const reason = header.next_tick_reason ?? sources.schedule.error ?? "tick time unknown";
-    tick.append(clock, el("span", "caption", header.next_tick ? "to next claim" : reason));
-    jobs.append(tick);
+  function paintDispatch(st) {
+    paintStation("dispatch", st, (job) => unit(job, job.flag ? el("span", "caption", job.flag) : null), true);
   }
 
   function paintEngineers(st) {
@@ -294,6 +295,12 @@
     return list.length > 0;
   }
 
+  const missingTitle = (job) => (job.closed ? "closed" : "title unavailable");
+
+  function titleLine(job) {
+    return job.title ? el("span", "need-title", job.title) : el("span", "need-title missing", missingTitle(job));
+  }
+
   function paintNeeds(st) {
     const section = station("needs_you");
     const head = resetHead(section, st);
@@ -304,7 +311,7 @@
       const item = el("div", "need");
       item.append(pill(job));
       if (job.stale_since) item.append(staleNote(job));
-      if (job.title) item.append(el("span", "need-title", job.title));
+      item.append(titleLine(job));
       const why = job.question ?? job.reason;
       if (why) item.append(el("span", "reason", why));
       return item;
@@ -380,14 +387,14 @@
       github.replaceChildren("GitHub ", el("span", "v", "?"));
     }
     const conn = $('[data-meta="conn"]');
-    const text = state.conn === "snapshot" ? `snapshot ${formatTime(Date.parse(model.now))}` : state.conn;
+    const text = state.conn === "snapshot" ? `snapshot ${formatTime(Date.parse(model.now), true)}` : state.conn;
     conn.replaceChildren(el("span", "pip"), text);
   }
 
   function paintNotes(model) {
     const notes = [];
     if (state.conn === "disconnected") {
-      notes.push(["conn", `Disconnected. ${state.why} Showing the model from ${formatTime(state.receivedAt)}. Retrying.`]);
+      notes.push(["conn", `Disconnected. ${state.why} Showing the model from ${formatTime(state.receivedAt, true)}. Retrying.`]);
     }
     if (state.fault) notes.push(["fault", `Unreadable update: ${state.fault}`]);
     for (const [key, name] of Object.entries(SOURCE_NAMES)) {
@@ -419,16 +426,17 @@
       const failed = job && (job.status === "failed" || job.status === "blocked");
       const [repo, issue] = first.ref.split("#");
       const what = failed ? ` ${job.status}` : "";
-      const detail = failed ? first.reason : (first.title ?? first.reason);
-      const why = detail ? `${failed ? ": " : " · "}${detail}` : "";
-      left.append(el("span", "why", ` · ${shortName(repo)} #${issue}${what}${why}`));
+      const title = failed ? "" : ` · ${first.title ?? (job ? missingTitle(job) : "title unavailable")}`;
+      left.append(el("span", "why", ` · ${shortName(repo)} #${issue}${what}${title}`));
     }
     const value = (v) => el("b", "", v === null ? "?" : String(v));
-    const { shipped, failed, answered } = model.today;
+    const { shipped, by_hand: byHand, failed, answered } = model.today;
     $('[data-foot="today"]').replaceChildren(
       "Today ",
       value(shipped),
       " shipped · ",
+      el("span", "by-hand", `${byHand === null ? "?" : byHand} merged by hand`),
+      " · ",
       value(failed),
       " failed · ",
       value(answered),
@@ -487,7 +495,7 @@
     const feed = (roles, name) => {
       const st = stations[name];
       if (st.state === "ok") return;
-      for (const role of roles) facts.get(role).unknown.push(`${STATION_LABELS[name] ?? name}: ${st.error ?? "unknown"}`);
+      for (const role of roles) facts.get(role).unknown.push(`${STATION_LABELS[name] ?? name}: reason at the top`);
     };
     const makers = ["eng", "designer", "security", "mechanic"];
     for (const job of stations.intake.jobs) hold("chief", job, false);
@@ -508,7 +516,7 @@
     for (const name of ["librarian", "miner"]) {
       const report = stations[name];
       const fact = facts.get(name);
-      if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: ${report.error ?? "unknown"}`);
+      if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: reason at the top`);
       else if (report.today) fact.done = true;
     }
     return facts;
@@ -749,8 +757,8 @@
   function queueBlock(model) {
     const { claims, free_slots: free } = model.up_next;
     if (claims === null) {
-      const why = model.sources.github.error ?? model.sources.local.error ?? "a source failed";
-      return [queueNote(`The queue is unknown: ${why}. The tick may still claim work.`, true)];
+      const cause = model.up_next.claims_unknown_because.map((c) => CAUSE_TEXT[c]).join("; ");
+      return [queueNote(`The queue is unknown because ${cause}. The tick may still claim work.`, true)];
     }
     if (claims.length === 0) return [queueNote("Nothing is waiting. The next tick will not claim anything.")];
     if (free === 0) {
@@ -770,7 +778,7 @@
 
   function nextRun(next) {
     if (next.at) return formatTime(Date.parse(next.at));
-    return el("span", "unknown-mark", `? ${next.reason ?? "unknown"}`);
+    return el("span", "unknown-mark", `? ${next.reason ?? CAUSE_TEXT[next.cause] ?? "unknown"}`);
   }
 
   function panelOverview(model) {
@@ -778,17 +786,9 @@
     const slots = header.engineers.slots;
     const free = next.free_slots;
     const slotText = free === null || slots === null ? "slots unknown" : `${free} of ${slots} slots free`;
-    const clock = el("p", "big mono");
-    if (header.next_tick) {
-      clock.dataset.countdown = header.next_tick;
-      clock.textContent = formatClock((Date.parse(header.next_tick) - nowMs()) / 1000);
-    } else {
-      clock.textContent = "?";
-    }
-    const caption = header.next_tick
-      ? `to the next claim · ${slotText}`
-      : `${header.next_tick_reason ?? model.sources.schedule.error ?? "tick time unknown"} · ${slotText}`;
-    const out = [el("h2", "panel-title", "Up next"), clock, el("p", "caption", caption), ...queueBlock(model)];
+    const tickText = header.next_tick_reason ?? CAUSE_TEXT[header.next_tick_cause] ?? "tick time unknown";
+    const caption = header.next_tick ? slotText : `${tickText} · ${slotText}`;
+    const out = [el("h2", "panel-title", "Up next"), el("p", "caption", caption), ...queueBlock(model)];
     if (next.skipped.length) {
       out.push(el("p", "caption", `Skipped: ${next.skipped.map((s) => `#${s.issue} ${s.reason}`).join(" · ")}`));
     }
@@ -799,7 +799,7 @@
     const failed = Object.entries(SOURCE_NAMES).filter(([key]) => !model.sources[key].ok);
     if (failed.length) {
       const list = el("dl", "facts");
-      for (const [key, name] of failed) fact(list, name, model.sources[key].error);
+      for (const [key, name] of failed) fact(list, name, "failed, reason at the top");
       out.push(el("h3", "panel-sub", "Sources"), list);
     }
     const warnings = model.sources.local.warnings ?? [];
@@ -944,11 +944,11 @@
     const before = state.placed ? rectsOfJobs() : null;
     root.dataset.conn = state.conn;
     const { stations } = model;
-    paintStation("intake", stations.intake, stalePill);
-    paintDispatch(stations.dispatch, model.header, model.sources);
+    paintStation("intake", stations.intake, stalePill, true);
+    paintDispatch(stations.dispatch);
     paintEngineers(stations.engineers);
-    paintStation("review", stations.review, (job) => unit(job, reviewCaption(job)));
-    paintStation("shipped", stations.shipped, pill);
+    paintStation("review", stations.review, (job) => unit(job, reviewCaption(job)), true);
+    paintStation("shipped", stations.shipped, pill, true);
     setOccupied("handoff", paintHandoff(stations.handoff));
     const chief = paintChief(stations.chief_answer, model.today);
     setOccupied("question", chief);

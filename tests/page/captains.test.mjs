@@ -183,12 +183,13 @@ for (const size of SIZES) {
       await context.close();
     });
 
-    it("reads ? with the reason when a station is unknown", async () => {
+    it("reads ? and points to the reason when a station is unknown", async () => {
       const { page, context } = await open(browser, snapshot("github-down").url, size);
       const reviewer = await card(page, "reviewer");
       assert.equal(reviewer.badge, "?");
       const title = await page.$eval('.captain[data-role="reviewer"] .badge', (e) => e.title);
-      assert.match(title, /gh exited 1/);
+      assert.match(title, /^Review: reason at the top$/);
+      assert.doesNotMatch(title, /gh exited 1/);
       await context.close();
     });
 

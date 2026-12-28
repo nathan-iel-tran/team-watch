@@ -73,7 +73,7 @@ ul { list-style: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--tetsu-hi); outline-offset: 2px; border-radius: 6px; }
-.mono, .ref, .clock { font-family: var(--mono); }
+.mono, .ref { font-family: var(--mono); }
 
 .app {
   display: flex;
@@ -164,7 +164,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   position: relative;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 0.5fr)) repeat(2, minmax(0, 0.7fr)) repeat(4, minmax(0, 0.5fr));
-  grid-template-rows: minmax(190px, auto) 16px auto 36px auto minmax(60px, auto) auto;
+  grid-template-rows: minmax(64px, auto) 16px auto 36px auto minmax(60px, auto) auto;
   padding-top: 24px;
 }
 
@@ -197,7 +197,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .station .head { grid-row: 3; padding-top: 10px; }
 
 .head { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 0 6px; }
-.label { font-size: 11px; font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sec); }
+.label { font-size: 12px; font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sec); }
 .count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--sec); }
 .count::before { content: "· "; }
 .unknown-mark { font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--ink); }
@@ -219,15 +219,13 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .unit { display: flex; flex-direction: column; align-items: center; gap: 4px; max-width: 100%; }
 .caption { font-size: 11px; color: var(--sec); text-align: center; }
 
-.tick { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: 8px; }
-.clock { font-size: 24px; line-height: 1.2; }
 
 [data-station="engineers"] .jobs { width: 100%; max-width: 240px; align-items: stretch; }
 .card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 8px; padding: 7px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; }
 .card .who { display: flex; align-items: center; gap: 6px; min-width: 0; font-family: var(--mono); }
 .card .ref { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .run { min-width: 0; color: var(--sec); overflow-wrap: anywhere; }
-.stuck-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--ink); border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 16px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); }
+.stuck-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--ink); border-radius: 4px; font-size: 12px; font-weight: 600; line-height: 16px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink); }
 .stuck-text, .caption.stuck { font-size: 12px; font-weight: 600; color: var(--ink); }
 .card[data-stuck]:not([data-dim="true"]) { border-color: var(--ink); }
 [data-job][data-dim="true"] :is(.stuck-text, .stuck-tag) { color: var(--dim); border-color: var(--rule); }
@@ -240,7 +238,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ret-handoff .u { grid-row: 1; justify-self: stretch; border: 1px dashed var(--line); border-top: 0; border-radius: 0 0 18px 18px; margin-top: -2px; }
 .ret-handoff .head { grid-row: 2; padding-top: 6px; }
 .ret-handoff .jobs { grid-row: 3; padding-top: 6px; padding-bottom: 0; flex-direction: row; flex-wrap: wrap; justify-content: center; }
-.ret-handoff .label { text-transform: lowercase; letter-spacing: 0; font-size: 11px; }
+.ret-handoff .label { text-transform: lowercase; letter-spacing: 0; font-size: 12px; }
 .ret-handoff .count { font-family: var(--sans); }
 
 .ret-question { grid-column: 5 / 7; grid-row: 4 / 7; position: relative; }
@@ -269,6 +267,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .need .need-title, .need .reason { max-width: 100%; font-size: 12px; line-height: 18px; color: var(--ink); }
 .need .need-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .need .reason { overflow-wrap: anywhere; }
+.need .need-title.missing { font-weight: 400; font-style: italic; }
 .empty { font-size: 12px; color: var(--faint); }
 
 .ret-librarian { grid-column: 9 / 11; grid-row: 4 / 7; position: relative; }
@@ -279,9 +278,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .legend li { display: flex; align-items: center; gap: 6px; }
 
-.panel-title { font-size: 11px; font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sec); }
+.panel-title { font-size: 12px; font-weight: 400; letter-spacing: 0.1em; text-transform: uppercase; color: var(--sec); }
 .panel-sub { font-size: 12px; font-weight: 500; }
-.big { margin: 0; font-size: 28px; line-height: 1.1; }
 .panel .caption { text-align: left; }
 .queue-note { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px; color: var(--ink); }
 .queue-note.bad { border-color: var(--shu); background: var(--shu-tint); }
@@ -328,7 +326,6 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   .unit { align-items: flex-start; }
   .caption { text-align: left; }
   [data-station="engineers"] .jobs { flex-direction: column; align-items: stretch; max-width: none; width: auto; }
-  .tick { flex-direction: row; align-items: baseline; gap: 10px; margin: 0; }
   .pill, .more, .card { min-height: 44px; }
   .pill { padding: 4px 14px; }
   .more { display: inline-flex; align-items: center; padding: 0 14px; }
