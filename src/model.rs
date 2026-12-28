@@ -237,6 +237,9 @@ pub struct Job {
     pub flag: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
+    /// When the last good GitHub data that placed this job was fetched; absent for a job the live data places.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_since: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,10 +305,18 @@ fn state_of(source: &Source<impl Sized>, warnings: Vec<String>) -> SourceState {
     }
 }
 
+fn read<T>(source: &Source<T>, last_good: bool) -> Result<&T, String> {
+    match (last_good, &source.value) {
+        (true, Some(value)) => Ok(value),
+        _ => source.good(),
+    }
+}
+
 fn github_view<'a>(
     src: &'a Sources,
     scope_repos: Option<&BTreeSet<String>>,
     owners: &BTreeSet<String>,
+    last_good: bool,
 ) -> View<'a> {
     let by_owner: BTreeMap<String, &Source<_>> = src
         .boards
@@ -333,7 +344,7 @@ fn github_view<'a>(
                 (a, b) => a.or(b),
             };
         }
-        let board = match source.good() {
+        let board = match read(source, last_good) {
             Ok(board) => board,
             Err(e) => {
                 view.unusable.push(format!("{owner}: {e}"));
@@ -495,6 +506,7 @@ fn job(
         reviewed,
         flag,
         stuck: None,
+        stale_since: None,
     }
 }
 
@@ -666,9 +678,79 @@ fn colours(scope: Option<&crate::sources::Scope>) -> Vec<RepoInfo> {
 }
 
 /// Joins everything collected into the model. Pure: the clock, and with it the time zone, is an argument.
+///
+/// When GitHub or the scope failed after a good fetch, intake and needs you also hold the jobs the
+/// last good data placed there, each marked with `stale_since`.
 pub fn build(src: &Sources, clock: &Clock) -> Model {
+    let mut model = build_pass(src, clock, false);
+    let stale = model.stations.intake.state == State::Unknown
+        || model.stations.needs_you.state == State::Unknown;
+    if !stale {
+        return model;
+    }
+    if model.header.github_at.is_none() {
+        return model;
+    }
+    let last = build_pass(src, clock, true);
+    let fetched: BTreeMap<String, Timestamp> = src
+        .boards
+        .iter()
+        .filter_map(|(owner, board)| Some((owner.to_lowercase(), board.at?)))
+        .collect();
+    let held: BTreeSet<(String, u64)> = held_jobs(&model.stations);
+    let Stations {
+        intake, needs_you, ..
+    } = last.stations;
+    for (target, jobs) in [
+        (&mut model.stations.intake, intake.jobs),
+        (&mut model.stations.needs_you, needs_you.jobs),
+    ] {
+        if target.state == State::Ok {
+            continue;
+        }
+        for mut job in jobs {
+            if held.contains(&(job.repo.to_lowercase(), job.issue)) {
+                continue;
+            }
+            job.stale_since = fetched
+                .get(&owner_of(&job.repo))
+                .map(|at| iso(*at))
+                .or_else(|| model.header.github_at.clone());
+            if job.pr_url.is_some() {
+                job.ci = "unknown";
+                job.reviewed = None;
+            }
+            target.jobs.push(job);
+        }
+    }
+    model
+}
+
+fn held_jobs(stations: &Stations) -> BTreeSet<(String, u64)> {
+    let slots = stations
+        .engineers
+        .slots
+        .iter()
+        .filter_map(|s| s.job.as_ref());
+    [
+        &stations.intake,
+        &stations.dispatch,
+        &stations.review,
+        &stations.shipped,
+        &stations.handoff,
+        &stations.chief_answer,
+        &stations.needs_you,
+    ]
+    .into_iter()
+    .flat_map(|s| s.jobs.iter())
+    .chain(slots)
+    .map(|j| (j.repo.to_lowercase(), j.issue))
+    .collect()
+}
+
+fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
     let mut warnings = Vec::new();
-    let scope = src.scope.good();
+    let scope = read(&src.scope, last_good);
     let scope_repos: Option<BTreeSet<String>> = scope
         .as_ref()
         .ok()
@@ -700,7 +782,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     if let Ok(c) = &config {
         owners.extend(c.owners.iter().map(|o| o.to_lowercase()));
     }
-    let mut view = github_view(src, scope_repos.as_ref(), &owners);
+    let mut view = github_view(src, scope_repos.as_ref(), &owners, last_good);
     if owners.is_empty() && config.is_ok() {
         view.unusable
             .push("no owners known: nothing was queried".into());
