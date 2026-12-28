@@ -231,8 +231,8 @@ fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
     let step = uses[0];
     assert_eq!(
         lines[step].trim(),
-        "- uses: dtolnay/rust-toolchain@stable",
-        "the toolchain step is the latest stable"
+        "- uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1",
+        "the toolchain step is the pinned stable branch"
     );
     let job = lines[..step]
         .iter()

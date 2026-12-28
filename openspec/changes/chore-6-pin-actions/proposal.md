@@ -1,5 +1,5 @@
 ## Why
-- On 28 Dec, 13 of 14 `uses:` in `ci.yml` were on mutable tags, third-party ones included (`dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `taiki-e/install-action@v2`). A moved tag runs new code in a public repo's CI with no review.
+- On 28 Dec, all 13 `uses:` in `ci.yml` were on mutable tags, third-party ones included (`dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `taiki-e/install-action@v2`). A moved tag runs new code in a public repo's CI with no review.
 - There was no `.github/dependabot.yml`, so pins would go stale.
 
 ## What Changes
@@ -10,4 +10,4 @@
 - No cargo or npm Dependabot ecosystems. No test: the pins are checked by review and by the acceptance grep. `comment-check.yml` and `pr-template.yml` caller pins are handled elsewhere.
 
 ## Impact
-- `.github/workflows/ci.yml`, `.github/dependabot.yml`, `changelog.d/chore-6.md`.
+- `.github/workflows/ci.yml`, `.github/dependabot.yml`, `changelog.d/chore-6.md`, and the toolchain-step assertion in `tests/workflows.rs`, which now expects the pinned `dtolnay/rust-toolchain` line.
