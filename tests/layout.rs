@@ -106,17 +106,35 @@ fn fragment_problem(name: &str, body: &str) -> Option<String> {
         return Some(format!("{name}: must hold exactly one non-empty line"));
     }
     let line = lines[0].trim_start();
-    if line.starts_with("- ") || line.starts_with("* ") {
-        return Some(format!("{name}: the line must not be a bullet"));
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let numbered = digits > 0 && line[digits..].starts_with(". ");
+    if ["- ", "* ", "+ "].iter().any(|m| line.starts_with(m)) || numbered {
+        return Some(format!("{name}: the line must not be a list item"));
     }
-    let bare = line.trim_start_matches(['*', '_', '`']).to_lowercase();
-    let names_its_id = bare
-        .strip_prefix(id)
-        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
-    if names_its_id {
-        return Some(format!("{name}: the line must not start with its ID"));
+    let bare = line
+        .trim_start_matches(['*', '_', '`', '[', '('])
+        .to_lowercase();
+    if labelled_with_id(&bare, id) {
+        return Some(format!("{name}: the line must not start with an ID"));
     }
     None
+}
+
+fn labelled_with_id(bare: &str, own_id: &str) -> bool {
+    let kind = bare.bytes().take_while(u8::is_ascii_lowercase).count();
+    let Some(rest) = bare[kind..].strip_prefix('-') else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if kind == 0 || digits == 0 {
+        return false;
+    }
+    let after = &rest[digits..];
+    if after.starts_with(|c: char| c.is_alphanumeric()) {
+        return false;
+    }
+    let found = &bare[..kind + 1 + digits];
+    found == own_id || after.is_empty() || after.starts_with([':', ']', ')', '*', '_', '`'])
 }
 
 #[test]
@@ -141,6 +159,16 @@ fn fragment_rules_reject_bad_fragments() {
         None
     );
     assert!(fragment_problem("fix-01.md", "x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "+ x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "1. x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "12. x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "fix-2: x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "feat-30\n").is_some());
+    assert!(fragment_problem("fix-1.md", "**perf-4**: x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "[fix-1] x\n").is_some());
+    assert!(fragment_problem("fix-1.md", "[fix-2] x\n").is_some());
+    assert_eq!(fragment_problem("fix-1.md", "Bumps 3.5 to 4\n"), None);
+    assert_eq!(fragment_problem("fix-1.md", "fix-ups land\n"), None);
 }
 
 #[test]
