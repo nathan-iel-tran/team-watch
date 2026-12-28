@@ -142,6 +142,15 @@ fn board_with_no_repos_in_scope_asks_nothing() {
 }
 
 #[test]
+fn board_answer_without_closed_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = json!({"data": {"issues": {"nodes": []}, "open_prs": {"nodes": []}, "merged": {"nodes": []}}}).to_string();
+    logging_gh(dir.path(), &answer);
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    assert!(sources::board(&runner(dir.path()), "example-owner", &repos(), now).is_err());
+}
+
+#[test]
 fn board_flags_a_full_closed_search() {
     let dir = tempfile::tempdir().unwrap();
     let node = json!({"number": 1, "repository": {"nameWithOwner": "example-owner/app"}});
