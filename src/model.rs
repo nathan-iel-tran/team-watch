@@ -688,10 +688,15 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     if !stale {
         return model;
     }
-    let mut last = build_pass(src, clock, true);
-    let Some(since) = last.header.github_at.take() else {
+    if model.header.github_at.is_none() {
         return model;
-    };
+    }
+    let last = build_pass(src, clock, true);
+    let fetched: BTreeMap<String, Timestamp> = src
+        .boards
+        .iter()
+        .filter_map(|(owner, board)| Some((owner.to_lowercase(), board.at?)))
+        .collect();
     let held: BTreeSet<(String, u64)> = held_jobs(&model.stations);
     let Stations {
         intake, needs_you, ..
@@ -707,7 +712,14 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             if held.contains(&(job.repo.to_lowercase(), job.issue)) {
                 continue;
             }
-            job.stale_since = Some(since.clone());
+            job.stale_since = fetched
+                .get(&owner_of(&job.repo))
+                .map(|at| iso(*at))
+                .or_else(|| model.header.github_at.clone());
+            if job.pr_url.is_some() {
+                job.ci = "unknown";
+                job.reviewed = None;
+            }
             target.jobs.push(job);
         }
     }

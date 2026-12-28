@@ -1359,6 +1359,93 @@ fn a_github_that_never_answered_has_no_stale_jobs() {
     assert!(m.stations.needs_you.jobs.is_empty());
 }
 
+fn org_issue(number: u64, labels: &[&str]) -> BoardIssue {
+    serde_json::from_value(json!({
+        "number": number, "title": format!("title {number}"),
+        "url": format!("https://github.com/example-org/svc/issues/{number}"),
+        "createdAt": "2026-12-12T00:00:00Z",
+        "repository": {"nameWithOwner": "example-org/svc"},
+        "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
+    }))
+    .unwrap()
+}
+
+fn two_owner_world(org: Source<Board>) -> Sources {
+    let mut sources = world(
+        vec![],
+        board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER, "example-org"],
+            "repos": [format!("{OWNER}/app"), "example-org/svc"],
+            "truncated": false, "truncated_owners": [],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources.boards.insert("example-org".into(), org);
+    sources
+}
+
+#[test]
+fn with_one_owner_down_the_live_owners_job_is_shown_once_and_not_stale() {
+    let mut org = stale_board(board(vec![org_issue(9, &["ready"])], vec![], vec![]));
+    org.error = Some("gh exited 1".into());
+    let m = build(&two_owner_world(org));
+    assert_eq!(refs(&m.stations.intake), ["app#5", "svc#9"]);
+    assert_eq!(
+        stale_since(&m.stations.intake),
+        [None, Some("2026-12-16T20:58:00Z")]
+    );
+}
+
+#[test]
+fn each_stale_job_carries_its_own_owners_fetch_time() {
+    let mut old = stale_board(board(vec![org_issue(9, &["ready"])], vec![], vec![]));
+    old.at = Some(at("2026-12-16T20:00:00Z"));
+    let mut sources = two_owner_world(old);
+    sources.boards.insert(
+        OWNER.into(),
+        stale_board(board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        )),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.intake), ["app#5", "svc#9"]);
+    assert_eq!(
+        stale_since(&m.stations.intake),
+        [Some("2026-12-16T20:58:00Z"), Some("2026-12-16T20:00:00Z")]
+    );
+}
+
+#[test]
+fn a_stale_job_never_claims_a_ci_or_review_state() {
+    let mut sources = world(
+        vec![record("web", 2, "pr", json!({"pr": pr_url("web", 20)}))],
+        board(vec![], vec![], vec![]),
+    );
+    sources.boards.insert(
+        OWNER.into(),
+        stale_board(board(
+            vec![issue("web", 2, &["needs-human"], "2026-12-11T00:00:00Z")],
+            vec![open_pr("web", 20, &["REVIEWED"], Some("SUCCESS"))],
+            vec![],
+        )),
+    );
+    let m = build(&sources);
+    let job = &m.stations.needs_you.jobs[0];
+    assert_eq!(job.stale_since.as_deref(), Some("2026-12-16T20:58:00Z"));
+    assert_eq!(job.ci, "unknown");
+    assert_eq!(job.reviewed, None);
+}
+
 #[test]
 fn stale_jobs_survive_a_failed_scope_too() {
     let mut sources = world(vec![], two_job_board());

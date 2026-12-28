@@ -39,6 +39,14 @@ The collectors SHALL refresh local sources every 5 seconds, unless `TEAM_WATCH_L
 - **WHEN** an owner's board fetched at 20:58 held a `ready` issue and a `needs-human` issue and the next refresh failed
 - **THEN** intake and needs you are `unknown`, still hold those two jobs, each with `stale_since` 20:58, and the page draws them under the `?` header marked stale with their age
 
+#### Scenario: Stale jobs are not guessed current
+- **WHEN** a stale job has a PR
+- **THEN** its `ci` is `unknown` and its `reviewed` is `null`, each stale job carries its own owner's last good fetch time, and the page's overflow list and job panel mark it stale too
+
+#### Scenario: Counts hold live jobs only
+- **WHEN** needs you holds one live job and two stale jobs
+- **THEN** the top bar, footer and tab title read `≥1 ?`, never counting the stale jobs
+
 #### Scenario: Live data wins over stale
 - **WHEN** the refresh failed and a run record of the same job places it at needs you
 - **THEN** the job appears once and carries no `stale_since`

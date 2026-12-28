@@ -23,10 +23,12 @@ function staleModel() {
     station.jobs = jobs.map((job) => ({ ...job, stale_since: since }));
   };
   const intake = model.stations.intake.jobs;
-  const needs = model.stations.needs_you.jobs.filter((j) => j.status === null);
-  assert.ok(intake.length > 0 && needs.length > 0);
+  const needs = model.stations.needs_you.jobs;
+  const stale = needs.filter((j) => j.status === null);
+  assert.ok(intake.length > 0 && stale.length > 0 && stale.length < needs.length);
   keep(model.stations.intake, intake);
-  keep(model.stations.needs_you, needs);
+  keep(model.stations.needs_you, stale);
+  model.stations.needs_you.jobs.unshift(...needs.filter((j) => j.status !== null));
   return model;
 }
 
@@ -59,19 +61,44 @@ describe("last good jobs while GitHub is failing", () => {
     });
   });
 
-  it("draws needs you jobs the same way and still counts them with a ?", async () => {
+  it("counts only the jobs the live data still holds", async () => {
     const model = staleModel();
     const count = model.stations.needs_you.jobs.length;
+    const live = model.stations.needs_you.jobs.filter((j) => !j.stale_since).length;
+    assert.ok(live < count);
     await served(model, async (page) => {
       const rows = await page.$$eval('[data-station="needs_you"] .need', (els) =>
         els.map((e) => ({ stale: e.querySelector("[data-job]").dataset.stale, note: e.querySelector(".stale-note")?.textContent })),
       );
       assert.equal(rows.length, count);
-      for (const row of rows) {
-        assert.equal(row.stale, "true");
-        assert.match(row.note, /^stale \d+[sm] ago$/);
-      }
-      assert.equal(await page.textContent('[data-meta="needs"]'), `Needs you ≥${count} ?`);
+      const marked = rows.filter((r) => r.stale === "true");
+      assert.equal(marked.length, count - live);
+      for (const row of marked) assert.match(row.note, /^stale \d+[sm] ago$/);
+      for (const row of rows.filter((r) => r.stale !== "true")) assert.equal(row.note, undefined);
+      assert.equal(await page.textContent('[data-meta="needs"]'), `Needs you ≥${live} ?`);
+      assert.equal(await page.title(), `(≥${live}) team-watch`);
+    });
+  });
+
+  it("reads ≥0 ? when only stale jobs are held", async () => {
+    const model = staleModel();
+    model.stations.needs_you.jobs = model.stations.needs_you.jobs.filter((j) => j.stale_since);
+    await served(model, async (page) => {
+      assert.equal(await page.textContent('[data-meta="needs"]'), "Needs you ≥0 ?");
+    });
+  });
+
+  it("marks stale jobs in the overflow list and the job panel", async () => {
+    const model = staleModel();
+    const first = model.stations.intake.jobs[0];
+    model.stations.intake.jobs = Array.from({ length: 7 }, (_, i) => ({ ...first, issue: 500 + i }));
+    await served(model, async (page) => {
+      await page.click('[data-more="intake"]');
+      const notes = await page.$$eval("#panel .row .stale-note", (els) => els.map((e) => e.textContent));
+      assert.equal(notes.length, 7);
+      assert.ok(notes.every((n) => /^stale \d+[sm] ago$/.test(n)), `${notes}`);
+      await page.click("#panel .row");
+      assert.match(await page.textContent("#panel .facts"), /Stalestale, last seen \d+[sm] ago/);
     });
   });
 

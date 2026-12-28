@@ -162,7 +162,9 @@
     return note;
   }
 
-  const stalePill = (job) => (job.stale_since ? unit(job, staleNote(job)) : pill(job));
+  const liveCount = (jobs) => jobs.filter((j) => !j.stale_since).length;
+
+  const stalePill =(job) => (job.stale_since ? unit(job, staleNote(job)) : pill(job));
 
   const stuckTag = () => el("span", "stuck-tag", "Stuck");
 
@@ -238,7 +240,7 @@
     const head = resetHead(section, st);
     const jobs = $(".jobs", section);
     const list = st.jobs;
-    markUnknown(head, st, list.length);
+    markUnknown(head, st, liveCount(list));
     const shown = list.length > OVERFLOW_OVER ? list.slice(0, SHOWN) : list;
     const nodes = shown.map(build);
     if (list.length > OVERFLOW_OVER) nodes.push(moreButton(name, list.length - SHOWN));
@@ -296,7 +298,7 @@
     const section = station("needs_you");
     const head = resetHead(section, st);
     const list = st.jobs;
-    markUnknown(head, st, list.length);
+    markUnknown(head, st, liveCount(list));
     if (st.state === "ok") head.append(el("span", "count", String(list.length)));
     const nodes = list.map((job) => {
       const item = el("div", "need");
@@ -342,11 +344,11 @@
 
   function needsCount(needs) {
     const unknown = needs.state !== "ok";
-    return `${unknown ? "≥" : ""}${needs.jobs.length}${unknown ? " ?" : ""}`;
+    return `${unknown ? "≥" : ""}${liveCount(needs.jobs)}${unknown ? " ?" : ""}`;
   }
 
   function paintNeedsCount(needs) {
-    const waiting = needs.jobs.length;
+    const waiting = liveCount(needs.jobs);
     const unknown = needs.state !== "ok";
     const bar = $('[data-meta="needs"]');
     bar.dataset.hot = String(unknown || waiting > 0);
@@ -641,6 +643,11 @@
     const { job, slot, station: where } = entry;
     const list = el("dl", "facts");
     fact(list, "Station", slot ? `Engineer ${slot.slot}` : STATION_LABELS[where]);
+    if (job.stale_since) {
+      const since = el("span", "stale-note", "stale, last seen ");
+      since.append(agoSpan(job.stale_since));
+      fact(list, "Stale", since);
+    }
     if (job.stuck) fact(list, "Stuck", stuckFact(job.stuck));
     if (slot) {
       const step = el("span");
@@ -690,6 +697,7 @@
       row.type = "button";
       row.dataset.listJob = jobKey(job);
       row.append(dot(job.repo), el("span", "ref", `#${job.issue} ${shortName(job.repo)}`), el("span", "row-title", job.title ?? NO_TITLE));
+      if (job.stale_since) row.append(staleNote(job));
       return row;
     });
     const list = el("div", "rows");
