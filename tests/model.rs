@@ -1285,6 +1285,92 @@ fn the_last_good_github_time_survives_a_newer_error() {
     assert_eq!(m.stations.intake.state, State::Unknown);
 }
 
+fn stale_board(good: Board) -> Source<Board> {
+    Source {
+        value: Some(good),
+        at: Some(at("2026-12-16T20:58:00Z")),
+        error: Some("gh exited 1".into()),
+    }
+}
+
+fn two_job_board() -> Board {
+    board(
+        vec![
+            issue("app", 1, &["ready"], "2026-12-10T00:00:00Z"),
+            issue("web", 2, &["needs-human"], "2026-12-11T00:00:00Z"),
+            issue("worker", 3, &["claimed:eng"], "2026-12-12T00:00:00Z"),
+        ],
+        vec![],
+        vec![],
+    )
+}
+
+fn stale_since(station: &Station) -> Vec<Option<&str>> {
+    station
+        .jobs
+        .iter()
+        .map(|j| j.stale_since.as_deref())
+        .collect()
+}
+
+#[test]
+fn last_good_intake_and_needs_you_jobs_survive_a_failed_refresh_marked_stale() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources
+        .boards
+        .insert(OWNER.into(), stale_board(two_job_board()));
+    let m = build(&sources);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert_eq!(m.stations.needs_you.state, State::Unknown);
+    assert_eq!(refs(&m.stations.intake), ["app#1"]);
+    assert_eq!(refs(&m.stations.needs_you), ["web#2"]);
+    assert_eq!(
+        stale_since(&m.stations.intake),
+        [Some("2026-12-16T20:58:00Z")]
+    );
+    assert_eq!(
+        stale_since(&m.stations.needs_you),
+        [Some("2026-12-16T20:58:00Z")]
+    );
+    assert!(m.stations.dispatch.jobs.is_empty());
+    assert_eq!(m.stations.dispatch.state, State::Unknown);
+}
+
+#[test]
+fn a_job_the_live_data_places_is_not_marked_stale() {
+    let mut sources = world(
+        vec![record("web", 2, "question", json!({"question": "which?"}))],
+        board(vec![], vec![], vec![]),
+    );
+    sources
+        .boards
+        .insert(OWNER.into(), stale_board(two_job_board()));
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.needs_you), ["web#2"]);
+    assert_eq!(stale_since(&m.stations.needs_you), [None]);
+}
+
+#[test]
+fn a_github_that_never_answered_has_no_stale_jobs() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    failed_github(&mut sources, "HTTP 502");
+    let m = build(&sources);
+    assert!(m.stations.intake.jobs.is_empty());
+    assert!(m.stations.needs_you.jobs.is_empty());
+}
+
+#[test]
+fn stale_jobs_survive_a_failed_scope_too() {
+    let mut sources = world(vec![], two_job_board());
+    sources.scope.fail("scope exited 1");
+    let m = build(&sources);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert_eq!(refs(&m.stations.intake), ["app#1"]);
+    assert_eq!(refs(&m.stations.needs_you), ["web#2"]);
+    assert_eq!(stale_since(&m.stations.intake).len(), 1);
+    assert!(stale_since(&m.stations.intake)[0].is_some());
+}
+
 #[test]
 fn rules_eight_and_nine_need_record_status_pr() {
     let sources = world(

@@ -145,6 +145,7 @@
 
   function pill(job) {
     const button = jobButton("pill", job);
+    if (job.stale_since) button.dataset.stale = "true";
     button.append(dot(job.repo), el("span", "ref", `#${job.issue}`), el("span", "short", shortName(job.repo)));
     return button;
   }
@@ -154,6 +155,14 @@
     age.dataset.ago = since;
     return age;
   }
+
+  function staleNote(job) {
+    const note = el("span", "caption stale-note", "stale ");
+    note.append(agoSpan(job.stale_since));
+    return note;
+  }
+
+  const stalePill = (job) => (job.stale_since ? unit(job, staleNote(job)) : pill(job));
 
   const stuckTag = () => el("span", "stuck-tag", "Stuck");
 
@@ -292,6 +301,7 @@
     const nodes = list.map((job) => {
       const item = el("div", "need");
       item.append(pill(job));
+      if (job.stale_since) item.append(staleNote(job));
       if (job.title) item.append(el("span", "need-title", job.title));
       const why = job.question ?? job.reason;
       if (why) item.append(el("span", "reason", why));
@@ -925,7 +935,7 @@
     const before = state.placed ? rectsOfJobs() : null;
     root.dataset.conn = state.conn;
     const { stations } = model;
-    paintStation("intake", stations.intake, pill);
+    paintStation("intake", stations.intake, stalePill);
     paintDispatch(stations.dispatch, model.header, model.sources);
     paintEngineers(stations.engineers);
     paintStation("review", stations.review, (job) => unit(job, reviewCaption(job)));
