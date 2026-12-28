@@ -313,7 +313,7 @@ fn a_github_refresh_queries_every_owner_at_once_after_the_scope() {
 }
 
 #[test]
-fn a_scope_failure_fails_every_board_with_its_reason_and_asks_github_nothing() {
+fn a_scope_failure_fails_every_board_with_a_pointer_to_the_scope_and_asks_github_nothing() {
     let world = world(
         "case \"$1\" in --json) echo '[]';; --scope-json) echo 'search failed' >&2; exit 1;; esac",
     );
@@ -324,7 +324,9 @@ fn a_scope_failure_fails_every_board_with_its_reason_and_asks_github_nothing() {
     assert!(sources.scope.good().is_err());
     let error = sources.boards["example-owner"].good().unwrap_err();
     assert!(error.contains("scope unavailable"), "{error}");
-    assert!(error.contains("search failed"), "{error}");
+    assert!(!error.contains("search failed"), "{error}");
+    let scope_error = sources.scope.good().unwrap_err();
+    assert!(scope_error.contains("search failed"), "{scope_error}");
     assert!(!world.bin.path().join("gh-calls").exists());
 }
 
