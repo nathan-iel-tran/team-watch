@@ -14,7 +14,7 @@ after(async () => {
 const panel = (page) => page.$eval("#panel", (e) => e.textContent);
 const SIZES = [
   { width: 390, height: 844 },
-  { width: 1440, height: 900 },
+  { width: 1280, height: 800 },
 ];
 
 for (const size of SIZES) {

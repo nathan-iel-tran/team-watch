@@ -1,1 +1,1 @@
-A long issue title in the Up next claim rows now ends in an ellipsis instead of clipping mid-word.
+A long issue title in the Up next claim rows is cut with a visible ellipsis on one line, and the rank stays fully visible.
