@@ -258,6 +258,7 @@ expression: model(&output)
   },
   "today": {
     "answered": 1,
+    "by_hand": null,
     "failed": null,
     "shipped": null
   },

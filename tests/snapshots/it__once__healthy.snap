@@ -383,6 +383,7 @@ expression: model(&output)
   },
   "today": {
     "answered": 1,
+    "by_hand": 0,
     "failed": 1,
     "shipped": 1
   },

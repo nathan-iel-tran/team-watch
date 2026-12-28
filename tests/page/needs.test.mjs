@@ -210,7 +210,7 @@ describe("what a Needs you row says", () => {
       title: "Rotate the signing key",
       reason: null,
     });
-    assert.deepEqual(byJob["example-owner/web#6"], { job: "example-owner/web#6", title: null, reason: "tests red" });
+    assert.deepEqual(byJob["example-owner/web#6"], { job: "example-owner/web#6", title: "title unavailable", reason: "tests red" });
     const all = await text(page, '[data-station="needs_you"]');
     assert.ok(!/needs-human/.test(all) && !/\bquestion\b/.test(all), all);
     await context.close();

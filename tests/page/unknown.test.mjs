@@ -39,11 +39,10 @@ describe("unknown values are never drawn as known ones", () => {
     await served(model, "manual", async (page) => {
       await live(page);
       assert.equal(await text(page, '[data-station="review"] .caption'), "CI ? · review ?");
-      assert.equal(await text(page, '[data-meta="tick"]'), "next tick ?");
-      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
-      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), "tick time unknown");
+      assert.equal(await text(page, "#panel .big"), "?");
+      assert.match(await text(page, "#panel .big + .caption"), /^tick time unknown · /);
       assert.equal(await text(page, '[data-station="chief_answer"] .note'), "? answered today");
-      assert.equal(await text(page, '[data-foot="today"]'), "Today 1 shipped · 1 failed · ? answered");
+      assert.equal(await text(page, '[data-foot="today"]'), "Today 1 shipped · 0 merged by hand · 1 failed · ? answered");
       assert.match(await text(page, '[data-station="librarian"] .note'), /last \?$/);
     });
   });
@@ -54,8 +53,8 @@ describe("unknown values are never drawn as known ones", () => {
     assert.equal(model.header.next_tick_reason, TICK_REASON);
     await served(model, "manual", async (page) => {
       await live(page);
-      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
-      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), TICK_REASON);
+      assert.equal(await text(page, "#panel .big"), "?");
+      assert.match(await text(page, "#panel .big + .caption"), new RegExp(`^${TICK_REASON} · `));
     });
   });
 
@@ -66,8 +65,8 @@ describe("unknown values are never drawn as known ones", () => {
     assert.ok(model.sources.schedule.error.includes(SCHEDULE_ERROR), model.sources.schedule.error);
     await served(model, "manual", async (page) => {
       await live(page);
-      assert.equal(await text(page, '[data-station="dispatch"] .clock'), "?");
-      assert.equal(await text(page, '[data-station="dispatch"] .tick .caption'), model.sources.schedule.error);
+      assert.equal(await text(page, "#panel .big"), "?");
+      assert.ok((await text(page, "#panel .big + .caption")).startsWith(`${model.sources.schedule.error} · `));
     });
   });
 

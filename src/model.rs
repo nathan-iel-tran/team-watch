@@ -162,6 +162,8 @@ pub struct Stations {
 #[derive(Debug, Serialize)]
 pub struct Today {
     pub shipped: Option<usize>,
+    /// In-scope PRs merged today that no run record names; `None` while GitHub is unknown.
+    pub by_hand: Option<usize>,
     pub failed: Option<usize>,
     pub answered: Option<usize>,
 }
@@ -240,6 +242,9 @@ pub struct Job {
     /// When the last good GitHub data that placed this job was fetched; absent for a job the live data places.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_since: Option<String>,
+    /// True when the GitHub board lists the issue as closed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -507,6 +512,7 @@ fn job(
         flag,
         stuck: None,
         stale_since: None,
+        closed: view.is_some_and(|v| v.is_closed(repo, number)),
     }
 }
 
@@ -957,8 +963,23 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
         })
         .collect();
     let counted = record_station_gap.is_none();
+    let recorded_prs: BTreeSet<String> = latest
+        .values()
+        .filter_map(|r| r.pr.as_deref().filter(|p| !p.is_empty()))
+        .map(str::to_lowercase)
+        .collect();
     let today = Today {
         shipped: (counted && gap.is_none()).then_some(merged_today.len()),
+        by_hand: (counted && gap.is_none()).then(|| {
+            view.merged
+                .iter()
+                .filter(|(url, _)| !recorded_prs.contains(*url))
+                .filter(|(url, m)| {
+                    stamp(Some(&m.merged_at), url, &mut warnings)
+                        .is_some_and(|at| at >= clock.midnight)
+                })
+                .count()
+        }),
         failed: (counted && gap.is_none()).then(|| {
             latest
                 .values()

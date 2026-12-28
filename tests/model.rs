@@ -1875,3 +1875,61 @@ fn up_next_carries_the_librarian_and_miner_times_or_their_reasons() {
         Some("no timer installed")
     );
 }
+
+#[test]
+fn prs_merged_today_that_no_record_names_count_as_by_hand() {
+    let sources = world(
+        vec![record("web", 1, "pr", json!({"pr": pr_url("web", 10)}))],
+        board(
+            vec![],
+            vec![],
+            vec![
+                merged("web", 10, "2026-12-16T20:30:00Z"),
+                merged("web", 20, "2026-12-16T20:40:00Z"),
+                merged("app", 30, "2026-12-16T20:50:00Z"),
+                merged("app", 40, "2026-12-16T12:59:59Z"),
+            ],
+        ),
+    );
+    let m = build(&sources);
+    assert_eq!(m.today.shipped, Some(1));
+    assert_eq!(m.today.by_hand, Some(2));
+}
+
+#[test]
+fn by_hand_is_unknown_not_zero_while_github_is_down() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    failed_github(&mut sources, "gh exited 1");
+    let m = build(&sources);
+    assert_eq!(m.today.by_hand, None);
+    assert_eq!(
+        serde_json::to_value(&m).unwrap()["today"]["by_hand"],
+        Value::Null
+    );
+}
+
+#[test]
+fn a_needs_you_job_on_a_closed_issue_says_so() {
+    let mut open_board = board(vec![], vec![], vec![]);
+    open_board.closed = vec![closed("app", 7)];
+    let sources = world(
+        vec![
+            record("app", 7, "question", json!({})),
+            record("app", 8, "question", json!({})),
+        ],
+        open_board,
+    );
+    let m = build(&sources);
+    let flags: Vec<(u64, bool)> = m
+        .stations
+        .needs_you
+        .jobs
+        .iter()
+        .map(|j| (j.issue, j.closed))
+        .collect();
+    assert_eq!(flags, [(7, true), (8, false)]);
+    let json = serde_json::to_value(&m).unwrap();
+    assert!(json["stations"]["needs_you"]["jobs"][1]
+        .get("closed")
+        .is_none());
+}
