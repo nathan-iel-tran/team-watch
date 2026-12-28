@@ -164,7 +164,7 @@
 
   const liveCount = (jobs) => jobs.filter((j) => !j.stale_since).length;
 
-  const stalePill =(job) => (job.stale_since ? unit(job, staleNote(job)) : pill(job));
+  const stalePill = (job) => (job.stale_since ? unit(job, staleNote(job)) : pill(job));
 
   const stuckTag = () => el("span", "stuck-tag", "Stuck");
 
