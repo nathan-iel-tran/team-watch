@@ -4,7 +4,9 @@ use jiff::{Timestamp, Zoned};
 use serde_json::{json, Value};
 use team_watch::collect::{Source, Sources};
 use team_watch::model::{self, Clock, Model, State, Station};
-use team_watch::sources::{Board, BoardIssue, BoardPr, Config, MergedPr, NextTick, Record, Tick};
+use team_watch::sources::{
+    Board, BoardIssue, BoardPr, ClosedIssue, Config, MergedPr, NextTick, Record, Tick,
+};
 use team_watch::sources::{Records, Scope};
 
 const SYDNEY_MORNING: &str = "2026-12-17T08:00:00+11:00[Australia/Sydney]";
@@ -67,8 +69,96 @@ fn board(issues: Vec<BoardIssue>, open_prs: Vec<BoardPr>, merged: Vec<MergedPr>)
         issues,
         open_prs,
         merged,
+        closed: Vec::new(),
         truncated: false,
     }
+}
+
+fn closed(repo: &str, number: u64) -> ClosedIssue {
+    serde_json::from_value(json!({
+        "number": number, "repository": {"nameWithOwner": format!("{OWNER}/{repo}")},
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_failed_record_whose_issue_is_closed_is_not_in_needs_you() {
+    let mut open_board = board(vec![], vec![], vec![]);
+    let sources = world(
+        vec![
+            record("app", 1, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record(
+                "app",
+                2,
+                "blocked",
+                json!({"ended": "2026-12-16T20:10:00Z"}),
+            ),
+            record("app", 3, "failed", json!({"ended": "2026-12-16T20:20:00Z"})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    let before = build(&sources);
+    assert_eq!(
+        refs(&before.stations.needs_you),
+        ["app#1", "app#2", "app#3"]
+    );
+    assert_eq!(before.today.failed, Some(3));
+
+    open_board.closed = vec![closed("app", 1), closed("app", 2)];
+    let after = build(&world(
+        vec![
+            record("app", 1, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record(
+                "app",
+                2,
+                "blocked",
+                json!({"ended": "2026-12-16T20:10:00Z"}),
+            ),
+            record("app", 3, "failed", json!({"ended": "2026-12-16T20:20:00Z"})),
+        ],
+        open_board,
+    ));
+    assert_eq!(refs(&after.stations.needs_you), ["app#3"]);
+    assert_eq!(
+        after.needs_you_first.unwrap().reference,
+        "example-owner/app#3"
+    );
+    assert_eq!(after.today.failed, Some(1));
+}
+
+#[test]
+fn failed_today_is_unknown_when_the_board_that_would_close_issues_is_down() {
+    let mut sources = world(
+        vec![
+            record("app", 1, "failed", json!({"ended": "2026-12-16T20:00:00Z"})),
+            record("app", 2, "failed", json!({"ended": "2026-12-16T20:10:00Z"})),
+            record("app", 3, "failed", json!({"ended": "2026-12-16T20:20:00Z"})),
+        ],
+        {
+            let mut b = board(vec![], vec![], vec![]);
+            b.closed = vec![closed("app", 1), closed("app", 2)];
+            b
+        },
+    );
+    assert_eq!(build(&sources).today.failed, Some(1));
+    failed_github(&mut sources, "scope unavailable");
+    assert_eq!(build(&sources).today.failed, None);
+}
+
+#[test]
+fn a_long_run_whose_process_just_exited_is_stuck_process_gone() {
+    let m = build(&world(
+        vec![record(
+            "app",
+            1,
+            "running",
+            json!({"started": "2026-12-16T20:00:00Z", "alive": false}),
+        )],
+        board(vec![], vec![], vec![]),
+    ));
+    assert_eq!(stuck_kinds(&m)[0].1, "process_gone");
+    let job = m.stations.engineers.slots[0].job.as_ref().unwrap();
+    assert_eq!(job.flag, None);
 }
 
 fn scope(repos: &[&str]) -> Scope {
@@ -809,7 +899,7 @@ fn github_down_marks_its_stations_unknown_and_keeps_record_jobs() {
     assert!(s.review.jobs.is_empty() && s.shipped.jobs.is_empty());
     assert_eq!(m.needs_you_first.unwrap().reference, "example-owner/web#4");
     assert_eq!(m.today.shipped, None);
-    assert_eq!(m.today.failed, Some(1));
+    assert_eq!(m.today.failed, None);
     assert!(!m.sources.github.ok);
     assert!(m.sources.local.ok);
     assert_eq!(m.header.github_at, None);

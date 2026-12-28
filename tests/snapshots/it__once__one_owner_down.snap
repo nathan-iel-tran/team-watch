@@ -365,7 +365,7 @@ expression: model(&output)
   },
   "today": {
     "answered": 1,
-    "failed": 1,
+    "failed": null,
     "shipped": null
   },
   "up_next": {

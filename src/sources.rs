@@ -305,10 +305,11 @@ pub fn last_report(dirs: &Dirs, kind: &str) -> Fetch<Option<String>> {
 
 const SEARCH_LIMIT: usize = 100;
 
-const QUERY: &str = "query($issues:String!,$open_prs:String!,$merged:String!){\
+const QUERY: &str = "query($issues:String!,$open_prs:String!,$merged:String!,$closed:String!){\
 issues:search(query:$issues,type:ISSUE,first:100){nodes{... on Issue{number title url createdAt repository{nameWithOwner} labels(first:20){nodes{name}}}}}\
 open_prs:search(query:$open_prs,type:ISSUE,first:100){nodes{... on PullRequest{number url isDraft repository{nameWithOwner} labels(first:20){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}\
-merged:search(query:$merged,type:ISSUE,first:100){nodes{... on PullRequest{number url mergedAt repository{nameWithOwner}}}}}";
+merged:search(query:$merged,type:ISSUE,first:100){nodes{... on PullRequest{number url mergedAt repository{nameWithOwner}}}}\
+closed:search(query:$closed,type:ISSUE,first:100){nodes{... on Issue{number repository{nameWithOwner}}}}}";
 
 fn labels<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]
@@ -396,12 +397,20 @@ pub struct MergedPr {
     pub repo: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ClosedIssue {
+    pub number: u64,
+    #[serde(rename = "repository", deserialize_with = "repository")]
+    pub repo: String,
+}
+
 /// One owner's answer from the GitHub board query.
 #[derive(Debug)]
 pub struct Board {
     pub issues: Vec<BoardIssue>,
     pub open_prs: Vec<BoardPr>,
     pub merged: Vec<MergedPr>,
+    pub closed: Vec<ClosedIssue>,
     pub truncated: bool,
 }
 
@@ -415,6 +424,7 @@ struct Data {
     issues: Nodes<BoardIssue>,
     open_prs: Nodes<BoardPr>,
     merged: Nodes<MergedPr>,
+    closed: Nodes<ClosedIssue>,
 }
 
 #[derive(Deserialize)]
@@ -436,16 +446,34 @@ fn yesterday_utc(now: Timestamp) -> Fetch<String> {
     Ok(day.strftime("%Y-%m-%d").to_string())
 }
 
-/// One `gh api graphql` call for `owner`: ready, claimed, question and needs-human issues,
-/// open PRs, and PRs merged since yesterday (UTC).
-pub fn board(runner: &Runner, owner: &str, now: Timestamp) -> Fetch<Board> {
-    let issues =
-        format!("user:{owner} is:issue is:open label:ready,claimed:eng,question,needs-human");
-    let open_prs = format!("user:{owner} is:pr is:open");
-    let merged = format!(
-        "user:{owner} is:pr is:merged merged:>={}",
-        yesterday_utc(now)?
-    );
+fn repo_owner(repo: &str) -> &str {
+    repo.split('/').next().unwrap_or(repo)
+}
+
+/// One `gh api graphql` call for `owner`, searching only `repos` (the in-scope repos; those of other
+/// owners are ignored): ready, claimed, question and needs-human issues, open PRs, PRs merged since
+/// yesterday (UTC) and issues closed since yesterday. With no repo of the owner in scope nothing is asked.
+pub fn board(runner: &Runner, owner: &str, repos: &[String], now: Timestamp) -> Fetch<Board> {
+    let scoped: Vec<String> = repos
+        .iter()
+        .filter(|r| repo_owner(r).eq_ignore_ascii_case(owner))
+        .map(|r| format!("repo:{r}"))
+        .collect();
+    if scoped.is_empty() {
+        return Ok(Board {
+            issues: Vec::new(),
+            open_prs: Vec::new(),
+            merged: Vec::new(),
+            closed: Vec::new(),
+            truncated: false,
+        });
+    }
+    let scoped = scoped.join(" ");
+    let since = yesterday_utc(now)?;
+    let issues = format!("{scoped} is:issue is:open label:ready,claimed:eng,question,needs-human");
+    let open_prs = format!("{scoped} is:pr is:open");
+    let merged = format!("{scoped} is:pr is:merged merged:>={since}");
+    let closed = format!("{scoped} is:issue is:closed closed:>={since}");
     let args = [
         "api",
         "graphql",
@@ -457,6 +485,8 @@ pub fn board(runner: &Runner, owner: &str, now: Timestamp) -> Fetch<Board> {
         &format!("open_prs={open_prs}"),
         "-f",
         &format!("merged={merged}"),
+        "-f",
+        &format!("closed={closed}"),
     ];
     let answer: Answer = parse("gh api graphql", &runner.github("gh", &args)?)?;
     let data = match (answer.data, answer.errors.first()) {
@@ -468,6 +498,7 @@ pub fn board(runner: &Runner, owner: &str, now: Timestamp) -> Fetch<Board> {
         data.issues.nodes.len(),
         data.open_prs.nodes.len(),
         data.merged.nodes.len(),
+        data.closed.nodes.len(),
     ]
     .iter()
     .any(|&n| n >= SEARCH_LIMIT);
@@ -475,6 +506,7 @@ pub fn board(runner: &Runner, owner: &str, now: Timestamp) -> Fetch<Board> {
         issues: data.issues.nodes,
         open_prs: data.open_prs.nodes,
         merged: data.merged.nodes,
+        closed: data.closed.nodes,
         truncated,
     })
 }

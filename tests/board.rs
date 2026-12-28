@@ -44,8 +44,13 @@ fn gh_answer(issues: usize) -> String {
         "issues": {"nodes": (1..=issues).map(node).collect::<Vec<_>>()},
         "open_prs": {"nodes": [{"number": 4, "url": "https://github.com/example-owner/web/pull/4", "isDraft": false, "repository": {"nameWithOwner": "example-owner/web"}, "labels": {"nodes": [{"name": "REVIEWED"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}]},
         "merged": {"nodes": [{"number": 3, "url": "https://github.com/example-owner/web/pull/3", "mergedAt": "2026-12-22T20:30:00Z", "repository": {"nameWithOwner": "example-owner/web"}}]},
+        "closed": {"nodes": [{"number": 9, "repository": {"nameWithOwner": "example-owner/app"}}]},
     }})
     .to_string()
+}
+
+fn repos() -> Vec<String> {
+    vec!["example-owner/app".into(), "example-owner/web".into()]
 }
 
 fn logging_gh(dir: &Path, answer: &str) {
@@ -65,7 +70,7 @@ fn board_parses_one_owner_with_one_call() {
     let dir = tempfile::tempdir().unwrap();
     logging_gh(dir.path(), &gh_answer(2));
     let now = "2026-12-23T09:00:00Z".parse().unwrap();
-    let board = sources::board(&runner(dir.path()), "example-owner", now).unwrap();
+    let board = sources::board(&runner(dir.path()), "example-owner", &repos(), now).unwrap();
     assert_eq!(board.issues.len(), 2);
     assert_eq!(board.issues[0].labels, ["ready"]);
     assert_eq!(board.issues[0].repo, "example-owner/app");
@@ -81,10 +86,83 @@ fn board_parses_one_owner_with_one_call() {
     assert!(log.starts_with("api graphql "), "{log}");
     assert!(log.contains("merged:>=2026-12-22"), "{log}");
     assert!(
+        log.contains("repo:example-owner/app repo:example-owner/web is:issue is:open label:ready,claimed:eng,question,needs-human"),
+        "{log}"
+    );
+    assert!(
+        log.contains("repo:example-owner/app repo:example-owner/web is:pr is:open"),
+        "{log}"
+    );
+    assert!(
         log.contains(
-            "user:example-owner is:issue is:open label:ready,claimed:eng,question,needs-human"
+            "repo:example-owner/app repo:example-owner/web is:pr is:merged merged:>=2026-12-22"
         ),
         "{log}"
+    );
+    assert!(
+        log.contains(
+            "repo:example-owner/app repo:example-owner/web is:issue is:closed closed:>=2026-12-22"
+        ),
+        "{log}"
+    );
+    assert!(!log.contains("user:"), "{log}");
+    assert_eq!(board.closed.len(), 1);
+    assert_eq!(board.closed[0].number, 9);
+    assert_eq!(board.closed[0].repo, "example-owner/app");
+}
+
+#[test]
+fn board_searches_only_the_repos_of_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    logging_gh(dir.path(), &gh_answer(1));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    let repos = vec![
+        "example-org/svc".to_string(),
+        "example-owner/App".to_string(),
+        "example-owner/web".to_string(),
+    ];
+    sources::board(&runner(dir.path()), "example-owner", &repos, now).unwrap();
+    let log = fs::read_to_string(dir.path().join("gh.log")).unwrap();
+    assert!(
+        log.contains("repo:example-owner/App repo:example-owner/web is:pr is:open"),
+        "{log}"
+    );
+    assert!(!log.contains("example-org"), "{log}");
+}
+
+#[test]
+fn board_with_no_repos_in_scope_asks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    logging_gh(dir.path(), &gh_answer(1));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    let board = sources::board(&runner(dir.path()), "example-owner", &[], now).unwrap();
+    assert!(board.issues.is_empty() && board.open_prs.is_empty() && board.merged.is_empty());
+    assert!(board.closed.is_empty() && !board.truncated);
+    assert!(!dir.path().join("gh.log").exists());
+}
+
+#[test]
+fn board_answer_without_closed_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = json!({"data": {"issues": {"nodes": []}, "open_prs": {"nodes": []}, "merged": {"nodes": []}}}).to_string();
+    logging_gh(dir.path(), &answer);
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    assert!(sources::board(&runner(dir.path()), "example-owner", &repos(), now).is_err());
+}
+
+#[test]
+fn board_flags_a_full_closed_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = json!({"number": 1, "repository": {"nameWithOwner": "example-owner/app"}});
+    let answer = json!({"data": {"issues": {"nodes": []}, "open_prs": {"nodes": []}, "merged": {"nodes": []},
+        "closed": {"nodes": vec![node; 100]}}})
+    .to_string();
+    logging_gh(dir.path(), &answer);
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    assert!(
+        sources::board(&runner(dir.path()), "example-owner", &repos(), now)
+            .unwrap()
+            .truncated
     );
 }
 
@@ -94,7 +172,7 @@ fn board_flags_a_full_search() {
     logging_gh(dir.path(), &gh_answer(100));
     let now = "2026-12-23T09:00:00Z".parse().unwrap();
     assert!(
-        sources::board(&runner(dir.path()), "example-owner", now)
+        sources::board(&runner(dir.path()), "example-owner", &repos(), now)
             .unwrap()
             .truncated
     );
@@ -105,7 +183,7 @@ fn board_failure_carries_the_reason() {
     let dir = tempfile::tempdir().unwrap();
     failing(dir.path(), "gh", 1, "gh: HTTP 502");
     let now = "2026-12-23T09:00:00Z".parse().unwrap();
-    let err = sources::board(&runner(dir.path()), "example-owner", now)
+    let err = sources::board(&runner(dir.path()), "example-owner", &repos(), now)
         .unwrap_err()
         .to_string();
     assert!(
@@ -123,7 +201,7 @@ fn board_graphql_errors_are_source_errors() {
         r#"{"errors":[{"message":"rate limited"}]}"#,
     );
     let now = "2026-12-23T09:00:00Z".parse().unwrap();
-    let err = sources::board(&runner(dir.path()), "example-owner", now)
+    let err = sources::board(&runner(dir.path()), "example-owner", &repos(), now)
         .unwrap_err()
         .to_string();
     assert!(err.contains("rate limited"), "{err}");
@@ -135,7 +213,7 @@ fn board_timeout_is_a_source_error() {
     fake(dir.path(), "gh", "exec sleep 5");
     let r = runner(dir.path()).with_timeouts(Duration::from_secs(30), Duration::from_millis(200));
     let now = "2026-12-23T09:00:00Z".parse().unwrap();
-    let err = sources::board(&r, "example-owner", now)
+    let err = sources::board(&r, "example-owner", &repos(), now)
         .unwrap_err()
         .to_string();
     assert!(err.contains("gh timed out"), "{err}");

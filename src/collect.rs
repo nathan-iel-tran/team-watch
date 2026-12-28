@@ -262,33 +262,39 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-/// Runs `team-status --scope-json` and one `gh api graphql` per owner, all at the same time.
-/// Without owners (the config failed) no board is queried and the config error is carried to
-/// `apply_github`.
+/// Runs `team-status --scope-json`, then one `gh api graphql` per owner at the same time, each
+/// searching only that owner's in-scope repos. Without owners (the config failed) no board is
+/// queried and the config error is carried to `apply_github`; without a scope every board fails
+/// with the scope error.
 pub fn fetch_github(runner: &Runner, owners: Fetch<Vec<String>>, now: Timestamp) -> GithubFetch {
-    std::thread::scope(|s| {
-        let scope = s.spawn(|| sources::scope(runner));
-        let (config_error, queries) = match owners {
-            Ok(owners) => (
-                None,
-                owners
+    let scope = sources::scope(runner);
+    let (config_error, boards) = match owners {
+        Ok(owners) => {
+            let repos = scope.as_ref().map(|s| s.repos.as_slice());
+            let boards = std::thread::scope(|s| {
+                let queries: Vec<_> = owners
                     .into_iter()
                     .map(|owner| {
                         s.spawn(move || {
-                            let board = sources::board(runner, &owner, now);
+                            let board = match repos {
+                                Ok(repos) => sources::board(runner, &owner, repos, now),
+                                Err(e) => Err(SourceError(format!("scope unavailable: {e}"))),
+                            };
                             (owner, board)
                         })
                     })
-                    .collect(),
-            ),
-            Err(e) => (Some(e), Vec::new()),
-        };
-        GithubFetch {
-            boards: queries.into_iter().map(joined).collect(),
-            scope: joined(scope),
-            config_error,
+                    .collect();
+                queries.into_iter().map(joined).collect()
+            });
+            (None, boards)
         }
-    })
+        Err(e) => (Some(e), Vec::new()),
+    };
+    GithubFetch {
+        boards,
+        scope,
+        config_error,
+    }
 }
 
 pub fn fetch_schedule(runner: &Runner) -> ScheduleFetch {

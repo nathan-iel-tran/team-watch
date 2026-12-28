@@ -28,7 +28,7 @@ fn issue(repo: &str, number: u64, names: &[&str], created: &str) -> Value {
 }
 
 fn answer(issues: Vec<Value>, open_prs: Vec<Value>, merged: Vec<Value>) -> String {
-    json!({"data": {"issues": {"nodes": issues}, "open_prs": {"nodes": open_prs}, "merged": {"nodes": merged}}}).to_string()
+    json!({"data": {"issues": {"nodes": issues}, "open_prs": {"nodes": open_prs}, "merged": {"nodes": merged}, "closed": {"nodes": []}}}).to_string()
 }
 
 fn owner_answer() -> String {
@@ -174,7 +174,7 @@ impl Fixture {
         fake(
             f.bin.path(),
             "gh",
-            &format!("echo \"$*\" >> {dir}/gh.log\ncase \"$*\" in *user:example-org*) cat {dir}/org.json;; *) cat {dir}/owner.json;; esac"),
+            &format!("echo \"$*\" >> {dir}/gh.log\ncase \"$*\" in *repo:example-org/*) cat {dir}/org.json;; *) cat {dir}/owner.json;; esac"),
         );
         fs::write(
             f.config.path().join("config.json"),
@@ -291,7 +291,7 @@ fn one_owner_down_leaves_the_other_placed() {
     let dir = f.bin.path().display();
     f.replace(
         "gh",
-        &format!("case \"$*\" in *user:example-org*) echo 'HTTP 502' >&2; exit 1;; *) cat {dir}/owner.json;; esac"),
+        &format!("case \"$*\" in *repo:example-org/*) echo 'HTTP 502' >&2; exit 1;; *) cat {dir}/owner.json;; esac"),
     );
     let output = f.run(NOW);
     assert_eq!(output.status.code(), Some(1));

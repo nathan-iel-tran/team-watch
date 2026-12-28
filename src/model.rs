@@ -266,6 +266,7 @@ struct View<'a> {
     issues: BTreeMap<(String, u64), &'a BoardIssue>,
     open: BTreeMap<String, &'a BoardPr>,
     merged: BTreeMap<String, &'a MergedPr>,
+    closed: BTreeSet<(String, u64)>,
     ok_owners: BTreeSet<String>,
     unusable: Vec<String>,
     truncated: bool,
@@ -315,6 +316,7 @@ fn github_view<'a>(
         issues: BTreeMap::new(),
         open: BTreeMap::new(),
         merged: BTreeMap::new(),
+        closed: BTreeSet::new(),
         ok_owners: BTreeSet::new(),
         unusable: Vec::new(),
         truncated: false,
@@ -351,8 +353,18 @@ fn github_view<'a>(
         for pr in &board.merged {
             view.merged.insert(pr.url.to_lowercase(), pr);
         }
+        for issue in board.closed.iter().filter(|i| in_scope(&i.repo)) {
+            view.closed
+                .insert((issue.repo.to_lowercase(), issue.number));
+        }
     }
     view
+}
+
+impl View<'_> {
+    fn is_closed(&self, repo: &str, number: u64) -> bool {
+        self.closed.contains(&(repo.to_lowercase(), number))
+    }
 }
 
 fn ci_state(pr: &BoardPr) -> &'static str {
@@ -402,7 +414,7 @@ fn place(
         return Some((Where::NeedsYou, None));
     }
     if let Some(r) = record.filter(|r| matches!(r.status.as_str(), "failed" | "blocked")) {
-        if ended_today(r, clock, warnings) {
+        if !view.is_closed(&r.repo, r.issue) && ended_today(r, clock, warnings) {
             let cause = if r.status == "failed" {
                 "failed"
             } else {
@@ -865,10 +877,11 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     let counted = record_station_gap.is_none();
     let today = Today {
         shipped: (counted && gap.is_none()).then_some(merged_today.len()),
-        failed: counted.then(|| {
+        failed: (counted && gap.is_none()).then(|| {
             latest
                 .values()
                 .filter(|r| matches!(r.status.as_str(), "failed" | "blocked"))
+                .filter(|r| !view.is_closed(&r.repo, r.issue))
                 .filter(|r| ended_today(r, clock, &mut warnings))
                 .count()
         }),
