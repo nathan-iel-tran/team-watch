@@ -62,6 +62,179 @@ fn the_checked_in_default_sheet_is_what_the_generator_writes() {
     );
 }
 
+const SHEET_BUDGET: usize = 4096;
+
+fn idat(png: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut at = 8;
+    while at < png.len() {
+        let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        if &png[at + 4..at + 8] == b"IDAT" {
+            data.extend(&png[at + 8..at + 8 + len]);
+        }
+        at += 12 + len;
+    }
+    data
+}
+
+struct Bits<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Bits<'_> {
+    fn take(&mut self, count: usize) -> usize {
+        let mut value = 0;
+        for shift in 0..count {
+            let bit = (self.bytes[self.at / 8] >> (self.at % 8)) & 1;
+            value |= usize::from(bit) << shift;
+            self.at += 1;
+        }
+        value
+    }
+
+    fn code(&mut self, lengths: &[usize]) -> usize {
+        let mut code = 0;
+        let mut first = 0;
+        let mut index = 0;
+        for len in 1..16 {
+            code |= self.take(1);
+            let count = lengths.iter().filter(|l| **l == len).count();
+            if code < first + count {
+                let mut seen = code - first;
+                for (symbol, l) in lengths.iter().enumerate() {
+                    if *l == len {
+                        if seen == 0 {
+                            return symbol;
+                        }
+                        seen -= 1;
+                    }
+                }
+            }
+            index += count;
+            first = (first + count) << 1;
+            code <<= 1;
+        }
+        panic!("bad code after {index} symbols");
+    }
+}
+
+const LEN_BASE: [usize; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+const LEN_EXTRA: [usize; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DIST_BASE: [usize; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DIST_EXTRA: [usize; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+];
+
+fn inflate(stream: &[u8]) -> Vec<u8> {
+    let mut fixed_lit = vec![8; 144];
+    fixed_lit.extend([9; 112]);
+    fixed_lit.extend([7; 24]);
+    fixed_lit.extend([8; 8]);
+    let fixed_dist = [5; 30];
+    let mut bits = Bits {
+        bytes: stream,
+        at: 0,
+    };
+    let mut out = Vec::new();
+    loop {
+        let last = bits.take(1) == 1;
+        match bits.take(2) {
+            0 => {
+                bits.at = bits.at.div_ceil(8) * 8;
+                let len = bits.take(16);
+                assert_eq!(bits.take(16), !len & 0xffff);
+                for _ in 0..len {
+                    out.push(bits.take(8) as u8);
+                }
+            }
+            1 => loop {
+                let symbol = bits.code(&fixed_lit);
+                if symbol < 256 {
+                    out.push(symbol as u8);
+                    continue;
+                }
+                if symbol == 256 {
+                    break;
+                }
+                let slot = symbol - 257;
+                let len = LEN_BASE[slot] + bits.take(LEN_EXTRA[slot]);
+                let slot = bits.code(&fixed_dist);
+                let dist = DIST_BASE[slot] + bits.take(DIST_EXTRA[slot]);
+                assert!(dist <= out.len(), "match reaches before the start");
+                for _ in 0..len {
+                    out.push(out[out.len() - dist]);
+                }
+            },
+            kind => panic!("block type {kind} is not produced by the writer"),
+        }
+        if last {
+            return out;
+        }
+    }
+}
+
+fn adler(bytes: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in bytes {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+#[test]
+fn the_default_sheet_is_compressed_within_budget() {
+    let size = asset("sheet.png").len();
+    assert!(size <= SHEET_BUDGET, "sheet.png is {size} bytes");
+}
+
+#[test]
+fn the_default_sheet_inflates_to_the_drawn_pixels() {
+    let (width, height, rows) = draw::scanlines();
+    let png = asset("sheet.png");
+    let ihdr = &png[16..29];
+    assert_eq!(u32::from_be_bytes(ihdr[0..4].try_into().unwrap()), width);
+    assert_eq!(u32::from_be_bytes(ihdr[4..8].try_into().unwrap()), height);
+    assert_eq!(&ihdr[8..], &[8, 3, 0, 0, 0]);
+    let zlib = idat(&png);
+    assert_eq!(zlib[0] & 0x0f, 8, "deflate");
+    assert_eq!((u16::from(zlib[0]) * 256 + u16::from(zlib[1])) % 31, 0);
+    let (stream, trailer) = zlib[2..].split_at(zlib.len() - 6);
+    let pixels = inflate(stream);
+    assert_eq!(pixels.len(), rows.len());
+    assert!(pixels == rows, "inflated scanlines differ from the drawing");
+    assert_eq!(trailer, adler(&pixels).to_be_bytes());
+}
+
+#[test]
+fn the_writer_round_trips_noise_and_runs() {
+    let mut noise = vec![0u8; 300];
+    let mut seed = 7u32;
+    for byte in &mut noise {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *byte = (seed >> 24) as u8;
+    }
+    let mut mixed = noise.clone();
+    mixed.extend(std::iter::repeat_n(5u8, 700));
+    mixed.extend(noise.iter().copied());
+    for case in [vec![], vec![9], noise, mixed, vec![3; 5000]] {
+        let zlib = draw::zlib(&case);
+        let (stream, trailer) = zlib[2..].split_at(zlib.len() - 6);
+        assert_eq!(inflate(stream), case);
+        assert_eq!(trailer, adler(&case).to_be_bytes());
+    }
+}
+
 #[test]
 fn sprites_path_replaces_the_default() {
     let frames = r#"{
