@@ -5,6 +5,6 @@
 - [x] 1.4 Update the three `once` snapshots (new sheet rev)
 
 ## 2. Docs and gates
-- [x] 2.1 Changelog fragment `changelog.d/perf-26.md`
+- [x] 2.1 Changelog fragment perf-26
 - [x] 2.2 Before and after sizes in the PR proof
 - [x] 2.3 `openspec validate perf-26-compress-sprite-sheet --strict` clean; `cargo test`, clippy, fmt, page tests
