@@ -3,7 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { launch, open } from "./browser.mjs";
 import { Fake } from "./fake.mjs";
 import { once, snapshot } from "./fixtures.mjs";
-import { selected, panelText, pressed, serving, push, opens, active } from "./interaction-helpers.mjs";
+import { selected, panelText, pressed, serving, push, opens, active } from "./interaction.helpers.mjs";
 
 let browser;
 before(async () => {

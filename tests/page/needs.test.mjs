@@ -3,7 +3,7 @@ import { after, before, describe, it } from "node:test";
 import { launch, open } from "./browser.mjs";
 import { Fake } from "./fake.mjs";
 import { QUESTION, once, snapshot } from "./fixtures.mjs";
-import { rows, text } from "./needs-helpers.mjs";
+import { rows, text } from "./needs.helpers.mjs";
 import { contrasts } from "./paint.mjs";
 
 let browser;
