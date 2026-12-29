@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { launch, open } from "./browser.mjs";
 import { snapshot } from "./fixtures.mjs";
-import { selected, panelText, pressed, targets, reached, active } from "./interaction-helpers.mjs";
+import { selected, panelText, targets, reached, active } from "./interaction-helpers.mjs";
 
 let browser;
 before(async () => {
