@@ -249,9 +249,11 @@ fn a_commit_in_a_linked_reftable_worktree_changes_its_watch() {
     let linked = linked_worktree(dir.path());
     let wt = linked.path().join("wt");
     let paths = build_script::git_paths_to_watch(&wt);
-    let common = dir.path().join(".git/reftable");
+    let common = fs::canonicalize(dir.path().join(".git/reftable")).unwrap();
     assert!(
-        paths.iter().any(|p| p == &common),
+        paths
+            .iter()
+            .any(|p| fs::canonicalize(p).is_ok_and(|p| p == common)),
         "{common:?} not in {paths:?}"
     );
     assert_commit_changes_watch(&wt, || commit_edit(&wt));

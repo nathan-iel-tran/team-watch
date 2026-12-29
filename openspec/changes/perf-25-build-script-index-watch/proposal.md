@@ -1,5 +1,5 @@
 ## Why
-- perf-25: `build.rs` watched `.git/index`, so `git status` and `git add` (which refresh the index) recompiled the crate for no change in the build string's hash.
+- perf-25: `build.rs` watched the git index, so `git status` and `git add` (which refresh the index) recompiled the crate for no change in the build string's hash.
 
 ## What Changes
 - The build script reruns when HEAD, the branch ref, packed-refs or the reftable stack changes, including the common-dir reftable stack of a linked worktree. It no longer reruns on index changes.

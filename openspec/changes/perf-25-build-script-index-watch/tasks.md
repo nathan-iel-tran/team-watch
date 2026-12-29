@@ -3,5 +3,5 @@
 - [x] 1.2 `build.rs`: watch HEAD, the branch ref, packed-refs, the reftable stack and the common-dir reftable stack, never the index
 
 ## 2. Docs and gates
-- [x] 2.1 README `--version` line and `changelog.d/perf-25.md` state the index-only `-dirty` staleness
+- [x] 2.1 README `--version` line and perf-25 changelog fragment state the index-only `-dirty` staleness
 - [x] 2.2 `openspec validate --all --strict`, `cargo test --locked`, clippy, fmt
