@@ -76,7 +76,7 @@ fn nearest_existing_ref_path(dir: &Path, reference: &str) -> Option<PathBuf> {
 }
 
 pub fn git_paths_to_watch(dir: &Path) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = ["HEAD", "packed-refs"]
+    let mut paths: Vec<PathBuf> = ["HEAD", "packed-refs", "reftable"]
         .iter()
         .filter_map(|name| existing_git_path(dir, name))
         .collect();

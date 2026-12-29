@@ -118,6 +118,21 @@ fn the_index_is_not_watched() {
 }
 
 #[test]
+fn a_commit_in_a_reftable_repository_changes_the_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "--ref-format=reftable"]);
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/lib.rs"), "fn a() {}\n").unwrap();
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "first"]);
+    assert_commit_changes_watch(dir.path(), || commit_edit(dir.path()));
+    git(dir.path(), &["branch", "other"]);
+    assert_commit_changes_watch(dir.path(), || {
+        git(dir.path(), &["checkout", "-q", "other"]);
+    });
+}
+
+#[test]
 fn a_commit_on_a_loose_branch_ref_changes_the_watch() {
     let dir = repository();
     assert_commit_changes_watch(dir.path(), || commit_edit(dir.path()));
