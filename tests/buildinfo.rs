@@ -239,6 +239,25 @@ fn a_commit_in_a_linked_worktree_after_refs_are_packed_changes_its_watch() {
 }
 
 #[test]
+fn a_commit_in_a_linked_reftable_worktree_changes_its_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "--ref-format=reftable"]);
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/lib.rs"), "fn a() {}\n").unwrap();
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "first"]);
+    let linked = linked_worktree(dir.path());
+    let wt = linked.path().join("wt");
+    let paths = build_script::git_paths_to_watch(&wt);
+    let common = dir.path().join(".git/reftable");
+    assert!(
+        paths.iter().any(|p| p == &common),
+        "{common:?} not in {paths:?}"
+    );
+    assert_commit_changes_watch(&wt, || commit_edit(&wt));
+}
+
+#[test]
 fn a_detached_commit_in_a_linked_worktree_changes_its_watch() {
     let dir = repository();
     let linked = linked_worktree(dir.path());

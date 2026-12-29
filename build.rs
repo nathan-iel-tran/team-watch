@@ -80,6 +80,12 @@ pub fn git_paths_to_watch(dir: &Path) -> Vec<PathBuf> {
         .iter()
         .filter_map(|name| existing_git_path(dir, name))
         .collect();
+    if let Ok(common) = git(dir, &["rev-parse", "--git-common-dir"]) {
+        let common = dir.join(common).join("reftable");
+        if common.exists() && !paths.contains(&common) {
+            paths.push(common);
+        }
+    }
     if let Ok(reference) = git(dir, &["symbolic-ref", "-q", "HEAD"]) {
         paths.extend(nearest_existing_ref_path(dir, &reference));
     }
