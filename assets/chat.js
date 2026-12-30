@@ -115,22 +115,65 @@
     return flat.length > SUMMARY_LIMIT ? `${flat.slice(0, SUMMARY_LIMIT - 1)}…` : flat;
   }
 
-  function summary(input) {
-    if (input === null || input === undefined) return "";
-    if (typeof input !== "object") return clip(String(input));
-    for (const key of SUMMARY_KEYS) {
-      if (typeof input[key] === "string") return clip(input[key]);
-    }
-    const first = Object.values(input).find((value) => typeof value === "string");
-    return clip(first ?? JSON.stringify(input));
-  }
-
   function textOf(content) {
     if (typeof content === "string") return content;
-    if (Array.isArray(content)) {
-      return content.map((part) => (typeof part?.text === "string" ? part.text : JSON.stringify(part))).join("\n");
+    if (Array.isArray(content)) return content.map((part) => part?.text ?? textOf(part)).join("\n");
+    return content == null ? "" : JSON.stringify(content, null, 2);
+  }
+
+  function summaryOf(input) {
+    if (input == null) return "";
+    const values = typeof input === "object" ? [...SUMMARY_KEYS.map((key) => input[key]), ...Object.values(input)] : [input];
+    return clip(String(values.find((value) => typeof value === "string") ?? JSON.stringify(input)));
+  }
+
+  function normalise(data) {
+    let event;
+    try {
+      event = JSON.parse(data);
+    } catch (error) {
+      return { kind: "unreadable", turn: null, text: `A chat event could not be read: ${error.message}` };
     }
-    return content === null || content === undefined ? "" : JSON.stringify(content, null, 2);
+    const turn = event.turn;
+    switch (event.type) {
+      case "text":
+        return { kind: "text", turn, text: event.text };
+      case "tool_use":
+        return {
+          kind: "tool_use",
+          turn,
+          id: event.id,
+          name: event.name,
+          detail: event.input == null ? "" : JSON.stringify(event.input, null, 2),
+          sum: summaryOf(event.input),
+        };
+      case "tool_result": {
+        const text = textOf(event.content);
+        return {
+          kind: "tool_result",
+          turn,
+          id: event.id,
+          text,
+          first: clip(text.split("\n").find((row) => row.trim()) ?? "(empty)"),
+          failed: event.is_error === true,
+        };
+      }
+      case "result":
+        return { kind: "result", turn, failed: event.is_error === true, text: event.text || "The turn failed." };
+      case "error":
+        return { kind: "error", turn, text: event.message };
+      case "exit":
+        return {
+          kind: "exit",
+          turn,
+          how: event.signal ? `killed by signal ${event.signal}` : `exit ${event.code ?? "?"}`,
+          stderr: event.stderr || "",
+        };
+      case "session":
+        return { kind: "session", turn, sessionId: event.session_id };
+      default:
+        return { kind: "unknown", turn, text: `Unrecognised chat event: ${String(event.type)}` };
+    }
   }
 
   function tool(head, body, className) {
@@ -143,36 +186,33 @@
 
   function showToolUse(event) {
     state.tools.set(event.id, event.name);
-    const input = event.input === null || event.input === undefined ? "" : JSON.stringify(event.input, null, 2);
     tool(
-      [el("span", "chat-tool-name", event.name), el("span", "chat-tool-sum", summary(event.input))],
-      el("pre", "chat-pre", input),
+      [el("span", "chat-tool-name", event.name), el("span", "chat-tool-sum", event.sum)],
+      el("pre", "chat-pre", event.detail),
       "use",
     );
   }
 
   function showToolResult(event) {
-    const full = textOf(event.content);
+    const full = event.text;
     const cut = full.length > RESULT_LIMIT;
     const body = el("div", "chat-result");
     body.append(el("pre", "chat-pre", cut ? full.slice(0, RESULT_LIMIT) : full));
     if (cut) body.append(el("p", "chat-cut", `cut at ${RESULT_LIMIT} of ${full.length} characters`));
     const name = state.tools.get(event.id) ?? "tool";
-    const first = full.split("\n").find((row) => row.trim()) ?? "(empty)";
     tool(
       [
-        el("span", "chat-tool-name", event.is_error ? `${name} failed` : `${name} result`),
-        el("span", "chat-tool-sum", clip(first)),
+        el("span", "chat-tool-name", event.failed ? `${name} failed` : `${name} result`),
+        el("span", "chat-tool-sum", event.first),
       ],
       body,
-      event.is_error ? "result bad" : "result",
+      event.failed ? "result bad" : "result",
     );
   }
 
   function showExit(event) {
-    const how = event.signal ? `killed by signal ${event.signal}` : `exit ${event.code ?? "?"}`;
     const wrap = el("div", "chat-line exit");
-    wrap.append(el("p", "", `Turn ${event.turn} ended: ${how}`));
+    wrap.append(el("p", "", `Turn ${event.turn} ended: ${event.how}`));
     if (event.stderr) wrap.append(el("pre", "chat-pre", event.stderr));
     add(wrap);
   }
@@ -186,10 +226,10 @@
   }
 
   function note(event) {
-    if (event.type === "session") {
-      if (state.sending) state.sessions.set(event.turn, event.session_id);
-      if (event.turn === state.turn) state.session = event.session_id;
-    } else if (event.type === "exit") {
+    if (event.kind === "session") {
+      if (state.sending) state.sessions.set(event.turn, event.sessionId);
+      if (event.turn === state.turn) state.session = event.sessionId;
+    } else if (event.kind === "exit") {
       if (state.sending) state.exits.add(event.turn);
       if (event.turn === state.turn) endTurn();
     }
@@ -197,7 +237,7 @@
   }
 
   function show(event) {
-    switch (event.type) {
+    switch (event.kind) {
       case "text":
         return line("claude", event.text);
       case "tool_use":
@@ -205,15 +245,13 @@
       case "tool_result":
         return showToolResult(event);
       case "result":
-        return event.is_error ? line("error", event.text || "The turn failed.") : undefined;
-      case "error":
-        return line("error", event.message);
+        return event.failed ? line("error", event.text) : undefined;
       case "exit":
         return showExit(event);
       case "session":
         return undefined;
       default:
-        return line("error", `Unrecognised chat event: ${String(event.type)}`);
+        return line("error", event.text);
     }
   }
 
@@ -223,13 +261,8 @@
       if (seq <= state.lastSeq) return;
       state.lastSeq = seq;
     }
-    let event;
-    try {
-      event = JSON.parse(message.data);
-    } catch (error) {
-      line("error", `A chat event could not be read: ${error.message}`);
-      return;
-    }
+    const event = normalise(message.data);
+    if (event.kind === "unreadable") return void show(event);
     const own = state.mine.has(event.turn);
     note(event);
     if (own) show(event);
@@ -266,9 +299,7 @@
         option.value = `${listing.root}/${name}`;
         return option;
       });
-      const kept = picker.value;
       picker.replaceChildren(first, root, ...rest);
-      if ([...picker.options].some((option) => option.value === kept)) picker.value = kept;
       state.dirsLoaded = true;
       if (listing.truncated) line("note", "The directory list was cut off at 500 names.");
     } catch (error) {
