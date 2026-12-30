@@ -22,6 +22,7 @@ pub const TURN_TIMEOUT_VAR: &str = "TEAM_WATCH_CHAT_TURN_TIMEOUT";
 /// How long a turn may run when `TURN_TIMEOUT_VAR` is unset.
 pub const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+const MAX_TURN_TIMEOUT_SECS: u64 = 365 * 24 * 60 * 60;
 const MAX_SESSION_ID: usize = 128;
 const MAX_TURN_ID: usize = 21;
 const TOKEN_BYTES: usize = 32;
@@ -160,7 +161,10 @@ fn turn_id(id: &str) -> Result<(), Refusal> {
 
 fn not_a_directory(error: &io::Error) -> bool {
     #[cfg(unix)]
-    let looped = error.raw_os_error() == Some(libc::ELOOP);
+    let looped = matches!(
+        error.raw_os_error(),
+        Some(code) if code == libc::ELOOP || code == libc::ENOTDIR
+    );
     #[cfg(not(unix))]
     let looped = false;
     looped || error.kind() == io::ErrorKind::NotFound
@@ -191,21 +195,30 @@ impl Chat {
                 .is_ok()
     }
 
+    /// The cookie's name: `COOKIE` and the first 8 characters of this launch's session value, because a browser
+    /// shares cookies between ports and two instances must not overwrite each other's.
+    pub fn cookie_name(&self) -> String {
+        let tag: String = self.session.chars().take(8).collect();
+        format!("{COOKIE}_{tag}")
+    }
+
     /// The `Set-Cookie` value that proves a client used the link.
     pub fn set_cookie(&self) -> String {
         format!(
-            "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/",
+            "{}={}; HttpOnly; SameSite=Strict; Path=/",
+            self.cookie_name(),
             self.session
         )
     }
 
     /// Whether the request carries exactly one cookie of our name and it is the session value.
     pub fn has_cookie(&self, cookies: &[String]) -> bool {
+        let name = self.cookie_name();
         let mut ours = cookies
             .iter()
             .flat_map(|line| line.split(';'))
             .filter_map(|pair| pair.trim().split_once('='))
-            .filter(|(name, _)| *name == COOKIE);
+            .filter(|(candidate, _)| *candidate == name);
         match (ours.next(), ours.next()) {
             (Some((_, value)), None) => same_text(value, &self.session),
             _ => false,
@@ -472,9 +485,9 @@ pub fn turn_timeout(get: impl Fn(&str) -> Option<OsString>) -> Result<Duration, 
     };
     let text = value.to_string_lossy();
     match text.parse::<u64>() {
-        Ok(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
+        Ok(secs) if (1..=MAX_TURN_TIMEOUT_SECS).contains(&secs) => Ok(Duration::from_secs(secs)),
         _ => Err(format!(
-            "{TURN_TIMEOUT_VAR} {text:?}: want a whole number of seconds above 0"
+            "{TURN_TIMEOUT_VAR} {text:?}: want a whole number of seconds from 1 to {MAX_TURN_TIMEOUT_SECS}"
         )),
     }
 }

@@ -138,6 +138,7 @@ fn dirs_leaves_out_a_symlink_that_leaves_the_root_and_lists_one_that_stays() {
     std::os::unix::fs::symlink(c.root.join("loop-a"), c.root.join("loop-b")).unwrap();
     fs::write(c.root.join("plain.txt"), "x").unwrap();
     std::os::unix::fs::symlink(c.root.join("plain.txt"), c.root.join("to-file")).unwrap();
+    std::os::unix::fs::symlink(c.root.join("plain.txt/sub"), c.root.join("through-file")).unwrap();
     let body: serde_json::Value = serde_json::from_str(&listed(&c).body).unwrap();
     assert_eq!(body["dirs"], serde_json::json!(["app", "inside"]));
 }
@@ -257,7 +258,7 @@ fn a_stream_that_gains_the_cookie_later_replays_what_it_missed() {
 #[test]
 fn without_the_flag_the_chat_page_files_and_dirs_are_404_and_the_page_links_none() {
     let run = start_with(config());
-    for path in ["/chat/dirs", "/chat.js", "/chat.css"] {
+    for path in ["/chat/dirs", "/chat/turns", "/chat.js", "/chat.css"] {
         refused(&get(run.port, path), 404, path);
     }
     let page = get(run.port, "/");

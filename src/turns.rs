@@ -74,7 +74,7 @@ impl Entry {
 pub struct LiveTurn {
     pub turn: String,
     pub session_id: Option<String>,
-    pub path: PathBuf,
+    pub path: String,
 }
 
 /// A turn that has started.
@@ -118,7 +118,8 @@ impl Turns {
             .count()
     }
 
-    fn present(&self) -> usize {
+    /// The turns that have not finished, ones whose child is reaped but whose `exit` event is not yet out included.
+    pub fn present(&self) -> usize {
         locked(&self.live).entries.len()
     }
 
@@ -131,7 +132,7 @@ impl Turns {
             .map(|entry| LiveTurn {
                 turn: entry.turn.clone(),
                 session_id: entry.session_id(),
-                path: entry.path.clone(),
+                path: entry.path.to_string_lossy().into_owned(),
             })
             .collect()
     }
@@ -528,6 +529,15 @@ fn os_error<T>(result: libc::c_int, then: impl FnOnce() -> T) -> std::io::Result
 }
 
 #[cfg(unix)]
+fn inherited_ignored(signal: libc::c_int) -> std::io::Result<bool> {
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    os_error(
+        unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) },
+        || current.sa_sigaction == libc::SIG_IGN,
+    )
+}
+
+#[cfg(unix)]
 fn end_turns_then_exit(turns: &Arc<Turns>, signal: u8) {
     let code = 128 + i32::from(signal);
     let worker = Arc::clone(turns);
@@ -543,7 +553,8 @@ fn end_turns_then_exit(turns: &Arc<Turns>, signal: u8) {
 }
 
 /// On SIGINT, SIGTERM, SIGHUP or SIGQUIT, ends every turn's process group, then exits with 128 plus the signal;
-/// a second of these while the turns end exits at once.
+/// a second of these while the turns end exits at once. SIGHUP and SIGQUIT that were inherited ignored
+/// (`nohup`, a background job) stay ignored.
 /// Without this a Ctrl-C or a closed terminal would leave the children, which lead their own groups, running.
 /// The signal pipe comes from `std::io::pipe`, which std opens with `pipe2(O_CLOEXEC)` where the
 /// platform has it, so no child inherits it.
@@ -554,7 +565,15 @@ pub fn exit_on_signal(turns: Arc<Turns>) -> std::io::Result<()> {
         std::os::fd::IntoRawFd::into_raw_fd(writer),
         Ordering::Relaxed,
     );
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+    for (signal, yields_to_ignore) in [
+        (libc::SIGINT, false),
+        (libc::SIGTERM, false),
+        (libc::SIGHUP, true),
+        (libc::SIGQUIT, true),
+    ] {
+        if yields_to_ignore && inherited_ignored(signal)? {
+            continue;
+        }
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;

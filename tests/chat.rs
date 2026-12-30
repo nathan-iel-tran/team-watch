@@ -16,8 +16,12 @@ use crate::server::{config, connect, raw, read_head, start_with, Reply, Running}
 pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 pub(crate) const LINK: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
+pub(crate) fn cookie_named(session: &str, value: &str) -> String {
+    format!("{}_{}={value}", chat::COOKIE, &session[..8])
+}
+
 pub(crate) fn cookie(value: &str) -> String {
-    format!("{}={value}", chat::COOKIE)
+    cookie_named(TOKEN, value)
 }
 
 pub(crate) const STREAM: &str = concat!(
@@ -51,7 +55,7 @@ impl Chatty {
     pub(crate) fn idle(&self) {
         let turns = self.run.server.turns();
         for _ in 0..500 {
-            if turns.running() == 0 {
+            if turns.present() == 0 {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
@@ -595,6 +599,67 @@ fn a_bad_stop_body_is_400() {
 }
 
 #[test]
+fn a_stop_turn_id_must_be_t_and_digits() {
+    let c = chatty();
+    let long = format!(r#"{{"turn":"t{}"}}"#, "1".repeat(21));
+    for text in [
+        r#"{"turn":"x"}"#,
+        r#"{"turn":"t"}"#,
+        r#"{"turn":"t1a"}"#,
+        r#"{"turn":"T1"}"#,
+        r#"{"turn":""}"#,
+        r#"{"turn":"t-1"}"#,
+        long.as_str(),
+        r#"{"turn":"t1","session_id":"a"}"#,
+        r#"{"turn":null,"session_id":null}"#,
+    ] {
+        refused(&Req::stop(&c, text).send(c.run.port), 400, text);
+    }
+    refused(
+        &Req::stop(&c, r#"{"turn":"t99"}"#).send(c.run.port),
+        404,
+        "well formed, not running",
+    );
+    let longest = format!(r#"{{"turn":"t{}"}}"#, "1".repeat(20));
+    refused(&Req::stop(&c, &longest).send(c.run.port), 404, "20 digits");
+}
+
+#[test]
+fn two_servers_sharing_one_cookie_jar_each_accept_their_own_cookie_only() {
+    let other = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    let a = chatty();
+    let root = a.root.clone();
+    let b = chatty_with(move |config| {
+        config.chat = Some(Chat::new(root.clone(), "1".repeat(64), other.to_string()));
+    });
+    let jar = format!("{}; {}", cookie(TOKEN), cookie_named(other, other));
+    let body_a = body(&a.root.join("app"));
+    refused(
+        &Req::start(&a, &body_a).set("Cookie", &jar).send(a.run.port),
+        200,
+        "a with both cookies",
+    );
+    let body_b = body_a.clone();
+    refused(
+        &Req::start(&b, &body_b).set("Cookie", &jar).send(b.run.port),
+        200,
+        "b with both cookies",
+    );
+    let only_a = cookie(TOKEN);
+    refused(
+        &Req::start(&b, &body_b)
+            .set("Cookie", &only_a)
+            .send(b.run.port),
+        401,
+        "b with a's cookie",
+    );
+    assert_ne!(
+        Chat::new(a.root.clone(), "x".into(), TOKEN.into()).cookie_name(),
+        Chat::new(a.root.clone(), "x".into(), other.into()).cookie_name()
+    );
+}
+
+#[test]
 fn a_path_inside_the_root_is_accepted() {
     let c = chatty();
     fs::create_dir_all(c.root.join("app/deep/er")).unwrap();
@@ -970,7 +1035,20 @@ fn the_turn_timeout_is_a_positive_whole_number_of_seconds_and_defaults_to_30_min
     assert_eq!(timeout(None).unwrap(), Duration::from_secs(1800));
     assert_eq!(timeout(Some("")).unwrap(), Duration::from_secs(1800));
     assert_eq!(timeout(Some("90")).unwrap(), Duration::from_secs(90));
-    for bad in ["0", "-5", "soon", "1.5", " 7", "99999999999999999999"] {
+    assert_eq!(
+        timeout(Some("31536000")).unwrap(),
+        Duration::from_secs(31_536_000)
+    );
+    for bad in [
+        "0",
+        "-5",
+        "soon",
+        "1.5",
+        " 7",
+        "31536001",
+        "9999999999999999999",
+        "99999999999999999999",
+    ] {
         let err = timeout(Some(bad)).unwrap_err();
         assert!(err.contains("TEAM_WATCH_CHAT_TURN_TIMEOUT"), "{bad}: {err}");
     }

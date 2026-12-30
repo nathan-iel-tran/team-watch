@@ -203,6 +203,72 @@ describe("chat panel", () => {
       await context.close();
     }));
 
+  it("ends a turn that exited while its live list was still loading", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      const [cookie] = server.cookies;
+      const headers = {
+        Cookie: `${cookie.name}=${cookie.value}`,
+        Origin: new URL(server.url).origin,
+        "Content-Type": "application/json",
+      };
+      let release;
+      const gate = new Promise((done) => (release = done));
+      let entered;
+      const inside = new Promise((done) => (entered = done));
+      await context.route("**/chat/turns", async (route) => {
+        const response = await route.fetch();
+        await fetch(`${server.url}chat/stop`, { method: "POST", headers, body: JSON.stringify({ turn: "t1" }) });
+        for (let i = 0; i < 100; i += 1) {
+          const left = await (await fetch(`${server.url}chat/turns`, { headers })).json();
+          if (left.turns.length === 0) break;
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        await new Promise((done) => setTimeout(done, 300));
+        entered();
+        await gate;
+        await route.fulfill({ response });
+      });
+      await p.reload();
+      await inside;
+      assert.equal(await p.isDisabled(".chat-send"), true, "no send while the list loads");
+      release();
+      await idle(p);
+      await p.click("#chat-button");
+      await exits(p, 1);
+      assert.match(await p.textContent(".chat-line.exit"), /killed by signal 15/);
+      assert.equal(await p.isEnabled(".chat-send"), true);
+      assert.equal(await p.isDisabled(".chat-stop"), true);
+      await context.close();
+    }));
+
+  it("stops every live turn it takes back after a reload", () =>
+    withServer({}, async (server) => {
+      const a = await page(server);
+      const b = await page(server);
+      for (const { page: p } of [a, b]) {
+        await openChat(p);
+        await say(p, "hang on");
+        await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      }
+      await a.page.reload();
+      await a.page.waitForSelector('[data-conn="live"]');
+      await a.page.click("#chat-button");
+      await a.page.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      const stops = [];
+      a.page.on("request", (r) => r.url().endsWith("/chat/stop") && stops.push(r.postData()));
+      await a.page.click(".chat-stop");
+      await exits(a.page, 2);
+      assert.deepEqual(stops.sort(), ['{"turn":"t1"}', '{"turn":"t2"}']);
+      await idle(a.page);
+      assert.equal(await a.page.isEnabled(".chat-send"), true);
+      await a.context.close();
+      await b.context.close();
+    }));
+
   it("does not show an unreadable event while no turn runs, and logs it", () =>
     withServer({}, async (server) => {
       const { page: p, context, problems } = await page(server);

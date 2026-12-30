@@ -717,4 +717,32 @@ fn the_normal_end_of_the_server_ends_the_turns_before_it_returns() {
     running.stop();
     assert!(!alive(leader), "the child outlived the server");
     assert!(!alive(grandchild), "the grandchild outlived the server");
+    let (events, _) = shared.chat_since(None);
+    assert!(
+        events
+            .iter()
+            .any(|(_, data)| data.contains(r#""type":"exit""#)),
+        "stop returned before the exit event was published: {events:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_turn_in_a_directory_whose_name_is_not_utf8_is_still_listed() {
+    use std::os::unix::ffi::OsStrExt;
+    let c = chatty();
+    c.claude(HANG);
+    let odd = c.root.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    fs::create_dir(&odd).unwrap();
+    std::os::unix::fs::symlink(&odd, c.root.join("ok")).unwrap();
+    let text = serde_json::json!({"path": c.root.join("ok"), "prompt": "hi"}).to_string();
+    refused(&Req::start(&c, &text).send(c.run.port), 200, "start");
+    let listed = live_turns(&c);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert!(listed[0]["path"].as_str().unwrap().contains("caf"));
+    refused(
+        &stop_turn(&c, serde_json::json!({"turn": "t1"})),
+        200,
+        "stop",
+    );
 }

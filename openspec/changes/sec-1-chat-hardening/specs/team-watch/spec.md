@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Chat access cookie
-With `--chat`, team-watch SHALL generate at start two independent values of 256 bits from the operating system's random source: a link token and a session value. It SHALL print, and pass to the browser opener, the URL `http://127.0.0.1:<port>/?chat=<link token>` and SHALL put neither value in any response body, in `/model`, in `/events` or in an asset. `GET /?chat=<value>` after the Host check SHALL, when the value equals the link token (compared in constant time) and the link has not been used, mark it used and answer 302 to `/` with `Set-Cookie: team_watch_chat=<session value>; HttpOnly; SameSite=Strict; Path=/`; any other value, or a second use, SHALL be 403 with no cookie. `POST /chat`, `POST /chat/stop`, `GET /chat/dirs` and `GET /chat/turns` SHALL, after their Host (and for POST, method and Origin) checks, answer 401 unless the request has exactly one cookie named `team_watch_chat` equal to the session value. A chat frame SHALL be sent on `/events` only to a request that has that cookie. The `X-Team-Watch-Token` header is no longer read. This requirement SHALL replace the token clauses of feat-39's requirements "Chat mode" (the token generated at start and embedded in `/` as `<meta name="team-watch-chat">`, the `X-Team-Watch-Token` check and its 403, and its scenarios "Token reaches only the page" and "Bad token"), "Chat directory list" (the token check and its scenario "Token required") and "Chat panel" (the token read from the meta tag), and the openness of chat frames on `/events` that feat-39's design accepted.
+With `--chat`, team-watch SHALL generate at start two independent values of 256 bits from the operating system's random source: a link token and a session value. It SHALL print, and pass to the browser opener, the URL `http://127.0.0.1:<port>/?chat=<link token>` and SHALL put neither value in any response body, in `/model`, in `/events` or in an asset. `GET /?chat=<value>` after the Host check SHALL, when the value equals the link token (compared in constant time) and the link has not been used, mark it used and answer 302 to `/` with `Set-Cookie: team_watch_chat_<tag>=<session value>; HttpOnly; SameSite=Strict; Path=/` (`<tag>` the first 8 characters of the session value, so two instances do not share a name); any other value, or a second use, SHALL be 403 with no cookie. `POST /chat`, `POST /chat/stop`, `GET /chat/dirs` and `GET /chat/turns` SHALL, after their Host (and for POST, method and Origin) checks, answer 401 unless the request has exactly one cookie named `team_watch_chat_<tag>` equal to the session value. A chat frame SHALL be sent on `/events` only to a request that has that cookie. The `X-Team-Watch-Token` header is no longer read. This requirement SHALL replace the token clauses of feat-39's requirements "Chat mode" (the token generated at start and embedded in `/` as `<meta name="team-watch-chat">`, the `X-Team-Watch-Token` check and its 403, and its scenarios "Token reaches only the page" and "Bad token"), "Chat directory list" (the token check and its scenario "Token required") and "Chat panel" (the token read from the meta tag), and the openness of chat frames on `/events` that feat-39's design accepted.
 
 #### Scenario: Page holds no secret
 - **WHEN** `GET /` is read by a client with no cookie on a server started with `--chat`
@@ -20,7 +20,7 @@ With `--chat`, team-watch SHALL generate at start two independent values of 256 
 - **THEN** the answer is 401
 
 ### Requirement: Chat turn control
-`POST /chat/stop` SHALL take exactly one of `turn` and `session_id` (else 400) and end the running turn that has that turn id, or that session id, with the TERM, 2 s, KILL of feat-39; any other value SHALL be 404. This SHALL replace feat-39's "Chat turns" clause that `POST /chat/stop` takes `session_id` only, and the panel's Stop SHALL send the turn id. `GET /chat/turns` SHALL answer 200 with `{"turns": [{"turn", "session_id", "path"}]}` for the turns that are running. A turn that runs longer than `TEAM_WATCH_CHAT_TURN_TIMEOUT` seconds (a whole number above 0, default 1800; anything else exits 2 at start) SHALL be ended the same way, with an `error` event that names the timeout before its `exit` event.
+`POST /chat/stop` SHALL take exactly one of `turn` (`t` and 1 to 20 digits) and `session_id` (else 400) and end the running turn that has that turn id, or that session id, with the TERM, 2 s, KILL of feat-39; any other value SHALL be 404. This SHALL replace feat-39's "Chat turns" clause that `POST /chat/stop` takes `session_id` only, and the panel's Stop SHALL send the turn id. `GET /chat/turns` SHALL answer 200 with `{"turns": [{"turn", "session_id", "path"}]}` for the turns that are running. A turn that runs longer than `TEAM_WATCH_CHAT_TURN_TIMEOUT` seconds (a whole number from 1 to 31536000, default 1800, an empty value counts as unset; anything else exits 2 at start) SHALL be ended the same way, with an `error` event that names the timeout before its `exit` event.
 
 #### Scenario: Stop before the session event
 - **WHEN** a turn has started and its child has printed nothing
@@ -42,7 +42,7 @@ A turn SHALL stop counting toward the limit of 2, and its session SHALL stop bei
 - **THEN** the `exit` event arrives within 5 s of the child's exit, an `error` event names the open pipe, and a new start is accepted
 
 ### Requirement: Chat shutdown
-This SHALL extend feat-39's signal clause (SIGINT and SIGTERM). SIGHUP and SIGQUIT SHALL end every live turn, refuse later starts and exit with 128 plus the signal, like SIGINT and SIGTERM. A second such signal while the turns end SHALL exit at once. The normal end of the server SHALL end every live turn. With `--chat`, team-watch SHALL exit 2 at start when `claude` is not found on `PATH`.
+This SHALL extend feat-39's signal clause (SIGINT and SIGTERM). SIGHUP and SIGQUIT SHALL end every live turn, refuse later starts and exit with 128 plus the signal, like SIGINT and SIGTERM. A SIGHUP or SIGQUIT that team-watch inherited as ignored SHALL stay ignored. A second such signal while the turns end SHALL exit at once. The normal end of the server SHALL end every live turn. With `--chat`, team-watch SHALL exit 2 at start when `claude` is not found on `PATH`.
 
 #### Scenario: Hangup
 - **WHEN** team-watch gets SIGHUP or SIGQUIT with a turn running
@@ -57,7 +57,7 @@ This SHALL extend feat-39's signal clause (SIGINT and SIGTERM). SIGHUP and SIGQU
 - **THEN** team-watch exits 2 naming `claude` and starts no server
 
 ### Requirement: Chat directory list roots
-`GET /chat/dirs` SHALL leave out an entry whose resolved path is not inside the chat root, and SHALL answer 500 naming the entry when it cannot be examined.
+This SHALL extend feat-39's "Chat directory list" (its symlink and error clauses). `GET /chat/dirs` SHALL leave out an entry whose resolved path is not inside the chat root, and SHALL answer 500 naming the entry when it cannot be examined.
 
 #### Scenario: Symlink out of the root
 - **WHEN** the root holds a symlink to a directory outside it and a symlink to a directory inside it

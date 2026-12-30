@@ -69,6 +69,7 @@
     dirsLoaded: false,
     session: null,
     turn: null,
+    live: new Set(),
     sending: false,
     loading: true,
     lastSeq: 0,
@@ -97,13 +98,13 @@
   }
 
   function running() {
-    return state.sending || state.turn !== null;
+    return state.sending || state.live.size > 0;
   }
 
   function paint() {
     const busy = running();
-    send.disabled = busy;
-    stop.disabled = !busy || state.turn === null || state.stopping;
+    send.disabled = busy || state.loading;
+    stop.disabled = !busy || state.live.size === 0 || state.stopping;
     picker.disabled = busy;
     status.textContent = state.stopping ? "stopping" : busy ? "turn running" : "";
     status.dataset.busy = String(busy);
@@ -216,11 +217,14 @@
     add(wrap);
   }
 
-  function endTurn() {
-    state.mine.delete(state.turn);
-    state.tools.clear();
-    state.turn = null;
-    state.stopping = false;
+  function endTurn(turn) {
+    state.mine.delete(turn);
+    state.live.delete(turn);
+    if (state.turn === turn) state.turn = state.live.values().next().value ?? null;
+    if (state.live.size === 0) {
+      state.tools.clear();
+      state.stopping = false;
+    }
     paint();
   }
 
@@ -230,7 +234,7 @@
       if (event.turn === state.turn) state.session = event.sessionId;
     } else if (event.kind === "exit") {
       if (state.sending) state.exits.add(event.turn);
-      if (event.turn === state.turn) endTurn();
+      if (state.live.has(event.turn)) endTurn(event.turn);
     }
     paint();
   }
@@ -325,6 +329,7 @@
   function adopt(turn) {
     state.sending = false;
     state.turn = turn;
+    state.live.add(turn);
     state.mine.add(turn);
     const session = state.sessions.get(turn);
     if (session) state.session = session;
@@ -332,7 +337,7 @@
     const own = state.held.filter((event) => event.turn === turn);
     forget();
     own.forEach(show);
-    if (exited) endTurn();
+    if (exited) endTurn(turn);
     else paint();
   }
 
@@ -345,7 +350,10 @@
   async function resumeTurns() {
     try {
       const { turns } = JSON.parse(await request("/chat/turns"));
-      turns.forEach((live) => state.mine.add(live.turn));
+      turns.forEach((live) => {
+        state.mine.add(live.turn);
+        state.live.add(live.turn);
+      });
       const own = state.held.filter((event) => state.mine.has(event.turn));
       forget();
       if (turns.length > 0) {
@@ -353,7 +361,10 @@
         state.session = turns[0].session_id;
       }
       state.loading = false;
-      own.forEach(show);
+      own.forEach((event) => {
+        note(event);
+        show(event);
+      });
     } catch (error) {
       state.loading = false;
       forget();
@@ -389,7 +400,9 @@
     state.stopping = true;
     paint();
     try {
-      await request("/chat/stop", { method: "POST", body: JSON.stringify({ turn: state.turn }) });
+      await Promise.all(
+        [...state.live].map((turn) => request("/chat/stop", { method: "POST", body: JSON.stringify({ turn }) })),
+      );
     } catch (error) {
       state.stopping = false;
       line("error", `Could not stop: ${error.message}`);

@@ -824,6 +824,35 @@ fn a_second_signal_while_the_turns_end_exits_at_once() {
     unsafe { libc::kill(pid, libc::SIGKILL) };
 }
 
+#[test]
+fn a_sighup_that_was_inherited_ignored_stays_ignored() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"]);
+    command.env("TEAM_WATCH_CHAT_ROOT", root.path());
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    for _ in 0..3 {
+        stdout.read_line(&mut String::new()).unwrap();
+    }
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGHUP) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(child.0.try_wait().unwrap().is_none(), "SIGHUP ended it");
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGQUIT) }, 0);
+    let mut status = None;
+    within("team-watch exiting on SIGQUIT", || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().code(), Some(131));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_killed_team_watch_takes_the_child_with_it_on_linux() {
