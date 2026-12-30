@@ -241,6 +241,9 @@
       headers: { "X-Team-Watch-Token": TOKEN, ...(init?.body ? { "Content-Type": "application/json" } : {}) },
     });
     const text = await reply.text();
+    if (reply.status === 403) {
+      throw new Error(`403 ${text.trim()} (the token is new on every start of team-watch: reload this page if it restarted)`);
+    }
     if (!reply.ok) throw new Error(`${reply.status} ${text.trim() || reply.statusText}`);
     return text;
   }

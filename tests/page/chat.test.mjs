@@ -278,7 +278,7 @@ describe("chat panel", () => {
       await context.route("**/chat", (route) => route.fulfill({ status: 403, body: "forbidden: X-Team-Watch-Token\n" }));
       await say(p, "hello");
       await p.waitForSelector(".chat-line.error");
-      assert.match(await p.textContent(".chat-line.error"), /Not sent: 403 forbidden/);
+      assert.match(await p.textContent(".chat-line.error"), /Not sent: 403 forbidden.*reload this page/);
       assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "hello");
       assert.equal(await p.isEnabled(".chat-send"), true);
       await context.close();
