@@ -1,4 +1,5 @@
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -6,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use wait_timeout::ChildExt;
 
 use crate::chat::{Refusal, Start};
@@ -19,6 +21,8 @@ const MAX_LINE: usize = 1024 * 1024;
 const STDERR_TAIL: usize = 2048;
 const POLL: Duration = Duration::from_millis(50);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+const READER_GRACE: Duration = Duration::from_secs(2);
+const SETTLE_POLL: Duration = Duration::from_millis(10);
 
 const ARGS: [&str; 6] = [
     "-p",
@@ -42,15 +46,35 @@ fn refuse<T>(status: u16, why: impl Into<String>) -> Result<T, Refusal> {
 
 struct Entry {
     turn: String,
+    path: PathBuf,
     resumed: Option<String>,
     learned: Mutex<Option<String>>,
     stop: AtomicBool,
+    ended: AtomicBool,
 }
 
 impl Entry {
     fn answers_to(&self, id: &str) -> bool {
         self.resumed.as_deref() == Some(id) || locked(&self.learned).as_deref() == Some(id)
     }
+
+    fn active(&self) -> bool {
+        !self.ended.load(Ordering::SeqCst)
+    }
+
+    fn session_id(&self) -> Option<String> {
+        locked(&self.learned)
+            .clone()
+            .or_else(|| self.resumed.clone())
+    }
+}
+
+/// A running turn, as `GET /chat/turns` lists it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct LiveTurn {
+    pub turn: String,
+    pub session_id: Option<String>,
+    pub path: PathBuf,
 }
 
 /// A turn that has started.
@@ -64,6 +88,7 @@ pub struct Started {
 pub struct Turns {
     live: Mutex<Live>,
     next: AtomicU64,
+    timeout: Duration,
 }
 
 struct Live {
@@ -72,36 +97,64 @@ struct Live {
 }
 
 impl Turns {
-    pub fn new() -> Arc<Self> {
+    /// No turn runs longer than `timeout`.
+    pub fn new(timeout: Duration) -> Arc<Self> {
         Arc::new(Self {
             live: Mutex::new(Live {
                 entries: Vec::new(),
                 closed: false,
             }),
             next: AtomicU64::new(1),
+            timeout,
         })
     }
 
+    /// The turns whose child has not yet been reaped; they are the ones that count toward the limit.
     pub fn running(&self) -> usize {
+        locked(&self.live)
+            .entries
+            .iter()
+            .filter(|entry| entry.active())
+            .count()
+    }
+
+    fn present(&self) -> usize {
         locked(&self.live).entries.len()
     }
 
-    fn admit(&self, session_id: Option<&String>) -> Result<Arc<Entry>, Refusal> {
+    /// The running turns, oldest first.
+    pub fn list(&self) -> Vec<LiveTurn> {
+        locked(&self.live)
+            .entries
+            .iter()
+            .filter(|entry| entry.active())
+            .map(|entry| LiveTurn {
+                turn: entry.turn.clone(),
+                session_id: entry.session_id(),
+                path: entry.path.clone(),
+            })
+            .collect()
+    }
+
+    fn admit(&self, session_id: Option<&String>, path: &Path) -> Result<Arc<Entry>, Refusal> {
         let mut live = locked(&self.live);
         if live.closed {
             return refuse(503, "team-watch is shutting down");
         }
-        if live.entries.len() >= MAX_TURNS {
+        let active = || live.entries.iter().filter(|entry| entry.active());
+        if active().count() >= MAX_TURNS {
             return refuse(429, format!("{MAX_TURNS} turns are already running"));
         }
-        if session_id.is_some_and(|id| live.entries.iter().any(|entry| entry.answers_to(id))) {
+        if session_id.is_some_and(|id| active().any(|entry| entry.answers_to(id))) {
             return refuse(409, "that session already has a running turn");
         }
         let entry = Arc::new(Entry {
             turn: format!("t{}", self.next.fetch_add(1, Ordering::Relaxed)),
+            path: path.to_path_buf(),
             resumed: session_id.cloned(),
             learned: Mutex::new(None),
             stop: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         });
         live.entries.push(Arc::clone(&entry));
         Ok(entry)
@@ -120,7 +173,7 @@ impl Turns {
         runner: &Runner,
         start: Start,
     ) -> Result<Started, Refusal> {
-        let entry = self.admit(start.session_id.as_ref())?;
+        let entry = self.admit(start.session_id.as_ref(), &start.path)?;
         let started = Started {
             turn: entry.turn.clone(),
             session_id: start.session_id.clone(),
@@ -146,21 +199,28 @@ impl Turns {
 
     /// Asks the turn that has `session_id` to end; its thread then kills the process group.
     pub fn stop(&self, session_id: &str) -> Result<String, Refusal> {
-        let live = locked(&self.live);
-        match live
-            .entries
-            .iter()
-            .find(|entry| entry.answers_to(session_id))
-        {
-            Some(entry) => {
-                entry.stop.store(true, Ordering::SeqCst);
-                Ok(entry.turn.clone())
-            }
-            None => refuse(404, "no running turn has that session_id"),
-        }
+        self.stop_where(|entry| entry.answers_to(session_id))
+            .ok_or_else(|| refusal(404, "no running turn has that session_id"))
     }
 
-    /// Refuses every later start, stops every turn and waits, up to 5 s, for their children to be gone.
+    /// Asks the running turn with this turn id to end.
+    pub fn stop_turn(&self, turn: &str) -> Result<String, Refusal> {
+        self.stop_where(|entry| entry.turn == turn)
+            .ok_or_else(|| refusal(404, "no running turn has that id"))
+    }
+
+    fn stop_where(&self, wanted: impl Fn(&Entry) -> bool) -> Option<String> {
+        let live = locked(&self.live);
+        let entry = live
+            .entries
+            .iter()
+            .find(|entry| entry.active() && wanted(entry))?;
+        entry.stop.store(true, Ordering::SeqCst);
+        Some(entry.turn.clone())
+    }
+
+    /// Refuses every later start, stops every turn and waits, up to 5 s, for their children to be gone
+    /// and their `exit` events to be out.
     pub fn stop_all(&self) {
         {
             let mut live = locked(&self.live);
@@ -170,9 +230,16 @@ impl Turns {
             }
         }
         let deadline = Instant::now() + SHUTDOWN_WAIT;
-        while self.running() > 0 && Instant::now() < deadline {
+        while self.present() > 0 && Instant::now() < deadline {
             thread::sleep(POLL);
         }
+    }
+}
+
+fn refusal(status: u16, why: &str) -> Refusal {
+    Refusal {
+        status,
+        why: why.to_string(),
     }
 }
 
@@ -209,18 +276,22 @@ impl Turn {
         let _ = ready.send(Ok(()));
         let (stdin, stdout, stderr) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let feeder = stdin.map(|stdin| self.feed(stdin));
-        let reader = stdout.map(|stdout| self.read_events(stdout));
-        let tail = stderr.map(read_tail);
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let workers = [
+            (stdin.map(|stdin| self.feed(stdin)), "writing its prompt"),
+            (
+                stdout.map(|stdout| self.read_events(stdout)),
+                "reading its output",
+            ),
+            (
+                stderr.map(|stderr| self.read_tail(stderr, &tail)),
+                "reading its error output",
+            ),
+        ];
         let waited = self.wait(&mut child);
-        if let Some(reader) = reader {
-            self.join(reader.join(), "reading its output");
-        }
-        if let Some(feeder) = feeder {
-            self.join(feeder.join(), "writing its prompt");
-        }
-        let stderr = tail.and_then(|t| t.join().ok()).unwrap_or_default();
-        self.turns.release(&self.entry);
+        self.entry.ended.store(true, Ordering::SeqCst);
+        self.settle(workers);
+        let stderr = String::from_utf8_lossy(&locked(&tail)).trim().to_string();
         match waited {
             Ok(status) => self.publish(&exit_event(&self.entry.turn, &status, stderr)),
             Err(why) => {
@@ -242,6 +313,64 @@ impl Turn {
                 format!("the thread {what} panicked"),
             ));
         }
+    }
+
+    fn settle(&self, workers: [(Option<thread::JoinHandle<()>>, &str); 3]) {
+        let deadline = Instant::now() + READER_GRACE;
+        for (handle, what) in workers
+            .into_iter()
+            .filter_map(|(handle, what)| handle.map(|handle| (handle, what)))
+        {
+            while !handle.is_finished() && Instant::now() < deadline {
+                thread::sleep(SETTLE_POLL);
+            }
+            if handle.is_finished() {
+                self.join(handle.join(), what);
+                continue;
+            }
+            self.publish(&ChatEvent::error(
+                &self.entry.turn,
+                format!(
+                    "the child exited but its pipe is still open ({what}): a process outside its group holds it, and team-watch stopped waiting after {}s",
+                    READER_GRACE.as_secs()
+                ),
+            ));
+        }
+    }
+
+    fn read_tail(
+        &self,
+        mut stderr: ChildStderr,
+        tail: &Arc<Mutex<Vec<u8>>>,
+    ) -> thread::JoinHandle<()> {
+        let (shared, turn, tail) = (
+            Arc::clone(&self.shared),
+            self.entry.turn.clone(),
+            Arc::clone(tail),
+        );
+        thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stderr.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        let mut tail = locked(&tail);
+                        tail.extend_from_slice(&chunk[..n]);
+                        if tail.len() > STDERR_TAIL {
+                            let excess = tail.len() - STDERR_TAIL;
+                            tail.drain(..excess);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        let event =
+                            ChatEvent::error(&turn, format!("reading its error output: {e}"));
+                        shared.publish_chat(event.json());
+                        return;
+                    }
+                }
+            }
+        })
     }
 
     fn spawn(&self) -> Result<Child, String> {
@@ -298,6 +427,7 @@ impl Turn {
     }
 
     fn wait(&self, child: &mut Child) -> Result<ExitStatus, String> {
+        let deadline = Instant::now() + self.turns.timeout;
         loop {
             match child.wait_timeout(POLL) {
                 Ok(Some(status)) => {
@@ -305,6 +435,17 @@ impl Turn {
                     return Ok(status);
                 }
                 Ok(None) if self.entry.stop.load(Ordering::SeqCst) => {
+                    terminate(child, false).map_err(|e| format!("stopping the turn: {e}"))?;
+                    return child.wait().map_err(|e| format!("waiting: {e}"));
+                }
+                Ok(None) if Instant::now() >= deadline => {
+                    self.publish(&ChatEvent::error(
+                        &self.entry.turn,
+                        format!(
+                            "the turn timed out after {:?} and was stopped",
+                            self.turns.timeout
+                        ),
+                    ));
                     terminate(child, false).map_err(|e| format!("stopping the turn: {e}"))?;
                     return child.wait().map_err(|e| format!("waiting: {e}"));
                 }
@@ -366,23 +507,6 @@ fn discard_line(reader: &mut BufReader<ChildStdout>) -> Result<(), String> {
     }
 }
 
-fn read_tail(mut stderr: ChildStderr) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut tail: Vec<u8> = Vec::new();
-        let mut chunk = [0u8; 4096];
-        while let Ok(n) = stderr.read(&mut chunk) {
-            if n == 0 {
-                break;
-            }
-            tail.extend_from_slice(&chunk[..n]);
-            if tail.len() > STDERR_TAIL {
-                tail.drain(..tail.len() - STDERR_TAIL);
-            }
-        }
-        String::from_utf8_lossy(&tail).trim().to_string()
-    })
-}
-
 #[cfg(unix)]
 static SIGNAL_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
@@ -403,8 +527,24 @@ fn os_error<T>(result: libc::c_int, then: impl FnOnce() -> T) -> std::io::Result
     Ok(then())
 }
 
-/// On SIGINT or SIGTERM, ends every turn's process group, then exits with 128 plus the signal.
-/// Without this a Ctrl-C would leave the children, which lead their own groups, running.
+#[cfg(unix)]
+fn end_turns_then_exit(turns: &Arc<Turns>, signal: u8) {
+    let code = 128 + i32::from(signal);
+    let worker = Arc::clone(turns);
+    let spawned = thread::Builder::new().name("ending".into()).spawn(move || {
+        worker.stop_all();
+        std::process::exit(code)
+    });
+    if let Err(e) = spawned {
+        eprintln!("team-watch: could not start the thread that ends the turns: {e}");
+        turns.stop_all();
+        std::process::exit(code);
+    }
+}
+
+/// On SIGINT, SIGTERM, SIGHUP or SIGQUIT, ends every turn's process group, then exits with 128 plus the signal;
+/// a second of these while the turns end exits at once.
+/// Without this a Ctrl-C or a closed terminal would leave the children, which lead their own groups, running.
 /// The signal pipe comes from `std::io::pipe`, which std opens with `pipe2(O_CLOEXEC)` where the
 /// platform has it, so no child inherits it.
 #[cfg(unix)]
@@ -414,7 +554,7 @@ pub fn exit_on_signal(turns: Arc<Turns>) -> std::io::Result<()> {
         std::os::fd::IntoRawFd::into_raw_fd(writer),
         Ordering::Relaxed,
     );
-    for signal in [libc::SIGINT, libc::SIGTERM] {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
         action.sa_flags = libc::SA_RESTART;
@@ -428,11 +568,13 @@ pub fn exit_on_signal(turns: Arc<Turns>) -> std::io::Result<()> {
         .name("signals".into())
         .spawn(move || {
             let mut byte = [0u8; 1];
+            let mut ending = false;
             loop {
                 match reader.read(&mut byte) {
+                    Ok(1) if ending => std::process::exit(128 + i32::from(byte[0])),
                     Ok(1) => {
-                        turns.stop_all();
-                        std::process::exit(128 + i32::from(byte[0]));
+                        ending = true;
+                        end_turns_then_exit(&turns, byte[0]);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     other => {

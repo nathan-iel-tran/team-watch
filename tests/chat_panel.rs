@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 
 #[cfg(target_os = "linux")]
 use crate::chat::chatty_with;
-use crate::chat::{chatty, refused, Chatty, TOKEN};
+use crate::chat::{chatty, cookie, refused, Chatty, LINK, TOKEN};
 use crate::chat_runner::{start, Events};
 use crate::server::{config, get, raw, start_with, Reply};
 
@@ -18,7 +18,7 @@ fn dirs_request(port: u16, headers: &[(&str, &str)]) -> Reply {
 }
 
 fn listed(c: &Chatty) -> Reply {
-    dirs_request(c.run.port, &[("X-Team-Watch-Token", TOKEN)])
+    dirs_request(c.run.port, &[("Cookie", &cookie(TOKEN))])
 }
 
 #[test]
@@ -74,10 +74,11 @@ fn dirs_is_a_500_when_the_root_path_is_not_utf8() {
     fs::create_dir(&odd).unwrap();
     let wanted = odd.clone();
     let c = chatty_with(move |config| {
-        config.chat = Some(team_watch::chat::Chat {
-            token: TOKEN.to_string(),
-            root: wanted,
-        });
+        config.chat = Some(team_watch::chat::Chat::new(
+            wanted,
+            LINK.to_string(),
+            TOKEN.to_string(),
+        ));
     });
     let reply = listed(&c);
     refused(&reply, 500, "root not utf-8");
@@ -100,29 +101,157 @@ fn dirs_stops_at_500_names_and_says_so() {
 }
 
 #[test]
-fn dirs_needs_exactly_one_right_token_and_a_right_host() {
+fn dirs_needs_exactly_one_right_cookie_and_a_right_host() {
     let c = chatty();
     let port = c.run.port;
-    let wrong = "f".repeat(64);
-    let cases: [(&str, Vec<(&str, &str)>); 4] = [
+    let wrong = cookie(&"f".repeat(64));
+    let prefix = cookie(&TOKEN[..63]);
+    let twice = format!("{}; {}", cookie(TOKEN), cookie(TOKEN));
+    let old = [("X-Team-Watch-Token", TOKEN)];
+    let cases: [(&str, Vec<(&str, &str)>); 5] = [
         ("missing", vec![]),
-        ("wrong", vec![("X-Team-Watch-Token", wrong.as_str())]),
-        ("prefix", vec![("X-Team-Watch-Token", &TOKEN[..63])]),
-        (
-            "repeated",
-            vec![("X-Team-Watch-Token", TOKEN), ("X-Team-Watch-Token", TOKEN)],
-        ),
+        ("wrong", vec![("Cookie", wrong.as_str())]),
+        ("prefix", vec![("Cookie", prefix.as_str())]),
+        ("repeated", vec![("Cookie", twice.as_str())]),
+        ("the old header", old.to_vec()),
     ];
     for (what, headers) in cases {
         let reply = dirs_request(port, &headers);
-        refused(&reply, 403, what);
+        refused(&reply, 401, what);
         assert!(!reply.body.contains("app"), "{what}: {}", reply.body);
     }
     let foreign = raw(
         port,
-        format!("GET /chat/dirs HTTP/1.1\r\nHost: attacker.example\r\nX-Team-Watch-Token: {TOKEN}\r\nConnection: close\r\n\r\n").as_bytes(),
+        format!("GET /chat/dirs HTTP/1.1\r\nHost: attacker.example\r\nCookie: {}\r\nConnection: close\r\n\r\n", cookie(TOKEN)).as_bytes(),
     );
     refused(&foreign, 421, "foreign host");
+}
+
+#[test]
+fn dirs_leaves_out_a_symlink_that_leaves_the_root_and_lists_one_that_stays() {
+    let c = chatty();
+    std::os::unix::fs::symlink(&c.outside, c.root.join("escape")).unwrap();
+    std::os::unix::fs::symlink(c.outside.join("secret"), c.root.join("escape-deep")).unwrap();
+    std::os::unix::fs::symlink(c.root.join("app"), c.root.join("inside")).unwrap();
+    std::os::unix::fs::symlink(c.root.join("gone"), c.root.join("dangling")).unwrap();
+    std::os::unix::fs::symlink(c.root.join("loop-b"), c.root.join("loop-a")).unwrap();
+    std::os::unix::fs::symlink(c.root.join("loop-a"), c.root.join("loop-b")).unwrap();
+    fs::write(c.root.join("plain.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(c.root.join("plain.txt"), c.root.join("to-file")).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&listed(&c).body).unwrap();
+    assert_eq!(body["dirs"], serde_json::json!(["app", "inside"]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dirs_is_a_500_naming_an_entry_it_cannot_examine() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = chatty();
+    let shut = c.root.join("shut");
+    fs::create_dir(&shut).unwrap();
+    fs::create_dir(shut.join("inner")).unwrap();
+    std::os::unix::fs::symlink(shut.join("inner"), c.root.join("through")).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let reply = listed(&c);
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    refused(&reply, 500, "unreadable entry");
+    assert!(reply.body.contains("through"), "{}", reply.body);
+}
+
+#[test]
+fn the_chat_routes_and_the_event_stream_refuse_a_client_without_the_cookie() {
+    let c = chatty();
+    let port = c.run.port;
+    let origin = format!("Origin: http://127.0.0.1:{port}\r\n");
+    let post = |target: &str, body: &str| {
+        raw(
+            port,
+            format!(
+                "POST {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{origin}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+    };
+    let start = serde_json::json!({"path": c.root.join("app"), "prompt": "hi"}).to_string();
+    for (target, body) in [
+        ("/chat", start.as_str()),
+        ("/chat/stop", r#"{"turn":"t1"}"#),
+    ] {
+        refused(&post(target, body), 401, target);
+    }
+    refused(&dirs_request(port, &[]), 401, "/chat/dirs");
+    refused(
+        &dirs_request_to(port, "/chat/turns", &[]),
+        401,
+        "/chat/turns",
+    );
+    assert!(!c.bin.path().join("calls.log").exists());
+    assert_eq!(c.run.server.turns().running(), 0);
+}
+
+pub(crate) fn dirs_request_to(port: u16, target: &str, headers: &[(&str, &str)]) -> Reply {
+    let mut text = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for (name, value) in headers {
+        text.push_str(&format!("{name}: {value}\r\n"));
+    }
+    text.push_str("Connection: close\r\n\r\n");
+    raw(port, text.as_bytes())
+}
+
+#[test]
+fn an_event_stream_without_the_cookie_gets_the_board_and_no_chat_frame() {
+    use std::io::{Read, Write};
+    let c = chatty();
+    refused(&start(&c, None), 200, "start");
+    Events::open(c.run.port, "/events", "").until_exits(1);
+    let read_all = |cookie_line: &str| {
+        let mut stream = crate::server::connect(c.run.port);
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .unwrap();
+        let request = format!(
+            "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{cookie_line}Connection: close\r\n\r\n",
+            c.run.port
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < until {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => seen.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8_lossy(&seen).into_owned()
+    };
+    let bare = read_all("");
+    assert!(bare.contains("event: model"), "{bare}");
+    assert!(!bare.contains("event: chat"), "{bare}");
+    assert!(!bare.contains("sess-abc"), "{bare}");
+    let wrong = read_all(&format!("Cookie: {}\r\n", cookie(&"0".repeat(64))));
+    assert!(!wrong.contains("event: chat"), "{wrong}");
+    let right = read_all(&format!("Cookie: {}\r\n", cookie(TOKEN)));
+    assert!(right.contains("event: chat"), "{right}");
+}
+
+#[test]
+fn a_stream_that_gains_the_cookie_later_replays_what_it_missed() {
+    let c = chatty();
+    refused(&start(&c, None), 200, "start");
+    c.idle();
+    let mut events = Events::open(c.run.port, "/events", "Last-Event-ID: 3\r\n");
+    let frames = events.until_exits(1);
+    let ids: Vec<u64> = frames
+        .iter()
+        .filter(|f| f.kind() != "model")
+        .map(|f| f.id())
+        .collect();
+    assert_eq!(ids, [4, 5, 6, 7]);
 }
 
 #[test]

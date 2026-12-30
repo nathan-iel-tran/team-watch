@@ -8,7 +8,7 @@ use serde_json::Value;
 use team_watch::live::{Shared, RING_BYTES, RING_EVENTS};
 use team_watch::runner::Runner;
 
-use crate::chat::{chatty, refused, Chatty, Req, TOKEN};
+use crate::chat::{chatty, cookie, refused, Chatty, Req, TOKEN};
 use crate::common::alive;
 use crate::server::{connect, read_head};
 
@@ -31,6 +31,10 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    pub(crate) fn id(&self) -> u64 {
+        self.id.unwrap_or(0)
+    }
+
     fn json(&self) -> Value {
         serde_json::from_str(&self.data).unwrap()
     }
@@ -49,7 +53,8 @@ impl Events {
     pub(crate) fn open(port: u16, target: &str, extra: &str) -> Self {
         let mut stream = connect(port);
         let request = format!(
-            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}Connection: close\r\n\r\n"
+            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {}\r\n{extra}Connection: close\r\n\r\n",
+            cookie(TOKEN)
         );
         stream.write_all(request.as_bytes()).unwrap();
         let mut reader = BufReader::new(stream);
@@ -136,8 +141,12 @@ fn session_of(frames: &[Frame]) -> String {
 }
 
 fn pid_pairs(c: &Chatty, want: usize) -> Vec<(i32, i32)> {
+    pid_pairs_in(c.bin.path(), want)
+}
+
+fn pid_pairs_in(dir: &std::path::Path, want: usize) -> Vec<(i32, i32)> {
     for _ in 0..500 {
-        let pairs: Vec<(i32, i32)> = fs::read_dir(c.bin.path())
+        let pairs: Vec<(i32, i32)> = fs::read_dir(dir)
             .unwrap()
             .flatten()
             .filter(|entry| entry.file_name().to_string_lossy().starts_with("pids."))
@@ -274,8 +283,7 @@ fn the_token_never_appears_in_the_event_stream() {
         .map(|f| format!("{}{}", f.event, f.data))
         .collect();
     assert!(!all.contains(TOKEN));
-    let page = crate::server::get(c.run.port, "/");
-    assert!(page.body.contains(TOKEN));
+    assert!(!all.contains(crate::chat::LINK));
 }
 
 #[test]
@@ -503,4 +511,210 @@ fn a_start_body_is_never_run_through_a_shell() {
         "{log}"
     );
     assert!(!c.root.join("app/pwned").exists());
+}
+
+const QUIET: &str = r#"dir="$(dirname "$0")"
+sleep 300 &
+echo "$$ $!" > "$dir/pids.$$"
+wait"#;
+
+const HOLDER: &str = r#"dir="$(dirname "$0")"
+set -m
+sleep 300 &
+echo "$$ $!" > "$dir/pids.$$"
+echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"hold-$$\"}"
+echo held-stderr >&2
+exit 0"#;
+
+fn stop_turn(c: &Chatty, body: serde_json::Value) -> crate::server::Reply {
+    Req::stop(c, &body.to_string()).send(c.run.port)
+}
+
+fn live_turns(c: &Chatty) -> Value {
+    let reply = crate::chat_panel::dirs_request_to(
+        c.run.port,
+        "/chat/turns",
+        &[("Cookie", &cookie(TOKEN))],
+    );
+    refused(&reply, 200, "turns");
+    json(&reply)["turns"].clone()
+}
+
+fn exit_of(frames: &[Frame]) -> Value {
+    frames.iter().find(|f| f.kind() == "exit").unwrap().json()
+}
+
+#[test]
+fn a_turn_stops_by_its_turn_id_before_its_child_has_said_anything() {
+    let c = chatty();
+    c.claude(QUIET);
+    let reply = start(&c, None);
+    refused(&reply, 200, "start");
+    let turn = json(&reply)["turn"].as_str().unwrap().to_string();
+    let [(leader, grandchild)] = pid_pairs(&c, 1)[..] else {
+        panic!("one turn, one pair");
+    };
+    refused(
+        &stop_turn(&c, serde_json::json!({"turn": "t99"})),
+        404,
+        "unknown turn",
+    );
+    refused(&stop_turn(&c, serde_json::json!({})), 400, "neither");
+    let both = serde_json::json!({"turn": turn, "session_id": "abc"});
+    refused(&stop_turn(&c, both), 400, "both");
+    refused(
+        &stop_turn(&c, serde_json::json!({"turn": 5})),
+        400,
+        "number",
+    );
+    let stopped = stop_turn(&c, serde_json::json!({"turn": turn}));
+    refused(&stopped, 200, "stop by turn");
+    assert_eq!(json(&stopped)["turn"], turn.as_str());
+    let frames = Events::open(c.run.port, "/events", "").until_exits(1);
+    assert!(frames.iter().all(|f| f.kind() != "session"));
+    assert_eq!(exit_of(&frames)["signal"], 15);
+    assert!(gone(leader) && gone(grandchild));
+    refused(
+        &stop_turn(&c, serde_json::json!({"turn": turn})),
+        404,
+        "stop again",
+    );
+}
+
+#[test]
+fn live_turns_are_listed_until_they_end() {
+    let c = chatty();
+    c.claude(HANG);
+    assert_eq!(live_turns(&c), serde_json::json!([]));
+    refused(&start(&c, None), 200, "start");
+    let mut events = Events::open(c.run.port, "/events", "");
+    events.until_kind("session");
+    let listed = live_turns(&c);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["turn"], "t1");
+    assert_eq!(listed[0]["path"], c.root.join("app").to_str().unwrap());
+    assert!(listed[0]["session_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("hang-"));
+    refused(
+        &stop_turn(&c, serde_json::json!({"turn": "t1"})),
+        200,
+        "stop",
+    );
+    events.until_exits(1);
+    assert_eq!(live_turns(&c), serde_json::json!([]));
+}
+
+#[test]
+fn a_turn_past_the_timeout_is_ended_with_an_error_naming_it() {
+    let c = crate::chat::chatty_with(|config| config.turn_timeout = Duration::from_millis(400));
+    c.claude(HANG);
+    refused(&start(&c, None), 200, "start");
+    let [(leader, grandchild)] = pid_pairs(&c, 1)[..] else {
+        panic!("one turn, one pair");
+    };
+    let begun = Instant::now();
+    let frames = Events::open(c.run.port, "/events", "").until_exits(1);
+    assert!(
+        begun.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        begun.elapsed()
+    );
+    let kinds = chat_kinds(&frames);
+    let error = kinds
+        .iter()
+        .position(|k| k == "error")
+        .expect("an error event");
+    assert_eq!(kinds.last().map(String::as_str), Some("exit"));
+    let message = frames
+        .iter()
+        .filter(|f| f.event == "chat")
+        .nth(error)
+        .unwrap()
+        .json()["message"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(message.contains("timed out"), "{message}");
+    assert_eq!(exit_of(&frames)["signal"], 15);
+    assert!(gone(leader) && gone(grandchild));
+    c.idle();
+}
+
+#[test]
+fn a_background_process_holding_the_pipes_does_not_hold_the_slot_or_the_exit() {
+    let c = chatty();
+    c.claude(HOLDER);
+    let begun = Instant::now();
+    refused(&start(&c, None), 200, "start");
+    let [(_, sleeper)] = pid_pairs(&c, 1)[..] else {
+        panic!("one turn, one pair");
+    };
+    let frames = Events::open(c.run.port, "/events", "").until_exits(1);
+    assert!(
+        begun.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        begun.elapsed()
+    );
+    let exit = exit_of(&frames);
+    assert_eq!(exit["code"], 0);
+    assert_eq!(exit["stderr"], "held-stderr");
+    let errors: Vec<String> = frames
+        .iter()
+        .filter(|f| f.kind() == "error")
+        .map(|f| f.json()["message"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        errors.iter().any(|m| m.contains("still open")),
+        "{errors:?}"
+    );
+    assert_eq!(c.run.server.turns().running(), 0);
+    assert!(alive(sleeper), "the sleeper outlives the turn by design");
+    unsafe { libc::kill(sleeper, libc::SIGKILL) };
+}
+
+#[test]
+fn the_exit_event_is_out_before_the_turn_leaves_the_list_and_after_its_slot_is_free() {
+    let c = chatty();
+    let turns = c.run.server.turns();
+    let mut events = Events::open(c.run.port, "/events", "");
+    for round in 0..20 {
+        refused(&start(&c, None), 200, "start");
+        let frames = events.until_exits(1);
+        assert_eq!(turns.running(), 0, "round {round}");
+        assert_eq!(chat_kinds(&frames).last().map(String::as_str), Some("exit"));
+        c.idle();
+    }
+}
+
+#[test]
+fn the_normal_end_of_the_server_ends_the_turns_before_it_returns() {
+    use team_watch::chat::Chat;
+    use team_watch::server::{self, Server};
+    let bin = tempfile::tempdir().unwrap();
+    crate::common::fake(bin.path(), "claude", HANG);
+    let root_dir = tempfile::tempdir().unwrap();
+    let root = root_dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("app")).unwrap();
+    let mut config = crate::server::config();
+    config.chat = Some(Chat::new(
+        root.clone(),
+        crate::chat::LINK.to_string(),
+        TOKEN.to_string(),
+    ));
+    config.runner = Runner::new().with_path_prefix(bin.path()).unwrap();
+    let shared = Shared::new();
+    let listener = server::bind(0).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let running = Server::start(listener, &shared, config).unwrap();
+    let text = serde_json::json!({"path": root.join("app"), "prompt": "hi"}).to_string();
+    let reply = Req::at(port, "/chat", &text).send(port);
+    refused(&reply, 200, "start");
+    let [(leader, grandchild)] = pid_pairs_in(bin.path(), 1)[..] else {
+        panic!("one turn, one pair");
+    };
+    running.stop();
+    assert!(!alive(leader), "the child outlived the server");
+    assert!(!alive(grandchild), "the grandchild outlived the server");
 }

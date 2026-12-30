@@ -15,6 +15,23 @@ fn plan_with(vars: &[(&str, &str)], no_open: bool) -> Plan {
 const URL: &str = "http://127.0.0.1:7341";
 
 #[test]
+fn the_chat_link_goes_to_the_opener_and_is_printed_beside_the_plain_url() {
+    let mut plan = plan_with(&[("BROWSER", "my-browser")], false);
+    let line = plan.chat_link("abc");
+    assert_eq!(line, format!("chat link (works once): {URL}/?chat=abc"));
+    assert_eq!(plan.lines, [format!("team-watch on {URL}")]);
+    let opener = plan.open.unwrap();
+    assert_eq!(opener.program, "my-browser");
+    assert_eq!(opener.args, [format!("{URL}/?chat=abc")]);
+    let mut quiet = plan_with(&[], true);
+    assert_eq!(
+        quiet.chat_link("abc"),
+        format!("chat link (works once): {URL}/?chat=abc")
+    );
+    assert!(quiet.open.is_none());
+}
+
+#[test]
 fn ssh_without_a_display_prints_the_tunnel_and_opens_nothing() {
     let plan = plan_with(&[("SSH_CONNECTION", SSH)], false);
     assert_eq!(

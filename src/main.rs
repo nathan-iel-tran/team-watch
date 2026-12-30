@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::Parser;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
-use team_watch::chat::Chat;
+use team_watch::chat::{self, Chat};
 use team_watch::collect::{collect_once, Collector};
 use team_watch::launch;
 use team_watch::live::{finish_run, Collectors, Now, Shared};
@@ -123,20 +123,23 @@ fn open_browser(opener: &launch::Opener) {
     }
 }
 
-fn chat_launch() -> Result<Chat, String> {
+fn chat_launch() -> Result<(Chat, Duration), String> {
     if cfg!(not(unix)) {
         return Err("--chat is not supported on this platform yet".to_string());
     }
+    chat::find_on_path("claude", std::env::var_os("PATH"))?;
+    let timeout = chat::turn_timeout(|name| std::env::var_os(name))?;
     let dirs = Dirs::from_env().map_err(|e| e.to_string());
-    Chat::launch(
+    let chat = Chat::launch(
         |name| std::env::var_os(name),
         dirs.as_ref()
             .map(|dirs| dirs.config.as_path())
             .map_err(Clone::clone),
-    )
+    )?;
+    Ok((chat, timeout))
 }
 
-fn serve(cli: &Cli, chat: Option<Chat>) -> Result<bool, String> {
+fn serve(cli: &Cli, chat: Option<(Chat, Duration)>) -> Result<bool, String> {
     let local_every = local_every()?;
     let listener = server::bind(cli.port)?;
     let port = listener
@@ -156,17 +159,27 @@ fn serve(cli: &Cli, chat: Option<Chat>) -> Result<bool, String> {
     let mut config = Config::new(now, zone);
     let root_line = chat
         .as_ref()
-        .map(|chat| format!("chat on, root {}", chat.root.display()));
-    config.chat = chat;
+        .map(|(chat, _)| format!("chat on, root {}", chat.root.display()));
+    let link = chat.as_ref().map(|(chat, _)| chat.link().to_string());
+    if let Some((chat, timeout)) = chat {
+        config.chat = Some(chat);
+        config.turn_timeout = timeout;
+    }
     let server = Server::start(listener, &shared, config)?;
     #[cfg(unix)]
     if root_line.is_some() {
         team_watch::turns::exit_on_signal(server.turns())
             .map_err(|e| format!("installing the signal handler: {e}"))?;
     }
-    let plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
+    let mut plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
+    let link_line = link.map(|link| plan.chat_link(&link));
     let mut stdout = std::io::stdout().lock();
-    for line in plan.lines.iter().chain(root_line.as_ref()) {
+    for line in plan
+        .lines
+        .iter()
+        .chain(root_line.as_ref())
+        .chain(link_line.as_ref())
+    {
         writeln!(stdout, "{line}").map_err(|e| format!("stdout: {e}"))?;
     }
     drop(stdout);

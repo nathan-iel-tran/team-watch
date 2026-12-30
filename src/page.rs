@@ -75,16 +75,10 @@ pub fn index() -> String {
     with_build(INDEX)
 }
 
-/// The index page for a server started with `--chat`: the chat token in a `<meta>` tag and the chat
-/// stylesheet and script, the script before `app.js` so it hears the first event stream. `token` must be hex.
-pub fn index_with_chat(token: &str) -> String {
-    const CHARSET: &str = r#"<meta charset="utf-8">"#;
+/// The index page for a server started with `--chat`: the chat stylesheet and script, the script before
+/// `app.js` so it hears the first event stream. It holds no secret; the chat cookie comes from the launch link.
+pub fn index_with_chat() -> String {
     index()
-        .replacen(
-            CHARSET,
-            &format!("{CHARSET}\n<meta name=\"team-watch-chat\" content=\"{token}\">"),
-            1,
-        )
         .replacen(
             STYLE_LINK,
             &format!("{STYLE_LINK}\n<link rel=\"stylesheet\" href=\"/chat.css\">"),

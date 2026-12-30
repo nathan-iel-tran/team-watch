@@ -9,7 +9,7 @@ export async function launch() {
 export async function open(
   browser,
   url,
-  { width = 1280, height = 800, scheme = "dark", offline = false, fakeClock = false, timezoneId } = {},
+  { width = 1280, height = 800, scheme = "dark", offline = false, fakeClock = false, timezoneId, cookies = [] } = {},
 ) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -17,6 +17,7 @@ export async function open(
     deviceScaleFactor: 1,
     ...(timezoneId ? { timezoneId } : {}),
   });
+  if (cookies.length > 0) await context.addCookies(cookies);
   if (offline) await context.setOffline(true);
   const page = await context.newPage();
   const problems = [];

@@ -14,6 +14,18 @@ pub struct Opener {
 pub struct Plan {
     pub lines: Vec<String>,
     pub open: Option<Opener>,
+    url: String,
+}
+
+impl Plan {
+    /// Makes the opener, if any, open the one-use chat link and returns the line that prints it.
+    pub fn chat_link(&mut self, link: &str) -> String {
+        let linked = format!("{}/?chat={link}", self.url);
+        if let Some(arg) = self.open.as_mut().and_then(|opener| opener.args.last_mut()) {
+            arg.clone_from(&linked);
+        }
+        format!("chat link (works once): {linked}")
+    }
 }
 
 fn platform_opener(url: &str) -> Opener {
@@ -57,11 +69,11 @@ pub fn plan(env: impl Fn(&str) -> Option<String>, port: u16, no_open: bool) -> P
     let open = (!no_open && !headless).then(|| match browser {
         Some(program) => Opener {
             program,
-            args: vec![url],
+            args: vec![url.clone()],
         },
         None => platform_opener(&url),
     });
-    Plan { lines, open }
+    Plan { lines, open, url }
 }
 
 /// Starts the opener without waiting for it; the caller reaps the child with `finish`. On unix

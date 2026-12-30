@@ -85,7 +85,18 @@ function freePort() {
   });
 }
 
-export async function serve({ chat = true, scenario = "healthy" } = {}) {
+const LINK = /^chat link \(works once\): (\S+)$/m;
+
+async function exchange(link) {
+  const reply = await fetch(link, { redirect: "manual" });
+  const cookie = reply.headers.getSetCookie()[0];
+  if (reply.status !== 302 || !cookie) throw new Error(`the chat link gave ${reply.status}`);
+  const [pair] = cookie.split(";");
+  const at = pair.indexOf("=");
+  return [{ name: pair.slice(0, at), value: pair.slice(at + 1), url: new URL(link).origin, httpOnly: true }];
+}
+
+export async function serve({ chat = true, scenario = "healthy", exchangeLink = true } = {}) {
   const port = await freePort();
   const { dir, env } = sources(scenario);
   const bin = join(dir, "bin");
@@ -106,10 +117,16 @@ export async function serve({ chat = true, scenario = "healthy" } = {}) {
     env: { ...env, TEAM_WATCH_CHAT_ROOT: root },
     stdio: ["ignore", "pipe", "inherit"],
   });
-  await new Promise((done, fail) => {
+  const printed = await new Promise((done, fail) => {
     child.once("exit", (code) => fail(new Error(`server exited ${code}`)));
-    child.stdout.on("data", (chunk) => String(chunk).includes("team-watch on") && done());
+    let text = "";
+    child.stdout.on("data", (chunk) => {
+      text += String(chunk);
+      if (text.includes("team-watch on") && (!chat || LINK.test(text))) done(text);
+    });
   });
+  const link = chat ? LINK.exec(printed)[1] : null;
+  const cookies = chat && exchangeLink ? await exchange(link) : [];
   const running = () => child.exitCode === null && child.signalCode === null;
   const stop = () => (running() ? new Promise((done) => (child.once("exit", done), child.kill())) : null);
   const argv = () => {
@@ -119,5 +136,5 @@ export async function serve({ chat = true, scenario = "healthy" } = {}) {
       return [];
     }
   };
-  return { url: `http://127.0.0.1:${port}/`, root, argv, stop, MARKUP };
+  return { url: `http://127.0.0.1:${port}/`, link, cookies, root, argv, stop, MARKUP };
 }

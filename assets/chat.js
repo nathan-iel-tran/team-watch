@@ -1,7 +1,6 @@
 (() => {
   "use strict";
 
-  const TOKEN = document.querySelector('meta[name="team-watch-chat"]').content;
   const foot = document.querySelector(".foot");
   const actions = document.querySelector(".foot-actions");
 
@@ -71,6 +70,7 @@
     session: null,
     turn: null,
     sending: false,
+    loading: true,
     lastSeq: 0,
     stopping: false,
     mine: new Set(),
@@ -103,7 +103,7 @@
   function paint() {
     const busy = running();
     send.disabled = busy;
-    stop.disabled = !busy || state.turn === null || !state.session || state.stopping;
+    stop.disabled = !busy || state.turn === null || state.stopping;
     picker.disabled = busy;
     status.textContent = state.stopping ? "stopping" : busy ? "turn running" : "";
     status.dataset.busy = String(busy);
@@ -261,11 +261,15 @@
       state.lastSeq = seq;
     }
     const event = normalise(message.data);
-    if (event.kind === "unreadable") return void show(event);
     const own = state.mine.has(event.turn);
+    if (event.kind === "unreadable") {
+      if (running()) show(event);
+      else console.error(event.text);
+      return;
+    }
     note(event);
     if (own) show(event);
-    else if (state.sending) state.held.push(event);
+    else if (state.sending || state.loading) state.held.push(event);
   }
 
   document.addEventListener("team-watch:stream", (message) => {
@@ -276,11 +280,11 @@
     const reply = await fetch(path, {
       cache: "no-store",
       ...init,
-      headers: { "X-Team-Watch-Token": TOKEN, ...(init?.body ? { "Content-Type": "application/json" } : {}) },
+      headers: init?.body ? { "Content-Type": "application/json" } : {},
     });
     const text = await reply.text();
-    if (reply.status === 403) {
-      throw new Error(`403 ${text.trim()} (the token is new on every start of team-watch: reload this page if it restarted)`);
+    if (reply.status === 401) {
+      throw new Error(`401 this page has no chat access: open the link team-watch printed when it started (it works once, so restart team-watch for a new one)`);
     }
     if (!reply.ok) throw new Error(`${reply.status} ${text.trim() || reply.statusText}`);
     return text;
@@ -338,9 +342,29 @@
     state.exits.clear();
   }
 
+  async function resumeTurns() {
+    try {
+      const { turns } = JSON.parse(await request("/chat/turns"));
+      turns.forEach((live) => state.mine.add(live.turn));
+      const own = state.held.filter((event) => state.mine.has(event.turn));
+      forget();
+      if (turns.length > 0) {
+        state.turn = turns[0].turn;
+        state.session = turns[0].session_id;
+      }
+      state.loading = false;
+      own.forEach(show);
+    } catch (error) {
+      state.loading = false;
+      forget();
+      line("error", `Could not list running turns: ${error.message}`);
+    }
+    paint();
+  }
+
   async function submit() {
     const text = prompt.value;
-    if (running() || !text.trim()) return;
+    if (state.loading || running() || !text.trim()) return;
     if (!picker.value) return void line("note", "Pick a directory first.");
     state.sending = true;
     paint();
@@ -365,7 +389,7 @@
     state.stopping = true;
     paint();
     try {
-      await request("/chat/stop", { method: "POST", body: JSON.stringify({ session_id: state.session }) });
+      await request("/chat/stop", { method: "POST", body: JSON.stringify({ turn: state.turn }) });
     } catch (error) {
       state.stopping = false;
       line("error", `Could not stop: ${error.message}`);
@@ -396,4 +420,5 @@
   });
 
   paint();
+  resumeTurns();
 })();

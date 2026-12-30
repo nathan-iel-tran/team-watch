@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 1000 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-dark-title architecture-dark-desc" id="architecture-dark-root">
 <title id="architecture-dark-title">team-watch: v1 architecture</title>
-<desc id="architecture-dark-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a std-only HTTP/1.1 server on 127.0.0.1:7341 serves GET routes (and, only when started with --chat, POST /chat and /chat/stop behind an Origin and token guard, GET /chat/dirs behind a token guard, and /chat.js and /chat.css) behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
+<desc id="architecture-dark-desc">Three collector threads run team-status, gh and team-schedule on timers with per-command timeouts and keep the last good value and last error per source; a pure model::build turns those sources into the model; a std-only HTTP/1.1 server on 127.0.0.1:7341 serves GET routes (and, only when started with --chat, POST /chat and /chat/stop behind an Origin and cookie guard, GET /chat/dirs and /chat/turns behind a cookie guard, and /chat.js and /chat.css) behind a Host and CSP guard to the embedded flow-line page, and --once or --snapshot print the same model without a server.</desc>
 <defs>
       <style>#architecture-dark-root { --color-paper: #1C1B19; --color-ink: #E8E5E1; --color-muted: #C4BFB8; }
       #architecture-dark-root { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif; color: var(--color-ink); }

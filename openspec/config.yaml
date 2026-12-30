@@ -28,7 +28,9 @@ context: |
     src/live.rs            shared live state and the collector thread loop
     src/model.rs           pure: inputs -> stations and jobs (no I/O)
     src/server.rs          GET routes, Host check, CSP, server-sent events, the chat routes with --chat
-    src/chat.rs            chat token, chat root, chat request checks
+    src/chat.rs            chat link and cookie, chat root, chat request checks, claude lookup, turn timeout
+    src/turns.rs           chat turns: the claude children, their limits, timeout, stop and signal handling
+    src/chat_events.rs     claude stream-json lines to chat events
     src/page.rs            the embedded page and its CSP hashes
     src/sprites.rs         sprite sheet loader
     src/launch.rs          startup lines and browser opener
