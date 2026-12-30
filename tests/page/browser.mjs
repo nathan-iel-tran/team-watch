@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { trackCoverage } from "./jscoverage.mjs";
 
 export async function launch() {
   const executablePath = process.env.TEAM_WATCH_CHROME;
@@ -32,6 +33,7 @@ export async function open(
     );
   });
   if (fakeClock) await page.clock.install({ time: Date.now() });
+  await trackCoverage(page, context);
   await page.goto(url);
   await page.waitForSelector("[data-conn]");
   return { page, context, problems, violations: () => page.evaluate(() => window.__violations) };
