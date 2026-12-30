@@ -146,6 +146,26 @@ mod page {
     }
 
     #[test]
+    fn a_second_exit_removal_is_refused_and_its_directory_is_removed_now() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let gone = second.path().join("gone");
+        team_watch::launch::remove_at_exit(first.path()).unwrap();
+        let refused = team_watch::launch::remove_at_exit(second.path()).unwrap_err();
+        assert!(
+            refused.to_string().contains("already registered"),
+            "{refused}"
+        );
+        assert!(!second.path().exists());
+        let missing = team_watch::launch::remove_at_exit(&gone).unwrap_err();
+        let text = missing.to_string();
+        assert!(
+            text.contains("already registered") && text.contains("stays"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_relative_tmpdir_is_ignored_for_tmp() {
         let mut plan = plan_with(&[("TMPDIR", "relative/tmp")], false);
         assert!(plan.chat_link(LINK).failure.is_none());
