@@ -356,7 +356,7 @@ fn the_coverage_job_uploads_one_pinned_lcov_report() {
         "tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.154",
         "components: llvm-tools-preview",
         "- run: cargo llvm-cov nextest --locked --lcov --output-path coverage/lcov.info",
-        "name: coverage-report",
+        "name: coverage-rust",
         "path: coverage/lcov.info",
     ] {
         assert!(
@@ -378,6 +378,43 @@ fn the_coverage_job_uploads_one_pinned_lcov_report() {
 }
 
 #[test]
+fn the_page_tests_record_app_js_coverage_and_upload_it() {
+    let job = ci_job("page-tests");
+    let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
+    let order = in_order(
+        &lines,
+        &[
+            "run: npm test",
+            "TEAM_WATCH_JS_COVERAGE: coverage-v8",
+            "- run: node tests/page/jslcov.mjs coverage-v8 coverage-js/lcov.info",
+            "name: coverage-js",
+            "path: coverage-js/lcov.info",
+        ],
+    );
+    assert_eq!(order, Ok(()));
+}
+
+#[test]
+fn the_merged_report_joins_the_rust_and_the_page_script_reports() {
+    let job = ci_job("merge-coverage");
+    let lines = job.lines;
+    for expected in [
+        "needs: [coverage, page-tests]",
+        "pattern: coverage-*",
+        "- run: cat parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info",
+        "name: coverage-report",
+        "path: merged/lcov.info",
+        "runs-on: ubuntu-latest",
+    ] {
+        assert!(
+            lines.contains(&expected.to_string()),
+            "missing {expected:?}"
+        );
+    }
+    assert!(job.timeout.is_some(), "the merge job has no timeout");
+}
+
+#[test]
 fn the_diff_coverage_job_enforces_ninety_percent_through_the_pinned_fleet_workflow() {
     let job = ci_job("diff-coverage");
     let lines = job.lines;
@@ -392,7 +429,7 @@ fn the_diff_coverage_job_enforces_ninety_percent_through_the_pinned_fleet_workfl
         "pin is not a full commit SHA: {sha}"
     );
     for expected in [
-        "needs: coverage",
+        "needs: merge-coverage",
         "if: github.event_name == 'pull_request'",
         format!("ref: {sha}").as_str(),
         "coverage-file: coverage-report",

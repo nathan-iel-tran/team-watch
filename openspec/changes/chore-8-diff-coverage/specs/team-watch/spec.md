@@ -1,7 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: CI diff coverage
-CI SHALL fail a pull request when fewer than 90% of its changed executable Rust lines outside tests and fixtures are covered by tests.
+CI SHALL fail a pull request when fewer than 90% of its changed executable lines of Rust and of `assets/app.js` outside tests and fixtures are covered by tests. The Rust lines come from the unit and integration tests, the `assets/app.js` lines from the page tests running in the browser.
+
+#### Scenario: Untested page script branch
+- **WHEN** a pull request adds executable lines to `assets/app.js` that no page test runs and they are under 90% of the changed executable lines
+- **THEN** the `diff-coverage` job fails
 
 #### Scenario: New branch with no test
 - **WHEN** a pull request adds executable lines in `src/` that no test runs and they are under 90% of the changed executable lines

@@ -2,3 +2,6 @@
 /node_modules
 *.snapshot.html
 *.snap.new
+/coverage
+/coverage-v8
+/coverage-js
