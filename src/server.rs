@@ -363,6 +363,16 @@ fn bad_reply(why: &str) -> Reply {
     Reply::text(400, &format!("bad request: {why}"))
 }
 
+fn dirs_reply(chat: &Chat, request: &Request) -> Reply {
+    match chat.dirs(&request.tokens) {
+        Ok(dirs) => match serde_json::to_string(&dirs) {
+            Ok(json) => Reply::new(200, "application/json; charset=utf-8", json),
+            Err(e) => Reply::text(500, &format!("listing the chat root: {e}")),
+        },
+        Err(refusal) => Reply::text(refusal.status, &refusal.why),
+    }
+}
+
 /// Reads a request head, up to and without its blank line, within `within` in total.
 /// A socket that refuses its timeout because the peer already reset it reports the reset.
 pub fn read_head<W: Wire + Read>(stream: &mut W, within: Duration) -> Result<Vec<u8>, Early> {
@@ -646,22 +656,12 @@ impl Context {
             "/chat.css" if self.config.chat.is_some() => {
                 Reply::new(200, "text/css; charset=utf-8", CHAT_CSS)
             }
-            "/chat/dirs" if self.config.chat.is_some() => self.dirs_reply(request),
+            "/chat/dirs" => self.config.chat.as_ref().map_or_else(
+                || Reply::text(404, "not found"),
+                |chat| dirs_reply(chat, request),
+            ),
             _ => Reply::text(404, "not found"),
         })
-    }
-
-    fn dirs_reply(&self, request: &Request) -> Reply {
-        let Some(chat) = &self.config.chat else {
-            return Reply::text(404, "not found");
-        };
-        match chat.dirs(&request.tokens) {
-            Ok(dirs) => match serde_json::to_string(&dirs) {
-                Ok(json) => Reply::new(200, "application/json; charset=utf-8", json),
-                Err(e) => Reply::text(500, &format!("listing the chat root: {e}")),
-            },
-            Err(refusal) => Reply::text(refusal.status, &refusal.why),
-        }
     }
 
     fn index(&self) -> String {
