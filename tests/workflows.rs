@@ -222,7 +222,7 @@ fn a_toolchain_install_in_any_form_is_found() {
 }
 
 #[test]
-fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
+fn only_the_ubuntu_test_leg_and_the_coverage_job_install_the_latest_stable_rust() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
     let lines: Vec<&str> = text.lines().map(code).collect();
@@ -233,6 +233,12 @@ fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
         "one toolchain step in the test job and one in the coverage job"
     );
     let coverage_step = uses[1];
+    let coverage_job = lines[..coverage_step]
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':'))
+        .map(|line| line.trim());
+    assert_eq!(coverage_job, Some("coverage:"));
     assert_eq!(
         lines[coverage_step].trim(),
         lines[uses[0]].trim(),
@@ -359,6 +365,16 @@ fn the_coverage_job_uploads_one_pinned_lcov_report() {
         );
     }
     assert!(job.timeout.is_some(), "the coverage job has no timeout");
+    assert!(
+        lines.contains(&"runs-on: ubuntu-latest".to_string()),
+        "a public repo must run on a hosted runner"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("- uses: Swatinem/rust-cache@")),
+        "the coverage job reuses the cargo cache"
+    );
 }
 
 #[test]
