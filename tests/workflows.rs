@@ -227,7 +227,23 @@ fn only_the_ubuntu_test_leg_installs_the_latest_stable_rust() {
     let text = fs::read_to_string(&path).unwrap();
     let lines: Vec<&str> = text.lines().map(code).collect();
     let uses = toolchain_lines(&lines);
-    assert_eq!(uses.len(), 1, "one toolchain step, in the test job");
+    assert_eq!(
+        uses.len(),
+        2,
+        "one toolchain step in the test job and one in the coverage job"
+    );
+    let coverage_step = uses[1];
+    assert_eq!(
+        lines[coverage_step].trim(),
+        lines[uses[0]].trim(),
+        "the coverage toolchain step uses the same pinned action"
+    );
+    assert_eq!(lines[coverage_step + 1].trim(), "with:");
+    assert_eq!(lines[coverage_step + 2].trim(), "toolchain: stable");
+    assert_eq!(
+        lines[coverage_step + 3].trim(),
+        "components: llvm-tools-preview"
+    );
     let step = uses[0];
     let pin = lines[step]
         .trim()
@@ -314,6 +330,67 @@ fn the_pr_template_check_runs_the_pinned_fleet_workflow_on_a_hosted_runner() {
         !text.contains("self-hosted"),
         "a public repo must not use a self-hosted runner"
     );
+}
+
+fn ci_job(name: &str) -> Job {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+    let text = fs::read_to_string(&path).unwrap();
+    jobs(&text)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.name == name)
+        .unwrap_or_else(|| panic!("no {name} job"))
+}
+
+#[test]
+fn the_coverage_job_uploads_one_pinned_lcov_report() {
+    let job = ci_job("coverage");
+    let lines = job.lines;
+    for expected in [
+        "tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.154",
+        "components: llvm-tools-preview",
+        "- run: cargo llvm-cov nextest --locked --lcov --output-path coverage/lcov.info",
+        "name: coverage-report",
+        "path: coverage/lcov.info",
+    ] {
+        assert!(
+            lines.contains(&expected.to_string()),
+            "missing {expected:?}"
+        );
+    }
+    assert!(job.timeout.is_some(), "the coverage job has no timeout");
+}
+
+#[test]
+fn the_diff_coverage_job_enforces_ninety_percent_through_the_pinned_fleet_workflow() {
+    let job = ci_job("diff-coverage");
+    let lines = job.lines;
+    let uses = job.uses.as_deref().expect("job does not call a workflow");
+    let (target, sha) = uses.split_once('@').expect("uses is not pinned");
+    assert_eq!(
+        target,
+        "nathan-iel-tran/.github/.github/workflows/diff-coverage.yml"
+    );
+    assert!(
+        sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
+        "pin is not a full commit SHA: {sha}"
+    );
+    for expected in [
+        "needs: coverage",
+        "if: github.event_name == 'pull_request'",
+        format!("ref: {sha}").as_str(),
+        "coverage-file: coverage-report",
+        "mode: enforce",
+        "threshold: 90",
+        "runs_on: '\"ubuntu-latest\"'",
+        "tests/**",
+        "**/fixtures/**",
+    ] {
+        assert!(
+            lines.contains(&expected.to_string()),
+            "missing {expected:?}"
+        );
+    }
 }
 
 #[test]
