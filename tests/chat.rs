@@ -1,0 +1,752 @@
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufReader, Read, Write};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use team_watch::chat::{self, Chat};
+
+use crate::server::{config, connect, raw, read_head, start_with, Reply, Running};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+struct Chatty {
+    run: Running,
+    root: PathBuf,
+    outside: PathBuf,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+fn chatty_with(tune: impl FnOnce(&mut team_watch::server::Config)) -> Chatty {
+    let (root_dir, outside_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = root_dir.path().canonicalize().unwrap();
+    let outside = outside_dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("app")).unwrap();
+    fs::create_dir(outside.join("secret")).unwrap();
+    let mut config = config();
+    config.chat = Some(Chat {
+        token: TOKEN.to_string(),
+        root: root.clone(),
+    });
+    tune(&mut config);
+    Chatty {
+        run: start_with(config),
+        root,
+        outside,
+        _dirs: (root_dir, outside_dir),
+    }
+}
+
+fn chatty() -> Chatty {
+    chatty_with(|_| {})
+}
+
+struct Req {
+    method: &'static str,
+    target: &'static str,
+    headers: Vec<(String, String)>,
+    body: String,
+    length: Option<String>,
+}
+
+impl Req {
+    fn to(c: &Chatty, target: &'static str, body: &str) -> Self {
+        Self::at(c.run.port, target, body)
+    }
+
+    fn at(port: u16, target: &'static str, body: &str) -> Self {
+        Self {
+            method: "POST",
+            target,
+            headers: vec![
+                ("Host".into(), format!("127.0.0.1:{port}")),
+                ("Origin".into(), format!("http://127.0.0.1:{port}")),
+                ("X-Team-Watch-Token".into(), TOKEN.into()),
+                ("Content-Type".into(), "application/json".into()),
+            ],
+            body: body.to_string(),
+            length: None,
+        }
+    }
+
+    fn start(c: &Chatty, body: &str) -> Self {
+        Self::to(c, "/chat", body)
+    }
+
+    fn stop(c: &Chatty, body: &str) -> Self {
+        Self::to(c, "/chat/stop", body)
+    }
+
+    fn without(mut self, name: &str) -> Self {
+        self.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+        self
+    }
+
+    fn with(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    fn set(self, name: &str, value: &str) -> Self {
+        self.without(name).with(name, value)
+    }
+
+    fn length(mut self, length: &str) -> Self {
+        self.length = Some(length.into());
+        self
+    }
+
+    fn head(&self) -> String {
+        let mut out = format!("{} {} HTTP/1.1\r\n", self.method, self.target);
+        for (name, value) in &self.headers {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+        let length = self
+            .length
+            .clone()
+            .unwrap_or_else(|| self.body.len().to_string());
+        if length != "none" {
+            out.push_str(&format!("Content-Length: {length}\r\n"));
+        }
+        out.push_str("Connection: close\r\n\r\n");
+        out
+    }
+
+    fn send(&self, port: u16) -> Reply {
+        let sends_body = self.length.is_none() || self.length.as_deref() == Some("none");
+        let mut bytes = self.head().into_bytes();
+        if sends_body {
+            bytes.extend_from_slice(self.body.as_bytes());
+        }
+        raw(port, &bytes)
+    }
+}
+
+fn body(path: &Path) -> String {
+    serde_json::json!({"path": path, "prompt": "hello"}).to_string()
+}
+
+fn refused(reply: &Reply, status: u16, what: &str) {
+    assert_eq!(reply.status, status, "{what}: {}", reply.body);
+    reply.assert_hardened(what);
+}
+
+#[test]
+fn a_valid_start_passes_every_check_and_answers_501() {
+    let c = chatty();
+    let reply = Req::start(&c, &body(&c.root.join("app"))).send(c.run.port);
+    refused(&reply, 501, "valid start");
+}
+
+#[test]
+fn a_valid_stop_passes_every_check_and_answers_501() {
+    let c = chatty();
+    let reply = Req::stop(&c, r#"{"session_id":"abc-123_X"}"#).send(c.run.port);
+    refused(&reply, 501, "valid stop");
+}
+
+#[test]
+fn without_the_flag_every_post_is_405_with_allow_get_and_the_page_has_no_token() {
+    let run = start_with(config());
+    let port = run.port;
+    let page = crate::server::get(port, "/");
+    assert_eq!(page.status, 200);
+    assert!(!page.body.contains("team-watch-chat"));
+    let reference = Req::at(port, "/nothing", "{}").send(port);
+    for target in ["/chat", "/chat/stop"] {
+        let reply = Req::at(port, target, r#"{"session_id":"a"}"#).send(port);
+        refused(&reply, 405, target);
+        assert_eq!(reply.header("Allow"), Some("GET"), "{target}");
+        assert_eq!(reply.headers, reference.headers, "{target}");
+        assert_eq!(reply.body, reference.body, "{target}");
+    }
+    assert_eq!(crate::server::get(port, "/chat").status, 404);
+}
+
+#[test]
+fn with_the_flag_a_get_or_other_method_on_a_chat_route_is_405_allow_post() {
+    let c = chatty();
+    for target in ["/chat", "/chat/stop"] {
+        for method in ["GET", "PUT", "DELETE", "PATCH"] {
+            let mut req = Req::to(&c, target, "");
+            req.method = method;
+            req.length = Some("none".into());
+            let reply = req.send(c.run.port);
+            refused(&reply, 405, &format!("{method} {target}"));
+            assert_eq!(reply.header("Allow"), Some("POST"), "{method} {target}");
+        }
+    }
+}
+
+#[test]
+fn a_post_to_any_other_path_is_still_405_allow_get_with_the_flag() {
+    let c = chatty();
+    for target in ["/", "/model", "/events", "/chat/other", "/chat/"] {
+        let reply = Req::to(&c, target, "{}").send(c.run.port);
+        refused(&reply, 405, target);
+        assert_eq!(reply.header("Allow"), Some("GET"), "{target}");
+    }
+}
+
+#[test]
+fn the_host_check_comes_first() {
+    let c = chatty();
+    let good = body(&c.root.join("app"));
+    for host in ["evil.example", "127.0.0.1:1"] {
+        let reply = Req::start(&c, &good).set("Host", host).send(c.run.port);
+        refused(&reply, 421, host);
+    }
+    let reply = Req::start(&c, &good).without("Host").send(c.run.port);
+    refused(&reply, 421, "no host");
+    let reply = Req::start(&c, &good)
+        .with("Host", &format!("127.0.0.1:{}", c.run.port))
+        .send(c.run.port);
+    refused(&reply, 421, "two hosts");
+}
+
+#[test]
+fn localhost_is_an_accepted_host_and_origin() {
+    let c = chatty();
+    let port = c.run.port;
+    let reply = Req::start(&c, &body(&c.root))
+        .set("Host", &format!("localhost:{port}"))
+        .set("Origin", &format!("http://localhost:{port}"))
+        .send(port);
+    refused(&reply, 501, "localhost");
+}
+
+#[test]
+fn a_bad_origin_is_403() {
+    let c = chatty();
+    let port = c.run.port;
+    let good = body(&c.root.join("app"));
+    let other = port.wrapping_add(1);
+    let bad = [
+        "null".to_string(),
+        "https://attacker.example".to_string(),
+        format!("https://127.0.0.1:{port}"),
+        format!("http://127.0.0.1:{other}"),
+        format!("http://127.0.0.1:{port}/"),
+        format!("http://127.0.0.1:{port}.evil.example"),
+        format!("http://evil.example:{port}"),
+        format!("HTTP://127.0.0.1:{port}"),
+        "http://127.0.0.1".to_string(),
+        String::new(),
+    ];
+    for origin in bad {
+        let reply = Req::start(&c, &good).set("Origin", &origin).send(port);
+        refused(&reply, 403, &format!("origin {origin:?}"));
+    }
+    let missing = Req::start(&c, &good).without("Origin").send(port);
+    refused(&missing, 403, "no origin");
+    let twice = Req::start(&c, &good)
+        .with("Origin", &format!("http://127.0.0.1:{port}"))
+        .send(port);
+    refused(&twice, 403, "two origins");
+}
+
+#[test]
+fn a_bad_token_is_403() {
+    let c = chatty();
+    let good = body(&c.root.join("app"));
+    let longer = format!("{TOKEN}0");
+    let shouted = TOKEN.to_uppercase();
+    let bad = [&TOKEN[..63], &TOKEN[..32], "", "x", &longer, &shouted];
+    for token in bad {
+        let reply = Req::start(&c, &good)
+            .set("X-Team-Watch-Token", token)
+            .send(c.run.port);
+        refused(&reply, 403, &format!("token {token:?}"));
+    }
+    let missing = Req::start(&c, &good)
+        .without("X-Team-Watch-Token")
+        .send(c.run.port);
+    refused(&missing, 403, "no token");
+    let twice = Req::start(&c, &good)
+        .with("X-Team-Watch-Token", TOKEN)
+        .send(c.run.port);
+    refused(&twice, 403, "two tokens");
+    let wrong_case_name = Req::start(&c, &good)
+        .without("X-Team-Watch-Token")
+        .with("x-team-watch-token", TOKEN)
+        .send(c.run.port);
+    refused(&wrong_case_name, 501, "header names are case-insensitive");
+}
+
+#[test]
+fn a_content_type_other_than_json_is_415() {
+    let c = chatty();
+    let good = body(&c.root.join("app"));
+    for kind in [
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+        "application/jsonx",
+        "application/json; charset=latin1",
+        "application/json; boundary=x",
+        "text/json",
+        "",
+    ] {
+        let reply = Req::start(&c, &good)
+            .set("Content-Type", kind)
+            .send(c.run.port);
+        refused(&reply, 415, &format!("type {kind:?}"));
+    }
+    let missing = Req::start(&c, &good)
+        .without("Content-Type")
+        .send(c.run.port);
+    refused(&missing, 415, "no type");
+    let twice = Req::start(&c, &good)
+        .with("Content-Type", "application/json")
+        .send(c.run.port);
+    refused(&twice, 415, "two types");
+    for kind in [
+        "application/json; charset=utf-8",
+        "Application/JSON",
+        "application/json;charset=UTF-8",
+    ] {
+        let reply = Req::start(&c, &good)
+            .set("Content-Type", kind)
+            .send(c.run.port);
+        refused(&reply, 501, kind);
+    }
+}
+
+#[test]
+fn origin_is_checked_before_token_before_type_before_length() {
+    let c = chatty();
+    let port = c.run.port;
+    let worst = Req::start(&c, "x")
+        .set("Origin", "null")
+        .set("X-Team-Watch-Token", "no")
+        .set("Content-Type", "text/plain")
+        .length("99999");
+    refused(&worst.send(port), 403, "origin first");
+    let worst = Req::start(&c, "x")
+        .set("X-Team-Watch-Token", "no")
+        .set("Content-Type", "text/plain")
+        .length("99999");
+    refused(&worst.send(port), 403, "token second");
+    let worst = Req::start(&c, "x")
+        .set("Content-Type", "text/plain")
+        .length("99999");
+    refused(&worst.send(port), 415, "type third");
+}
+
+#[test]
+fn a_missing_or_empty_body_is_400() {
+    let c = chatty();
+    let missing = Req::start(&c, "").length("none").send(c.run.port);
+    refused(&missing, 400, "no length");
+    let empty = Req::start(&c, "").send(c.run.port);
+    refused(&empty, 400, "length 0");
+}
+
+#[test]
+fn a_body_over_64_kib_is_413_and_never_read() {
+    let c = chatty();
+    for length in ["65537", "1000000", "99999999999999999"] {
+        let reply = Req::start(&c, "").length(length).send(c.run.port);
+        refused(&reply, 413, length);
+    }
+}
+
+#[test]
+fn a_body_of_exactly_64_kib_is_accepted() {
+    let c = chatty();
+    let path = c.root.join("app");
+    let head = serde_json::json!({"path": path, "prompt": ""}).to_string();
+    let fill = chat::MAX_BODY - head.len();
+    let text = serde_json::json!({"path": path, "prompt": "p".repeat(fill)}).to_string();
+    assert_eq!(text.len(), chat::MAX_BODY);
+    let reply = Req::start(&c, &text).send(c.run.port);
+    refused(&reply, 501, "exactly 64 KiB");
+}
+
+#[test]
+fn a_body_arriving_in_pieces_is_assembled() {
+    let c = chatty();
+    let req = Req::start(&c, &body(&c.root.join("app")));
+    let mut stream = connect(c.run.port);
+    stream.write_all(req.head().as_bytes()).unwrap();
+    thread::sleep(Duration::from_millis(60));
+    let (first, second) = req.body.split_at(10);
+    stream.write_all(first.as_bytes()).unwrap();
+    thread::sleep(Duration::from_millis(60));
+    stream.write_all(second.as_bytes()).unwrap();
+    let mut reader = BufReader::new(stream);
+    let reply = read_head(&mut reader);
+    assert_eq!(reply.status, 501);
+}
+
+#[test]
+fn a_body_that_stops_short_is_400_when_the_client_leaves() {
+    let c = chatty();
+    let req = Req::start(&c, &body(&c.root.join("app")));
+    let mut stream = connect(c.run.port);
+    stream.write_all(req.head().as_bytes()).unwrap();
+    stream.write_all(&req.body.as_bytes()[..10]).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = read_head(&mut reader);
+    reader.read_to_string(&mut reply.body).unwrap();
+    refused(&reply, 400, "short body");
+}
+
+#[test]
+fn a_body_that_stalls_is_408() {
+    let c = chatty_with(|config| config.head_deadline = Duration::from_millis(200));
+    let req = Req::start(&c, &body(&c.root.join("app")));
+    let mut stream = connect(c.run.port);
+    stream.write_all(req.head().as_bytes()).unwrap();
+    stream.write_all(&req.body.as_bytes()[..10]).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = read_head(&mut reader);
+    reader.read_to_string(&mut reply.body).unwrap();
+    refused(&reply, 408, "stalled body");
+}
+
+#[test]
+fn bytes_after_the_announced_body_are_ignored() {
+    let c = chatty();
+    let mut req = Req::start(&c, &body(&c.root.join("app")));
+    let announced = req.body.len();
+    req.body.push_str("{\"path\":\"/\"}");
+    req.length = Some(announced.to_string());
+    let mut bytes = req.head().into_bytes();
+    bytes.extend_from_slice(req.body.as_bytes());
+    let reply = raw(c.run.port, &bytes);
+    refused(&reply, 501, "trailing bytes");
+}
+
+#[test]
+fn a_bad_body_is_400() {
+    let c = chatty();
+    let app = c.root.join("app");
+    let ok = serde_json::json!({"path": app, "prompt": "hi"});
+    let with = |key: &str, value: serde_json::Value| {
+        let mut v = ok.clone();
+        v[key] = value;
+        v.to_string()
+    };
+    let without = |key: &str| {
+        let mut v = ok.clone();
+        v.as_object_mut().unwrap().remove(key);
+        v.to_string()
+    };
+    let cases = [
+        "not json".to_string(),
+        "[]".to_string(),
+        "null".to_string(),
+        "\"text\"".to_string(),
+        "{".to_string(),
+        "{}".to_string(),
+        without("path"),
+        without("prompt"),
+        with("prompt", serde_json::json!("")),
+        with("prompt", serde_json::json!("  \n\t ")),
+        with("prompt", serde_json::json!(5)),
+        with("path", serde_json::json!(5)),
+        with("path", serde_json::json!("")),
+        with("path", serde_json::json!("a\u{0}b")),
+        with("extra", serde_json::json!(true)),
+        with("session_id", serde_json::json!("")),
+        with("session_id", serde_json::json!(5)),
+        with("session_id", serde_json::json!("has space")),
+        with("session_id", serde_json::json!("semi;colon")),
+        with("session_id", serde_json::json!("-r evil")),
+        with("session_id", serde_json::json!("x".repeat(129))),
+        with("session_id", serde_json::json!("\u{e9}")),
+        "{\"path\":\"/\",\"path\":\"/\",\"prompt\":\"x\"}".to_string(),
+    ];
+    for text in cases {
+        let reply = Req::start(&c, &text).send(c.run.port);
+        refused(&reply, 400, &text.chars().take(60).collect::<String>());
+    }
+    let longest = "y".repeat(128);
+    for id in ["a", "abc-123_X", longest.as_str()] {
+        let reply = Req::start(&c, &with("session_id", serde_json::json!(id))).send(c.run.port);
+        refused(&reply, 501, id);
+    }
+}
+
+#[test]
+fn a_bad_stop_body_is_400() {
+    let c = chatty();
+    for text in [
+        "{}",
+        r#"{"session_id":""}"#,
+        r#"{"session_id":5}"#,
+        r#"{"session_id":"a b"}"#,
+        r#"{"session_id":"a","path":"/"}"#,
+        r#"{"path":"/"}"#,
+        "[]",
+        "nope",
+    ] {
+        let reply = Req::stop(&c, text).send(c.run.port);
+        refused(&reply, 400, text);
+    }
+}
+
+#[test]
+fn a_path_inside_the_root_is_accepted() {
+    let c = chatty();
+    fs::create_dir_all(c.root.join("app/deep/er")).unwrap();
+    symlink(c.root.join("app"), c.root.join("alias")).unwrap();
+    for path in [
+        c.root.clone(),
+        c.root.join("app"),
+        c.root.join("app/deep/er"),
+        c.root.join("app/../app"),
+        c.root.join("alias"),
+        PathBuf::from(format!("{}/", c.root.join("app").display())),
+    ] {
+        let reply = Req::start(&c, &body(&path)).send(c.run.port);
+        refused(&reply, 501, &path.display().to_string());
+    }
+}
+
+#[test]
+fn a_path_outside_the_root_is_403() {
+    let c = chatty();
+    let sibling_prefix = PathBuf::from(format!("{}-sibling", c.root.display()));
+    fs::create_dir(&sibling_prefix).unwrap();
+    let escapes = [
+        c.outside.clone(),
+        c.outside.join("secret"),
+        c.root.join("../"),
+        c.root.join("app/../.."),
+        c.root.join("app/../../.."),
+        PathBuf::from("/"),
+        PathBuf::from("/tmp"),
+        sibling_prefix.clone(),
+    ];
+    for path in escapes {
+        let reply = Req::start(&c, &body(&path)).send(c.run.port);
+        refused(&reply, 403, &path.display().to_string());
+    }
+    fs::remove_dir(sibling_prefix).unwrap();
+}
+
+#[test]
+fn a_symlink_inside_the_root_that_points_outside_is_403() {
+    let c = chatty();
+    symlink(&c.outside, c.root.join("escape")).unwrap();
+    symlink(c.outside.join("secret"), c.root.join("app/escape-deep")).unwrap();
+    symlink(c.root.join("escape"), c.root.join("chain")).unwrap();
+    for path in [
+        c.root.join("escape"),
+        c.root.join("escape/secret"),
+        c.root.join("app/escape-deep"),
+        c.root.join("chain"),
+    ] {
+        let reply = Req::start(&c, &body(&path)).send(c.run.port);
+        refused(&reply, 403, &path.display().to_string());
+    }
+}
+
+#[test]
+fn a_path_that_is_not_a_directory_is_400() {
+    let c = chatty();
+    fs::write(c.root.join("file.txt"), "x").unwrap();
+    symlink(c.root.join("file.txt"), c.root.join("filelink")).unwrap();
+    symlink(c.root.join("nowhere"), c.root.join("dangling")).unwrap();
+    for path in [
+        "relative/dir".to_string(),
+        ".".to_string(),
+        "~".to_string(),
+        c.root.join("missing").display().to_string(),
+        c.root.join("file.txt").display().to_string(),
+        c.root.join("filelink").display().to_string(),
+        c.root.join("dangling").display().to_string(),
+        c.root.join("file.txt/sub").display().to_string(),
+    ] {
+        let text = serde_json::json!({"path": path, "prompt": "hi"}).to_string();
+        let reply = Req::start(&c, &text).send(c.run.port);
+        refused(&reply, 400, &path);
+    }
+}
+
+#[test]
+fn a_stop_never_looks_at_a_path() {
+    let c = chatty();
+    let reply = Req::stop(&c, r#"{"session_id":"a"}"#).send(c.run.port);
+    refused(&reply, 501, "stop");
+}
+
+#[test]
+fn the_token_is_in_the_page_and_nowhere_else() {
+    let c = chatty();
+    let port = c.run.port;
+    let page = crate::server::get(port, "/");
+    assert_eq!(page.status, 200);
+    let tag = format!(r#"<meta name="team-watch-chat" content="{TOKEN}">"#);
+    assert_eq!(page.body.matches(&tag).count(), 1);
+    for path in ["/model", "/app.js", "/app.css", "/icon.svg", "/nope"] {
+        let reply = crate::server::get(port, path);
+        assert!(!reply.body.contains(TOKEN), "{path}");
+        assert!(reply.header("X-Team-Watch-Token").is_none(), "{path}");
+    }
+    let plain = start_with(config());
+    let plain_page = crate::server::get(plain.port, "/");
+    assert_eq!(plain_page.body, page.body.replace(&format!("\n{tag}"), ""));
+}
+
+#[test]
+fn a_rejected_request_has_no_cors_header() {
+    let c = chatty();
+    let reply = Req::start(&c, "{}")
+        .set("Origin", "https://attacker.example")
+        .send(c.run.port);
+    refused(&reply, 403, "cross origin");
+}
+
+#[test]
+fn tokens_are_256_bits_of_hex_and_differ() {
+    let (a, b) = (chat::random_token().unwrap(), chat::random_token().unwrap());
+    for token in [&a, &b] {
+        assert_eq!(token.len(), 64);
+        assert!(token
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    }
+    assert_ne!(a, b);
+}
+
+fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+    let map: HashMap<String, OsString> = pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), OsString::from(v)))
+        .collect();
+    move |name| map.get(name).cloned()
+}
+
+struct Roots {
+    config: tempfile::TempDir,
+    home: tempfile::TempDir,
+    other: tempfile::TempDir,
+}
+
+fn roots() -> Roots {
+    let roots = Roots {
+        config: tempfile::tempdir().unwrap(),
+        home: tempfile::tempdir().unwrap(),
+        other: tempfile::tempdir().unwrap(),
+    };
+    fs::create_dir(roots.home.path().join("Github")).unwrap();
+    roots
+}
+
+fn canon(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap()
+}
+
+fn write_config(roots: &Roots, text: &str) {
+    fs::write(roots.config.path().join("config.json"), text).unwrap();
+}
+
+#[test]
+fn the_root_defaults_to_github_under_home() {
+    let r = roots();
+    let home = r.home.path().to_str().unwrap();
+    let got = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap();
+    assert_eq!(got, canon(&r.home.path().join("Github")));
+}
+
+#[test]
+fn the_environment_beats_config_beats_home() {
+    let r = roots();
+    let home = r.home.path().to_str().unwrap();
+    let other = r.other.path().to_str().unwrap();
+    write_config(&r, &format!(r#"{{"chat":{{"root":{other:?}}}}}"#));
+    let from_config = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap();
+    assert_eq!(from_config, canon(r.other.path()));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let wanted = elsewhere.path().to_str().unwrap();
+    let from_env = chat::root(
+        env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", wanted)]),
+        r.config.path(),
+    )
+    .unwrap();
+    assert_eq!(from_env, canon(elsewhere.path()));
+}
+
+#[test]
+fn an_empty_variable_counts_as_unset() {
+    let r = roots();
+    let home = r.home.path().to_str().unwrap();
+    let got = chat::root(
+        env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", "")]),
+        r.config.path(),
+    )
+    .unwrap();
+    assert_eq!(got, canon(&r.home.path().join("Github")));
+}
+
+#[test]
+fn a_config_without_a_chat_key_leaves_the_default() {
+    let r = roots();
+    let home = r.home.path().to_str().unwrap();
+    write_config(&r, r#"{"owners":["example-owner"]}"#);
+    let got = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap();
+    assert_eq!(got, canon(&r.home.path().join("Github")));
+}
+
+#[test]
+fn a_bad_root_is_an_error_naming_it() {
+    let r = roots();
+    let home = r.home.path().to_str().unwrap();
+    let missing = r.other.path().join("missing");
+    let file = r.other.path().join("file");
+    fs::write(&file, "x").unwrap();
+    for wanted in [
+        "relative/root",
+        missing.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ] {
+        let err = chat::root(
+            env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", wanted)]),
+            r.config.path(),
+        )
+        .unwrap_err();
+        assert!(err.contains(wanted), "{err}");
+    }
+    write_config(&r, r#"{"chat":{"root":"relative"}}"#);
+    let err = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap_err();
+    assert!(err.contains("relative"), "{err}");
+}
+
+#[test]
+fn an_unreadable_config_is_an_error_unless_the_environment_decides() {
+    let r = roots();
+    let home = r.home.path().to_str().unwrap();
+    write_config(&r, "{ not json");
+    let err = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap_err();
+    assert!(err.contains("config.json"), "{err}");
+    let other = r.other.path().to_str().unwrap();
+    let got = chat::root(
+        env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", other)]),
+        r.config.path(),
+    )
+    .unwrap();
+    assert_eq!(got, canon(r.other.path()));
+}
+
+#[test]
+fn no_home_and_no_setting_is_an_error() {
+    let r = roots();
+    let err = chat::root(env(&[]), r.config.path()).unwrap_err();
+    assert!(err.contains("HOME"), "{err}");
+}
+
+#[test]
+fn a_default_root_that_does_not_exist_is_an_error() {
+    let r = roots();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let home = elsewhere.path().to_str().unwrap();
+    let err = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap_err();
+    assert!(err.contains("Github"), "{err}");
+}

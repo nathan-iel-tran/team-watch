@@ -1,0 +1,21 @@
+## 1. Flag, routes and checks (PR 1)
+- [x] 1.1 Tests first (`tests/chat.rs`): every rejection and the flag-off 405 identity
+- [x] 1.2 `src/chat.rs`: token from the OS RNG, chat root resolution, request authorisation, body and path validation
+- [x] 1.3 `src/server.rs`: `POST /chat` and `POST /chat/stop` behind `--chat`, body read, 501 after every check
+- [x] 1.4 `src/main.rs`: `--chat`, Unix only (exit 2 elsewhere), the token in `/`
+- [x] 1.5 Identity text in README.md, CLAUDE.md and `openspec/config.yaml`; README flag, routes and root; the feat-39 changelog fragment
+
+## 2. Session runner, hygiene, events (PR 2)
+- [ ] 2.1 Tests first with a fake `claude`: argv, stdin, cwd, resume, no bypass flag, 429 on a third turn
+- [ ] 2.2 Runner: spawn without a shell, own process group, TERM then KILL, stop kills the group
+- [ ] 2.3 SIGINT/SIGTERM handler and `PR_SET_PDEATHSIG`
+- [ ] 2.4 `event: chat` on `/events` with its own sequence, the ring, replay by `Last-Event-ID` or `since`, no board generation bump
+- [ ] 2.5 Replace the 501
+
+## 3. Page panel (PR 3)
+- [ ] 3.1 Page tests first: Claude text, tool names and results render as text, never markup
+- [ ] 3.2 The chat pane, repo and worktree picker (worktrees listed lazily), send and stop
+- [ ] 3.3 Screenshots at 390 px and desktop width
+
+## 4. Gates
+- [x] 4.1 `openspec validate --all --strict`, `cargo test`, clippy, fmt (group 1)

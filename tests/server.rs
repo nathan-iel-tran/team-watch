@@ -11,11 +11,11 @@ use team_watch::live::Shared;
 use team_watch::model::{self, Clock};
 use team_watch::server::{self, Config, Server};
 
-const NOW: &str = "2026-12-16T21:00:00Z";
-const LONG: Duration = Duration::from_secs(30);
+pub(crate) const NOW: &str = "2026-12-16T21:00:00Z";
+pub(crate) const LONG: Duration = Duration::from_secs(30);
 const CSP: &str = "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'";
 
-fn config() -> Config {
+pub(crate) fn config() -> Config {
     let mut config = Config::new(
         Arc::new(|| NOW.parse::<Timestamp>().unwrap()),
         TimeZone::UTC,
@@ -25,17 +25,17 @@ fn config() -> Config {
     config
 }
 
-struct Running {
-    port: u16,
-    shared: Arc<Shared>,
-    server: Server,
+pub(crate) struct Running {
+    pub(crate) port: u16,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) server: Server,
 }
 
 fn start() -> Running {
     start_with(config())
 }
 
-fn start_with(config: Config) -> Running {
+pub(crate) fn start_with(config: Config) -> Running {
     start_shared(Shared::new(), config)
 }
 
@@ -51,14 +51,14 @@ fn start_shared(shared: Arc<Shared>, config: Config) -> Running {
 }
 
 #[derive(Debug)]
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: String,
 }
 
 impl Reply {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -72,7 +72,7 @@ impl Reply {
             .count()
     }
 
-    fn assert_hardened(&self, what: &str) {
+    pub(crate) fn assert_hardened(&self, what: &str) {
         assert_eq!(
             self.header("Content-Security-Policy"),
             Some(CSP),
@@ -100,7 +100,7 @@ impl Reply {
     }
 }
 
-fn read_head<R: BufRead>(reader: &mut R) -> Reply {
+pub(crate) fn read_head<R: BufRead>(reader: &mut R) -> Reply {
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
@@ -122,7 +122,7 @@ fn read_head<R: BufRead>(reader: &mut R) -> Reply {
     }
 }
 
-fn connect(port: u16) -> TcpStream {
+pub(crate) fn connect(port: u16) -> TcpStream {
     let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(LONG)).unwrap();
     stream
@@ -137,7 +137,7 @@ fn send(port: u16, raw: &str) -> Reply {
     reply
 }
 
-fn get(port: u16, path: &str) -> Reply {
+pub(crate) fn get(port: u16, path: &str) -> Reply {
     send(
         port,
         &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
@@ -592,7 +592,7 @@ fn eventually(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn raw(port: u16, bytes: &[u8]) -> Reply {
+pub(crate) fn raw(port: u16, bytes: &[u8]) -> Reply {
     let mut stream = connect(port);
     stream.write_all(bytes).unwrap();
     let mut reader = BufReader::new(stream);

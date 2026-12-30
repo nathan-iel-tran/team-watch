@@ -1,6 +1,6 @@
 # team-watch
 
-PUBLIC repo. Live local web view of the do-no-work team (flow line, direction B). Read-only: it never writes to GitHub or the state directory, never runs `claude`, never reads run logs.
+PUBLIC repo. Live local web view of the do-no-work team (flow line, direction B). Read-only unless started with `--chat`: it never writes to GitHub or the state directory and never reads run logs; it runs `claude` only with `--chat` (feat-39-chat-view).
 
 ## Rules
 - OpenSpec repo: new work goes in a new `openspec/changes/<id>/` (`proposal.md`, `tasks.md`, spec delta, `design.md` when warranted), one folder per change. Scope grows: update the change, `openspec validate <id> --strict`, then code. `openspec validate --all --strict` before the PR.

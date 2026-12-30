@@ -5,6 +5,9 @@ mod assets;
 mod board;
 mod buildinfo;
 mod cadence;
+#[cfg(unix)]
+mod chat;
+mod chat_windows;
 mod fake_scripts;
 mod launch;
 mod layout;
