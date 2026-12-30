@@ -47,6 +47,19 @@ describe("the meta line of a Needs you row", () => {
     });
   });
 
+  it("reads Needs a human for a status it does not know, and CI ? for a CI it does not know", async () => {
+    const model = modelWith((jobs) => {
+      jobs["web#6"].status = "handoff";
+      jobs["web#6"].ended = null;
+      jobs["web#6"].started = null;
+      jobs["web#6"].pr_url = "https://github.com/example-owner/web/pull/60";
+      jobs["web#6"].ci = "mystery";
+    });
+    await served(model, async (page) => {
+      assert.equal(await metaOf(page, "example-owner/web#6"), "Needs a human · PR CI ?");
+    });
+  });
+
   it("says Failed for a failed record and counts from ended", async () => {
     const model = modelWith((jobs) => {
       jobs["web#6"].ended = "2026-12-16T20:31:20Z";

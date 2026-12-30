@@ -19,6 +19,13 @@ Each Needs you row SHALL show one meta line under its title, as text, in the pag
 - **WHEN** a title or reason holds markup
 - **THEN** it is drawn as text and the meta line is unchanged
 
+### Requirement: Sheet height on a short screen
+On a viewport under 960 px wide and 500 px tall or less, the detail sheet SHALL take 60 vh instead of 70 vh, so a whole Needs you row stays visible above it.
+
+#### Scenario: A landscape phone
+- **WHEN** the page is 844 x 390 and a Needs you job is selected
+- **THEN** the whole row of that job is above the sheet
+
 ### Requirement: Waiting fact
 The detail panel of a Needs you job SHALL show a `Waiting` fact with the same age as its row. Jobs at other stations SHALL NOT show it.
 
