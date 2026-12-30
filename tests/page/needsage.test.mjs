@@ -188,6 +188,34 @@ describe("the Waiting fact in the panel", () => {
     );
   });
 
+  it("keeps the whole row above the sheet at 844x390 and the sheet at 70vh on a tall phone", async () => {
+    const probe = (page) =>
+      page.evaluate(() => {
+        const row = document.querySelector('[data-job="example-owner/app#7"]').closest(".need").getBoundingClientRect();
+        const sheet = document.querySelector("#panel").getBoundingClientRect();
+        return { bottom: row.bottom, sheetTop: sheet.top, sheetHeight: Number.parseFloat(getComputedStyle(document.querySelector("#panel")).maxHeight), viewport: innerHeight };
+      });
+    await served(
+      once("healthy"),
+      async (page) => {
+        await page.click('[data-job="example-owner/app#7"]');
+        const got = await probe(page);
+        assert.ok(got.bottom <= got.sheetTop, JSON.stringify(got));
+        assert.ok(Math.abs(got.sheetHeight - got.viewport * 0.6) < 1, JSON.stringify(got));
+      },
+      { width: 844, height: 390 },
+    );
+    await served(
+      once("healthy"),
+      async (page) => {
+        await page.click('[data-job="example-owner/app#7"]');
+        const got = await probe(page);
+        assert.ok(Math.abs(got.sheetHeight - 844 * 0.7) < 1, JSON.stringify(got));
+      },
+      { width: 390, height: 844 },
+    );
+  });
+
   it("is left out when the job has no time", async () => {
     await served(once("healthy"), async (page) => {
       await page.click(`${NEEDS} [data-job="example-owner/web#13"]`);

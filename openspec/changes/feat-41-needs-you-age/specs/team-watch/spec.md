@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Needs you row meta line
-Each Needs you row SHALL show one meta line under its title, as text, in the page ink and at least 12 px. The line SHALL read the status word of the job (`Failed`, `Blocked`, `Needs your answer`, or `Needs a human` when the job has no record status), then ` · waiting <age>` counted from the record's `ended`, else its `started`, left out when neither parses, then ` · PR <ci word>` only when the job has a PR url. The age SHALL be kept current by the page's tick repaint. Every other element of the row and the order of rows SHALL be unchanged.
+Each Needs you row SHALL show one meta line under its title, as text, in the page ink and at least 12 px. The line SHALL read the status word of the job (`Failed`, `Blocked`, `Needs your answer`, or `Needs a human` when the job has no record status or one the page does not know), then ` · waiting <age>` counted from the record's `ended`, else its `started`, left out when neither parses, then ` · PR <ci word>` only when the job has a PR url. The age SHALL be kept current by the page's tick repaint. Every other element of the row and the order of rows SHALL be unchanged.
 
 #### Scenario: A failed job
 - **WHEN** a Needs you job has status `failed` and an `ended` time
