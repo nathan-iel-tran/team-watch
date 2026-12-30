@@ -1023,6 +1023,7 @@
     const events = new EventSource("/events");
     link.events = events;
     link.attemptedAt = Date.now();
+    document.dispatchEvent(new CustomEvent("team-watch:stream", { detail: events }));
     events.addEventListener("model", (event) => {
       try {
         const model = JSON.parse(event.data);

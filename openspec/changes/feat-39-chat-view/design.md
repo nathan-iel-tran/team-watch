@@ -37,5 +37,14 @@ Chat events go out on the existing `/events` as `event: chat` with their own seq
 ### The page (group 3)
 Every Claude string, whether text, tool name, tool input or result, goes in with `textContent`, never `innerHTML`, as GitHub text already does.
 
+The panel is its own pair of files, `chat.js` and `chat.css`, served and linked only with `--chat`, so without the flag the page is byte for byte what it was: `/chat.js` and `/chat.css` are 404 and `index.html` is not touched. `app.js` gains one line, a `team-watch:stream` event on `document` carrying each new `EventSource`, because the page keeps one `/events` stream (a second would spend one of the 4 stream slots per tab); `chat.js` is loaded before `app.js` so it hears the first stream. The panel dedupes by the event's sequence id, which is also what makes a manual reconnect (a new `EventSource` has no `Last-Event-ID`, so the server replays the whole ring) show nothing twice. A server restart resets the sequence to 1 and the panel then drops events until the sequence passes its last id; reloading the page clears that, and the lost chat was already lost with the restart.
+
+The directory picker needs a listing, and the page cannot read the disk, so `GET /chat/dirs` returns the names of the chat root's immediate subdirectories (repos and their sibling worktrees live side by side there). It takes no path, so it cannot be steered below the root, needs the token (a custom header a cross-site page cannot send) and the Host check, and the page calls it the first time the pane opens, never at load. The chat events stay readable without the token, as decided under "Who can read chat events"; gating them is not done in v1, because an `EventSource` cannot send the header and a query-parameter token would put it in URLs.
+
+The pane docks between the board and the footer, closed by default and opened by a `Chat` footer button, so it takes no board space until used. It uses the page's tokens (Tetsu for the owner's message and focus, ink and secondary text otherwise, vermillion only for errors as the story accent is not for state) and Plex Mono for tool calls.
+
+### Review items from group 2 (done here)
+`Turns::stop_all` closes admission first (a later `POST /chat` is 503); the signal pipe comes from `std::io::pipe`, which std opens with `pipe2(O_CLOEXEC)` where the platform has it (a hand-written `cfg` split would hide code from the ubuntu-only clippy); a turn frees its slot before it publishes `exit`; the child re-checks `getppid()` after `PR_SET_PDEATHSIG`, which closes the window in which the parent died before the flag was set.
+
 ### Not here
 API-key mode: a later change runs the same CLI with `ANTHROPIC_API_KEY` in the child's environment.

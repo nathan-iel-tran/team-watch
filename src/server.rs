@@ -38,7 +38,7 @@ const SECURITY: [(&str, &str); 3] = [
     ("Cache-Control", "no-store"),
 ];
 
-use crate::page::{self, APP_CSS, APP_JS, ICON};
+use crate::page::{self, APP_CSS, APP_JS, CHAT_CSS, CHAT_JS, ICON};
 
 /// How the server builds models and bounds its clients.
 #[derive(Clone)]
@@ -640,8 +640,28 @@ impl Context {
             path if path.starts_with("/sprites/") => self.sprite_reply(path),
             "/model" => self.model_reply(),
             "/events" => return None,
+            "/chat.js" if self.config.chat.is_some() => {
+                Reply::new(200, "text/javascript; charset=utf-8", CHAT_JS)
+            }
+            "/chat.css" if self.config.chat.is_some() => {
+                Reply::new(200, "text/css; charset=utf-8", CHAT_CSS)
+            }
+            "/chat/dirs" if self.config.chat.is_some() => self.dirs_reply(request),
             _ => Reply::text(404, "not found"),
         })
+    }
+
+    fn dirs_reply(&self, request: &Request) -> Reply {
+        let Some(chat) = &self.config.chat else {
+            return Reply::text(404, "not found");
+        };
+        match chat.dirs(&request.tokens) {
+            Ok(dirs) => match serde_json::to_string(&dirs) {
+                Ok(json) => Reply::new(200, "application/json; charset=utf-8", json),
+                Err(e) => Reply::text(500, &format!("listing the chat root: {e}")),
+            },
+            Err(refusal) => Reply::text(refusal.status, &refusal.why),
+        }
     }
 
     fn index(&self) -> String {

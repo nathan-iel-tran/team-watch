@@ -1,0 +1,294 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { launch, open } from "./browser.mjs";
+import { serve } from "./chat-harness.mjs";
+
+let browser;
+before(async () => {
+  browser = await launch();
+});
+after(async () => {
+  await browser.close();
+});
+
+async function withServer(options, body) {
+  const server = await serve(options);
+  try {
+    await body(server);
+  } finally {
+    await server.stop();
+  }
+}
+
+async function page(server, size) {
+  const opened = await open(browser, server.url, size);
+  await opened.page.waitForSelector('[data-conn="live"]');
+  return opened;
+}
+
+async function openChat(page, directory = "app") {
+  await page.click("#chat-button");
+  await page.waitForFunction(() => document.querySelectorAll("#chat-dir option").length > 2);
+  await page.selectOption("#chat-dir", { label: directory });
+}
+
+async function say(page, text) {
+  await page.fill("#chat-prompt", text);
+  await page.press("#chat-prompt", "Enter");
+}
+
+const idle = (page) => page.waitForFunction(() => document.querySelector(".chat-status").dataset.busy === "false");
+const exits = (page, count) =>
+  page.waitForFunction((n) => document.querySelectorAll(".chat-line.exit").length >= n, count);
+const texts = (page, selector) => page.$$eval(selector, (nodes) => nodes.map((n) => n.textContent));
+
+describe("chat panel", () => {
+  it("is absent without --chat: no button, no files, no requests", () =>
+    withServer({ chat: false }, async (server) => {
+      const requested = [];
+      const { page: p, context, problems } = await open(browser, server.url);
+      p.on("request", (r) => requested.push(new URL(r.url()).pathname));
+      await p.waitForSelector('[data-conn="live"]');
+      assert.equal(await p.$("#chat-button"), null);
+      assert.equal(await p.$("#chat"), null);
+      assert.equal(await p.$('meta[name="team-watch-chat"]'), null);
+      assert.ok(!requested.some((path) => path.startsWith("/chat")), requested.join());
+      for (const path of ["/chat.js", "/chat.css", "/chat/dirs"]) {
+        const status = await p.evaluate(async (url) => (await fetch(url)).status, path);
+        assert.equal(status, 404, path);
+      }
+      assert.deepEqual(problems.filter((m) => !m.includes("404")), []);
+      await context.close();
+    }));
+
+  it("lists directories only when the pane is first opened", () =>
+    withServer({}, async (server) => {
+      const requested = [];
+      const { page: p, context, problems, violations } = await open(browser, server.url);
+      p.on("request", (r) => requested.push(new URL(r.url()).pathname));
+      await p.waitForSelector('[data-conn="live"]');
+      assert.equal(await p.getAttribute("#chat", "hidden"), "");
+      assert.equal(requested.filter((path) => path === "/chat/dirs").length, 0);
+      await p.click("#chat-button");
+      await p.waitForFunction(() => document.querySelectorAll("#chat-dir option").length > 2);
+      assert.equal(await p.getAttribute("#chat-button", "aria-expanded"), "true");
+      const labels = await texts(p, "#chat-dir option");
+      assert.deepEqual(labels.slice(2), ["app", "web"]);
+      assert.match(labels[1], /\(root\)$/);
+      await p.click(".chat-close");
+      await p.click("#chat-button");
+      assert.equal(requested.filter((path) => path === "/chat/dirs").length, 1);
+      assert.deepEqual(await violations(), []);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
+  it("runs a turn end to end, then resumes the session with the id from the events", () =>
+    withServer({}, async (server) => {
+      const { page: p, context, problems } = await page(server);
+      await openChat(p);
+      await say(p, "list the files");
+      await exits(p, 1);
+      const rows = await p.$$eval("#chat-log > *", (nodes) =>
+        nodes.map((n) => `${n.className.replace("chat-tool ", "")}|${n.querySelector("summary")?.textContent ?? n.textContent}`),
+      );
+      assert.deepEqual(rows.map((r) => r.split("|")[0]), ["chat-line you", "chat-line claude", "use", "result", "chat-line claude", "chat-line exit"]);
+      assert.equal(rows[0].split("|")[1], "list the files");
+      assert.equal(rows[1].split("|")[1], "Listing the files.");
+      assert.equal(rows[2].split("|")[1], "Bashls");
+      assert.equal(rows[3].split("|")[1], "Bash resulta.txt");
+      assert.equal(rows[4].split("|")[1], "Two files: <b>a</b> and b.");
+      assert.match(rows[5].split("|")[1], /Turn t1 ended: exit 0/);
+      assert.equal(await p.$("#chat-log b"), null);
+      assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "");
+      await idle(p);
+      assert.equal(await p.isEnabled(".chat-send"), true);
+      assert.equal(await p.isDisabled(".chat-stop"), true);
+      assert.deepEqual(server.argv(), ["-p --output-format stream-json --verbose --permission-prompts none"]);
+      await say(p, "and again");
+      await exits(p, 2);
+      assert.deepEqual(server.argv().slice(1), [
+        "-p --output-format stream-json --verbose --permission-prompts none --resume sess-abc",
+      ]);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
+  it("shows tool input and a result on demand", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "list the files");
+      await exits(p, 1);
+      assert.equal(await p.$eval(".chat-tool.use", (e) => e.open), false);
+      await p.click(".chat-tool.use summary");
+      assert.equal(await p.$eval(".chat-tool.use .chat-pre", (e) => e.textContent), '{\n  "command": "ls"\n}');
+      await p.click(".chat-tool.result summary");
+      assert.equal(await p.$eval(".chat-tool.result .chat-pre", (e) => e.textContent), "a.txt\nb.txt");
+      await context.close();
+    }));
+
+  it("renders every Claude string as text, never markup", () =>
+    withServer({}, async (server) => {
+      const { page: p, context, problems, violations } = await page(server);
+      await openChat(p);
+      await say(p, "hostile please");
+      await exits(p, 1);
+      for (const summary of await p.$$(".chat-tool summary")) await summary.click();
+      const log = await p.textContent("#chat-log");
+      assert.ok(log.includes(server.MARKUP), log);
+      assert.ok(log.includes("<b>Bash</b>"), log);
+      assert.match(log, /exit 3/);
+      assert.equal(await p.$$eval("#chat-log img, #chat-log script, #chat-log b, #chat-log svg", (n) => n.length), 0);
+      assert.equal(await p.evaluate(() => window.__pwned), undefined);
+      assert.equal(await p.$$eval(".chat-line.error", (n) => n.length), 1);
+      assert.deepEqual(await violations(), []);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
+  it("sends on Enter and adds a line on Shift+Enter", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await p.fill("#chat-prompt", "first");
+      await p.press("#chat-prompt", "Shift+Enter");
+      await p.type("#chat-prompt", "second");
+      assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "first\nsecond");
+      assert.equal(await p.$$eval(".chat-line.you", (n) => n.length), 0);
+      assert.deepEqual(server.argv(), []);
+      await p.press("#chat-prompt", "Enter");
+      await exits(p, 1);
+      assert.equal((await texts(p, ".chat-line.you"))[0], "first\nsecond");
+      await context.close();
+    }));
+
+  it("needs a directory, and says so", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await p.click("#chat-button");
+      await p.waitForFunction(() => document.querySelectorAll("#chat-dir option").length > 2);
+      await say(p, "hello");
+      assert.equal(await p.textContent(".chat-line.note"), "Pick a directory first.");
+      assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "hello");
+      assert.deepEqual(server.argv(), []);
+      await context.close();
+    }));
+
+  it("stops a running turn", () =>
+    withServer({}, async (server) => {
+      const { page: p, context, problems } = await page(server);
+      await openChat(p);
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      assert.equal(await p.textContent(".chat-status"), "turn running");
+      assert.equal(await p.isDisabled(".chat-send"), true);
+      assert.equal(await p.isDisabled("#chat-dir"), true);
+      const stops = [];
+      p.on("request", (r) => r.url().endsWith("/chat/stop") && stops.push(r.postData()));
+      await p.click(".chat-stop");
+      await exits(p, 1);
+      assert.deepEqual(stops, ['{"session_id":"sess-hang"}']);
+      assert.match(await p.textContent(".chat-line.exit"), /killed by signal 15/);
+      await idle(p);
+      assert.equal(await p.textContent(".chat-status"), "");
+      assert.equal(await p.isEnabled(".chat-send"), true);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
+  it("keeps the log at the bottom unless the reader scrolled up", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server, { width: 1280, height: 800 });
+      await openChat(p);
+      await say(p, "slow stream");
+      await p.waitForFunction(() => document.querySelectorAll(".chat-line.claude").length >= 12);
+      const gap = () => p.$eval("#chat-log", (e) => e.scrollHeight - e.scrollTop - e.clientHeight);
+      assert.ok((await gap()) <= 24, `pinned, gap ${await gap()}`);
+      await p.$eval("#chat-log", (e) => (e.scrollTop = 0));
+      const before = await p.$$eval(".chat-line.claude", (n) => n.length);
+      await p.waitForFunction((n) => document.querySelectorAll(".chat-line.claude").length >= n + 8, before);
+      assert.equal(await p.$eval("#chat-log", (e) => e.scrollTop), 0);
+      await exits(p, 1);
+      await say(p, "again");
+      await exits(p, 2);
+      assert.ok((await gap()) <= 24, `after send, gap ${await gap()}`);
+      await context.close();
+    }));
+
+  it("shows each event once when the stream is replayed", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "list the files");
+      await exits(p, 1);
+      const shown = await p.$$eval("#chat-log > *", (n) => n.length);
+      const replayed = await p.evaluate(
+        () =>
+          new Promise((done) => {
+            const source = new EventSource("/events");
+            let count = 0;
+            source.addEventListener("chat", () => {
+              count += 1;
+              if (count === 7) done(count);
+            });
+            document.dispatchEvent(new CustomEvent("team-watch:stream", { detail: source }));
+          }),
+      );
+      assert.equal(replayed, 7);
+      assert.equal(await p.$$eval("#chat-log > *", (n) => n.length), shown);
+      await context.close();
+    }));
+
+  it("hears every stream the page opens, the first one included", () =>
+    withServer({}, async (server) => {
+      const context = await browser.newContext();
+      const p = await context.newPage();
+      await p.addInitScript(() => {
+        window.__streams = 0;
+        document.addEventListener("team-watch:stream", () => (window.__streams += 1));
+      });
+      await p.goto(server.url);
+      await p.waitForSelector('[data-conn="live"]');
+      assert.equal(await p.evaluate(() => window.__streams), 1);
+      await context.close();
+    }));
+
+  it("reports a refused start and gives the prompt back", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await context.route("**/chat", (route) => route.fulfill({ status: 403, body: "forbidden: X-Team-Watch-Token\n" }));
+      await say(p, "hello");
+      await p.waitForSelector(".chat-line.error");
+      assert.match(await p.textContent(".chat-line.error"), /Not sent: 403 forbidden/);
+      assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "hello");
+      assert.equal(await p.isEnabled(".chat-send"), true);
+      await context.close();
+    }));
+
+  it("fits 390 px with the pane open and leaves the board and footer reachable", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server, { width: 390, height: 844 });
+      await openChat(p);
+      await say(p, "list the files");
+      await exits(p, 1);
+      const widths = await p.evaluate(() => ({
+        page: document.documentElement.scrollWidth,
+        log: document.querySelector("#chat-log").scrollWidth - document.querySelector("#chat-log").clientWidth,
+        pane: document.querySelector("#chat").getBoundingClientRect().width,
+      }));
+      assert.ok(widths.page <= 390, JSON.stringify(widths));
+      assert.ok(widths.log <= 0, JSON.stringify(widths));
+      assert.ok(widths.pane <= 390, JSON.stringify(widths));
+      for (const selector of [".chat-send", ".chat-stop", "#chat-dir", ".chat-close", "#chat-button"]) {
+        const box = await p.$eval(selector, (e) => e.getBoundingClientRect().height);
+        assert.ok(box >= 44 || selector === "#chat-button", `${selector} ${box}`);
+      }
+      await p.click(".chat-close");
+      assert.equal(await p.isHidden("#chat"), true);
+      await p.click('[data-station="engineers"] [data-job]');
+      assert.ok((await p.textContent("#panel")).length > 0);
+      await context.close();
+    }));
+});

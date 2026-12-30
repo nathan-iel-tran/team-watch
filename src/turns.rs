@@ -62,28 +62,39 @@ pub struct Started {
 
 /// The running turns: at most `MAX_TURNS`, each a `claude` child in its own process group.
 pub struct Turns {
-    live: Mutex<Vec<Arc<Entry>>>,
+    live: Mutex<Live>,
     next: AtomicU64,
+}
+
+struct Live {
+    entries: Vec<Arc<Entry>>,
+    closed: bool,
 }
 
 impl Turns {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            live: Mutex::new(Vec::new()),
+            live: Mutex::new(Live {
+                entries: Vec::new(),
+                closed: false,
+            }),
             next: AtomicU64::new(1),
         })
     }
 
     pub fn running(&self) -> usize {
-        locked(&self.live).len()
+        locked(&self.live).entries.len()
     }
 
     fn admit(&self, session_id: Option<&String>) -> Result<Arc<Entry>, Refusal> {
         let mut live = locked(&self.live);
-        if live.len() >= MAX_TURNS {
+        if live.closed {
+            return refuse(503, "team-watch is shutting down");
+        }
+        if live.entries.len() >= MAX_TURNS {
             return refuse(429, format!("{MAX_TURNS} turns are already running"));
         }
-        if session_id.is_some_and(|id| live.iter().any(|entry| entry.answers_to(id))) {
+        if session_id.is_some_and(|id| live.entries.iter().any(|entry| entry.answers_to(id))) {
             return refuse(409, "that session already has a running turn");
         }
         let entry = Arc::new(Entry {
@@ -92,12 +103,14 @@ impl Turns {
             learned: Mutex::new(None),
             stop: AtomicBool::new(false),
         });
-        live.push(Arc::clone(&entry));
+        live.entries.push(Arc::clone(&entry));
         Ok(entry)
     }
 
     fn release(&self, entry: &Arc<Entry>) {
-        locked(&self.live).retain(|other| !Arc::ptr_eq(other, entry));
+        locked(&self.live)
+            .entries
+            .retain(|other| !Arc::ptr_eq(other, entry));
     }
 
     /// Starts a turn on its own thread, which spawns the child, so the child's parent thread lives as long as it does.
@@ -134,7 +147,11 @@ impl Turns {
     /// Asks the turn that has `session_id` to end; its thread then kills the process group.
     pub fn stop(&self, session_id: &str) -> Result<String, Refusal> {
         let live = locked(&self.live);
-        match live.iter().find(|entry| entry.answers_to(session_id)) {
+        match live
+            .entries
+            .iter()
+            .find(|entry| entry.answers_to(session_id))
+        {
             Some(entry) => {
                 entry.stop.store(true, Ordering::SeqCst);
                 Ok(entry.turn.clone())
@@ -143,10 +160,14 @@ impl Turns {
         }
     }
 
-    /// Stops every turn and waits, up to 5 s, for their children to be gone.
+    /// Refuses every later start, stops every turn and waits, up to 5 s, for their children to be gone.
     pub fn stop_all(&self) {
-        for entry in locked(&self.live).iter() {
-            entry.stop.store(true, Ordering::SeqCst);
+        {
+            let mut live = locked(&self.live);
+            live.closed = true;
+            for entry in &live.entries {
+                entry.stop.store(true, Ordering::SeqCst);
+            }
         }
         let deadline = Instant::now() + SHUTDOWN_WAIT;
         while self.running() > 0 && Instant::now() < deadline {
@@ -199,6 +220,7 @@ impl Turn {
             self.join(feeder.join(), "writing its prompt");
         }
         let stderr = tail.and_then(|t| t.join().ok()).unwrap_or_default();
+        self.turns.release(&self.entry);
         match waited {
             Ok(status) => self.publish(&exit_event(&self.entry.turn, &status, stderr)),
             Err(why) => {
@@ -383,17 +405,15 @@ fn os_error<T>(result: libc::c_int, then: impl FnOnce() -> T) -> std::io::Result
 
 /// On SIGINT or SIGTERM, ends every turn's process group, then exits with 128 plus the signal.
 /// Without this a Ctrl-C would leave the children, which lead their own groups, running.
+/// The signal pipe comes from `std::io::pipe`, which std opens with `pipe2(O_CLOEXEC)` where the
+/// platform has it, so no child inherits it.
 #[cfg(unix)]
 pub fn exit_on_signal(turns: Arc<Turns>) -> std::io::Result<()> {
-    let mut fds = [0 as libc::c_int; 2];
-    os_error(unsafe { libc::pipe(fds.as_mut_ptr()) }, || ())?;
-    for fd in fds {
-        os_error(
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
-            || (),
-        )?;
-    }
-    SIGNAL_PIPE.store(fds[1], Ordering::Relaxed);
+    let (mut reader, writer) = std::io::pipe()?;
+    SIGNAL_PIPE.store(
+        std::os::fd::IntoRawFd::into_raw_fd(writer),
+        Ordering::Relaxed,
+    );
     for signal in [libc::SIGINT, libc::SIGTERM] {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -404,22 +424,22 @@ pub fn exit_on_signal(turns: Arc<Turns>) -> std::io::Result<()> {
             || (),
         )?;
     }
-    let read_fd = fds[0];
     thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
             let mut byte = [0u8; 1];
             loop {
-                let n = unsafe { libc::read(read_fd, byte.as_mut_ptr().cast(), 1) };
-                if n == 1 {
-                    turns.stop_all();
-                    std::process::exit(128 + i32::from(byte[0]));
-                }
-                let error = std::io::Error::last_os_error();
-                if n == -1 && error.kind() != std::io::ErrorKind::Interrupted {
-                    eprintln!("team-watch: reading the signal pipe: {error}");
-                    turns.stop_all();
-                    std::process::exit(1);
+                match reader.read(&mut byte) {
+                    Ok(1) => {
+                        turns.stop_all();
+                        std::process::exit(128 + i32::from(byte[0]));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    other => {
+                        eprintln!("team-watch: the signal pipe failed: {other:?}");
+                        turns.stop_all();
+                        std::process::exit(1);
+                    }
                 }
             }
         })
