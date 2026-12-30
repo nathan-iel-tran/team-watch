@@ -216,14 +216,30 @@ fn the_default_sheet_inflates_to_the_drawn_pixels() {
     assert_eq!(trailer, adler(&pixels).to_be_bytes());
 }
 
-#[test]
-fn the_writer_round_trips_noise_and_runs() {
-    let mut noise = vec![0u8; 300];
-    let mut seed = 7u32;
+fn noise_bytes(len: usize, mut seed: u32) -> Vec<u8> {
+    let mut noise = vec![0u8; len];
     for byte in &mut noise {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         *byte = (seed >> 24) as u8;
     }
+    noise
+}
+
+#[test]
+fn a_repeat_beyond_the_32_kibibyte_window_is_not_matched() {
+    let noise = noise_bytes(300, 7);
+    let mut case = noise.clone();
+    case.extend(noise_bytes(33_000, 99));
+    case.extend(noise.iter().copied());
+    let zlib = draw::zlib(&case);
+    let (stream, trailer) = zlib[2..].split_at(zlib.len() - 6);
+    assert!(inflate(stream) == case, "inflated bytes differ");
+    assert_eq!(trailer, adler(&case).to_be_bytes());
+}
+
+#[test]
+fn the_writer_round_trips_noise_and_runs() {
+    let noise = noise_bytes(300, 7);
     let mut mixed = noise.clone();
     mixed.extend(std::iter::repeat_n(5u8, 700));
     mixed.extend(noise.iter().copied());

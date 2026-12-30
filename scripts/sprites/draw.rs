@@ -237,6 +237,10 @@ impl BitWriter {
         let slot = LEN_BASE.iter().rposition(|base| *base <= len).unwrap();
         self.literal_or_length(257 + slot);
         self.bits(len - LEN_BASE[slot], LEN_EXTRA[slot]);
+        assert!(
+            dist <= WINDOW,
+            "match {dist} bytes back is outside the window"
+        );
         let slot = DIST_BASE.iter().rposition(|base| *base <= dist).unwrap();
         self.code(slot, 5);
         self.bits(dist - DIST_BASE[slot], DIST_EXTRA[slot]);
