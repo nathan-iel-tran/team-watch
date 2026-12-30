@@ -561,6 +561,7 @@
     card.dataset.role = role;
     const sprite = el("span", "sprite");
     sprite.setAttribute("role", "img");
+    sprite.append(el("span", "cell"));
     card.append(sprite, el("span", "mark"), el("span", "badge"), el("span", "name", ROLE_NAMES[role]));
     card.querySelector(".mark").setAttribute("aria-hidden", "true");
     return card;
