@@ -5,6 +5,7 @@ mod assets;
 mod board;
 mod buildinfo;
 mod cadence;
+mod chat;
 mod fake_scripts;
 mod launch;
 mod layout;

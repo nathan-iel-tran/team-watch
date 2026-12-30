@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::Parser;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
+use team_watch::chat::Chat;
 use team_watch::collect::{collect_once, Collector};
 use team_watch::launch;
 use team_watch::live::{finish_run, Collectors, Now, Shared};
@@ -36,6 +37,9 @@ struct Cli {
     /// Do not open a browser; the URL is still printed.
     #[arg(long)]
     no_open: bool,
+    /// Turn on the chat routes, which will run the Claude Code CLI. Unix only.
+    #[arg(long, conflicts_with_all = ["once", "snapshot"])]
+    chat: bool,
 }
 
 fn instant() -> Result<Timestamp, String> {
@@ -119,7 +123,15 @@ fn open_browser(opener: &launch::Opener) {
     }
 }
 
-fn serve(cli: &Cli) -> Result<bool, String> {
+fn chat_launch() -> Result<Chat, String> {
+    if cfg!(not(unix)) {
+        return Err("--chat is not supported on this platform yet".to_string());
+    }
+    let dirs = Dirs::from_env().map_err(|e| e.to_string())?;
+    Chat::launch(|name| std::env::var_os(name), &dirs.config)
+}
+
+fn serve(cli: &Cli, chat: Option<Chat>) -> Result<bool, String> {
     let local_every = local_every()?;
     let listener = server::bind(cli.port)?;
     let port = listener
@@ -136,10 +148,15 @@ fn serve(cli: &Cli) -> Result<bool, String> {
         now.clone(),
         local_every,
     );
-    let server = Server::start(listener, &shared, Config::new(now, zone))?;
+    let mut config = Config::new(now, zone);
+    let root_line = chat
+        .as_ref()
+        .map(|chat| format!("chat on, root {}", chat.root.display()));
+    config.chat = chat;
+    let server = Server::start(listener, &shared, config)?;
     let plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
     let mut stdout = std::io::stdout().lock();
-    for line in &plan.lines {
+    for line in plan.lines.iter().chain(root_line.as_ref()) {
         writeln!(stdout, "{line}").map_err(|e| format!("stdout: {e}"))?;
     }
     drop(stdout);
@@ -171,7 +188,18 @@ fn main() -> ExitCode {
             }
         };
     }
-    match serve(&cli) {
+    let chat = if cli.chat {
+        match chat_launch() {
+            Ok(chat) => Some(chat),
+            Err(e) => {
+                eprintln!("team-watch: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+    match serve(&cli, chat) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {

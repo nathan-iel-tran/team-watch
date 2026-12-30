@@ -3,16 +3,17 @@ schema: spec-driven
 context: |
   Repo: team-watch (PUBLIC). A live local web view of the do-no-work software team
   (do-no-work docs/team.md): every job from every in-scope repo
-  drawn on one shared loop of stations, like a factory line. It only reads: do-no-work's
-  `team-status --json`, `team-status --scope-json`, `team-schedule next`, the run state directory's
-  librarian and miner records, and `gh`. It never writes to GitHub or the state directory, never runs
-  `claude`, and never reads run logs or transcripts.
+  drawn on one shared loop of stations, like a factory line. It is read-only unless started with
+  `--chat`: it reads do-no-work's `team-status --json`, `team-status --scope-json`,
+  `team-schedule next`, the run state directory's librarian and miner records, and `gh`. It never
+  writes to GitHub or the state directory and never reads run logs or transcripts. Only with
+  `--chat` (feat-39-chat-view) does it serve the POST chat routes and run the Claude Code CLI.
 
   PUBLIC means: no personal details (names, emails, hostnames, IPs, private repo names, home paths) in
   any tracked file. Fixtures use example-owner/app style names.
 
   Stack (do NOT introduce alternatives without asking):
-    Rust stable, edition 2021: a std-only GET server (127.0.0.1 only, no HTTP crate), serde/serde_json, clap, jiff,
+    Rust stable, edition 2021: a std-only server (127.0.0.1 only, GET only unless --chat, no HTTP crate), serde/serde_json, clap, jiff,
     wait-timeout. No async runtime: collectors run on std threads. External commands run with a timeout.
     Page: plain HTML, CSS and JavaScript, no framework, no build step, embedded with include_str!.
     Page tests: node:test with a headless browser, pinned in package-lock.json, test-only.
@@ -26,7 +27,8 @@ context: |
     src/runner.rs          external commands with a timeout
     src/live.rs            shared live state and the collector thread loop
     src/model.rs           pure: inputs -> stations and jobs (no I/O)
-    src/server.rs          GET routes, Host check, CSP, server-sent events
+    src/server.rs          GET routes, Host check, CSP, server-sent events, the chat routes with --chat
+    src/chat.rs            chat token, chat root, chat request checks
     src/page.rs            the embedded page and its CSP hashes
     src/sprites.rs         sprite sheet loader
     src/launch.rs          startup lines and browser opener
@@ -57,7 +59,7 @@ context: |
 rules:
   proposal:
     - Always include a "Non-goals" section.
-    - State whether the change makes team-watch write anything, run claude, or read logs (it must not).
+    - State whether the change makes team-watch write anything, run claude, or read logs (it must not, except that it may run claude when started with --chat).
   tasks:
     - Every behaviour change adds or extends a test, written before the change.
     - Keep install.sh and install.ps1 at parity.

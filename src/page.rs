@@ -73,6 +73,17 @@ pub fn index() -> String {
     with_build(INDEX)
 }
 
+/// The index page with the chat token in a `<meta>` tag, for a server started with `--chat`.
+/// `token` must be hex.
+pub fn index_with_chat(token: &str) -> String {
+    const CHARSET: &str = r#"<meta charset="utf-8">"#;
+    index().replacen(
+        CHARSET,
+        &format!("{CHARSET}\n<meta name=\"team-watch-chat\" content=\"{token}\">"),
+        1,
+    )
+}
+
 fn with_build(index: &str) -> String {
     index.replace(
         BUILD_SLOT,

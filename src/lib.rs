@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod collect;
 pub mod launch;
 pub mod live;

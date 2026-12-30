@@ -541,3 +541,116 @@ fn http2_prefaces_do_not_leak_threads_or_descriptors() {
         std::thread::yield_now();
     }
 }
+
+fn request(port: u16, raw: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(raw.as_bytes()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+fn started(sandbox: &Sandbox, args: &[&str], root: &Path) -> (Killed, u16, String) {
+    let mut command = team_watch(sandbox, args);
+    command.env("TEAM_WATCH_CHAT_ROOT", root);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let (mut first, mut second) = (String::new(), String::new());
+    stdout.read_line(&mut first).unwrap();
+    if args.contains(&"--chat") {
+        stdout.read_line(&mut second).unwrap();
+    }
+    (child, url_port(&first), second)
+}
+
+#[test]
+fn chat_serves_a_token_in_the_page_and_guards_the_routes() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let (_child, port, second) = started(
+        &sandbox,
+        &["--port", "0", "--no-open", "--chat"],
+        root.path(),
+    );
+    let canonical = root.path().canonicalize().unwrap();
+    assert_eq!(
+        second.trim(),
+        format!("chat on, root {}", canonical.display())
+    );
+    let page = request(
+        port,
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    let marker = "<meta name=\"team-watch-chat\" content=\"";
+    let token = page
+        .split(marker)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(token.len(), 64, "{token}");
+    let post = |extra: &str| {
+        let body = format!(
+            r#"{{"path":{:?},"prompt":"hi"}}"#,
+            canonical.to_str().unwrap()
+        );
+        request(
+            port,
+            &format!(
+                "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    };
+    assert!(post("").starts_with("HTTP/1.1 403"));
+    let origin = format!("Origin: http://127.0.0.1:{port}\r\n");
+    assert!(post(&origin).starts_with("HTTP/1.1 403"));
+    let both = format!("{origin}X-Team-Watch-Token: {token}\r\n");
+    assert!(post(&both).starts_with("HTTP/1.1 501"));
+}
+
+#[test]
+fn without_chat_the_page_has_no_token_and_a_post_is_405() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let (_child, port, _) = started(&sandbox, &["--port", "0", "--no-open"], root.path());
+    let page = request(
+        port,
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(!page.contains("team-watch-chat"));
+    let post = request(
+        port,
+        &format!("POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(post.starts_with("HTTP/1.1 405"), "{post}");
+    assert!(post.contains("Allow: GET\r\n"));
+}
+
+#[test]
+fn chat_with_a_bad_root_exits_two_naming_it_and_serves_nothing() {
+    let sandbox = sandbox();
+    let output = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"])
+        .env("TEAM_WATCH_CHAT_ROOT", "relative/root")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("relative/root"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn chat_does_not_combine_with_the_one_shot_modes() {
+    let sandbox = sandbox();
+    let file = sandbox.state.path().join("out.html");
+    for args in [
+        vec!["--chat", "--once"],
+        vec!["--chat", "--snapshot", file.to_str().unwrap()],
+    ] {
+        let output = team_watch(&sandbox, &args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
