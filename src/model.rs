@@ -190,6 +190,8 @@ pub struct OpenPr {
     pub title: String,
     pub url: String,
     pub created: Option<String>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
     pub ci: &'static str,
     pub reviewed: Option<bool>,
     pub needs_human: bool,
@@ -435,8 +437,6 @@ fn ci_state(pr: &BoardPr) -> &'static str {
     }
 }
 
-const WAITS: [&str; 5] = ["ready", "review", "red", "running", "none"];
-
 fn wait_of(ci: &str, reviewed: bool) -> &'static str {
     match (ci, reviewed) {
         ("success", true) => "ready",
@@ -449,16 +449,21 @@ fn wait_of(ci: &str, reviewed: bool) -> &'static str {
 
 type PrKey = (usize, bool, Option<Timestamp>, String, u64);
 
+fn wait_rank(wait: &str) -> usize {
+    match wait {
+        "ready" => 0,
+        "review" => 1,
+        "red" => 2,
+        "running" => 3,
+        _ => 4,
+    }
+}
+
 fn pr_key(pr: &OpenPr) -> PrKey {
-    let created = pr.created.as_deref().and_then(|c| c.parse().ok());
-    let rank = WAITS
-        .iter()
-        .position(|w| *w == pr.wait)
-        .unwrap_or(WAITS.len());
     (
-        rank,
-        created.is_none(),
-        created,
+        wait_rank(pr.wait),
+        pr.created_at.is_none(),
+        pr.created_at,
         pr.repo.to_lowercase(),
         pr.number,
     )
@@ -496,6 +501,7 @@ fn open_prs(
             title: pr.title.clone(),
             url: pr.url.clone(),
             created: created.map(iso),
+            created_at: created,
             ci,
             reviewed: Some(reviewed),
             needs_human: has("needs-human"),

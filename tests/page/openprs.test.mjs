@@ -280,4 +280,15 @@ describe("Open PRs when empty or unknown", () => {
       assert.equal(await page.textContent("#panel .prs-title"), "Open PRs ≥2 ? · 2 ready");
     });
   });
+
+  it("draws no age for a PR whose creation time is unknown and a new wait word as it comes", async () => {
+    const model = once("open-prs");
+    model.prs.jobs[0].created = null;
+    model.prs.jobs[0].wait = "mystery";
+    await served(model, async (page) => {
+      const [first] = await rowsIn(page, "#panel");
+      assert.equal(first.age, null);
+      assert.equal(first.wait, "mystery");
+    });
+  });
 });

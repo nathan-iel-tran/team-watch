@@ -15,7 +15,7 @@ fn at(text: &str) -> Timestamp {
 }
 
 struct Spec<'a> {
-    repo: &'a str,
+    project: &'a str,
     number: u64,
     created: &'a str,
     labels: &'a [&'a str],
@@ -25,7 +25,7 @@ struct Spec<'a> {
 
 fn spec(number: u64, created: &str) -> Spec<'_> {
     Spec {
-        repo: "app",
+        project: "app",
         number,
         created,
         labels: &[],
@@ -41,9 +41,9 @@ fn pr(s: &Spec) -> BoardPr {
     );
     serde_json::from_value(json!({
         "number": s.number, "title": format!("title {}", s.number), "createdAt": s.created,
-        "url": format!("https://github.com/{OWNER}/{}/pull/{}", s.repo, s.number),
+        "url": format!("https://github.com/{OWNER}/{}/pull/{}", s.project, s.number),
         "isDraft": s.draft,
-        "repository": {"nameWithOwner": format!("{OWNER}/{}", s.repo)},
+        "repository": {"nameWithOwner": format!("{OWNER}/{}", s.project)},
         "labels": {"nodes": s.labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
         "commits": {"nodes": commits},
     }))
@@ -240,11 +240,11 @@ fn a_repo_outside_the_scope_is_left_out_and_not_counted() {
     let m = build(&world(board(vec![
         pr(&spec(1, "2026-12-10T00:00:00Z")),
         pr(&Spec {
-            repo: "elsewhere",
+            project: "elsewhere",
             ..spec(2, "2026-12-10T00:00:00Z")
         }),
         pr(&Spec {
-            repo: "elsewhere",
+            project: "elsewhere",
             draft: true,
             ..spec(3, "2026-12-10T00:00:00Z")
         }),
@@ -325,7 +325,7 @@ fn a_failed_scope_keeps_the_last_good_prs_too() {
 #[test]
 fn a_stale_pr_of_a_repo_outside_the_last_good_scope_stays_out() {
     let mut sources = world(board(vec![pr(&Spec {
-        repo: "elsewhere",
+        project: "elsewhere",
         ..spec(1, "2026-12-10T00:00:00Z")
     })]));
     sources.scope.fail("scope exited 1");
@@ -386,4 +386,15 @@ fn the_model_json_carries_prs_next_to_the_stations() {
     assert_eq!(v["prs"]["state"], "ok");
     assert_eq!(v["prs"]["drafts"], 0);
     assert_eq!(v["prs"]["jobs"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn a_failed_records_source_leaves_the_prs_ok_and_listed_once() {
+    let mut sources = world(board(five_groups()));
+    sources.records.fail("team-status exited 2");
+    let m = build(&sources);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert_eq!(m.prs.state, State::Ok);
+    assert_eq!(numbers(&m), [1, 2, 3, 4, 5]);
+    assert!(m.prs.jobs.iter().all(|j| j.stale_since.is_none()));
 }
