@@ -33,6 +33,20 @@ const hostile = [
   JSON.stringify({ type: "result", subtype: "error", is_error: true, result: MARKUP }),
 ].join("\n");
 
+const long = [
+  init("sess-long"),
+  JSON.stringify({
+    type: "assistant",
+    message: { content: [{ type: "tool_use", id: "toolu_l", name: "Read", input: { file_path: "big.txt" } }] },
+  }),
+  JSON.stringify({
+    type: "user",
+    message: {
+      content: [{ type: "tool_result", tool_use_id: "toolu_l", content: "x".repeat(3000), is_error: true }],
+    },
+  }),
+].join("\n");
+
 const slow = [init("sess-slow"), ...Array.from({ length: 40 }, (_, i) => say(`line ${i + 1}`))];
 
 const SCRIPT = `dir="$(dirname "$0")"
@@ -41,6 +55,8 @@ echo "$*" >> "$dir/argv.log"
 case "$prompt" in
   hang*) cat "$dir/hang.jsonl"; sleep 300 & wait;;
   hostile*) cat "$dir/hostile.jsonl"; echo '${MARKUP}' >&2; exit 3;;
+  long*) cat "$dir/long.jsonl";;
+  broken*) echo 'this is not json'; echo '{"type":"assistant"}'; cat "$dir/stream.jsonl";;
   slow*) head -1 "$dir/slow.jsonl"; tail -n +2 "$dir/slow.jsonl" | while read -r row; do echo "$row"; sleep 0.05; done;;
   *) cat "$dir/stream.jsonl";;
 esac
@@ -66,6 +82,7 @@ export async function serve({ chat = true, scenario = "healthy" } = {}) {
   writeFileSync(join(root, "notes.txt"), "x");
   writeFileSync(join(bin, "stream.jsonl"), stream);
   writeFileSync(join(bin, "hostile.jsonl"), `${hostile}\n`);
+  writeFileSync(join(bin, "long.jsonl"), `${long}\n`);
   writeFileSync(join(bin, "hang.jsonl"), `${init("sess-hang")}\n`);
   writeFileSync(join(bin, "slow.jsonl"), `${slow.join("\n")}\n`);
   writeFileSync(join(bin, "claude"), `#!/bin/bash\n${SCRIPT}`);

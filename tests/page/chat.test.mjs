@@ -171,6 +171,49 @@ describe("chat panel", () => {
       await context.close();
     }));
 
+  it("cuts a long tool result at 2000 characters and says so, and marks a failed one", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "long result");
+      await exits(p, 1);
+      await p.click(".chat-tool.result summary");
+      assert.equal(await p.$eval(".chat-tool.result .chat-pre", (e) => e.textContent.length), 2000);
+      assert.equal(await p.textContent(".chat-cut"), "cut at 2000 of 3000 characters");
+      assert.match(await p.textContent(".chat-tool.result summary .chat-tool-name"), /^Read failed$/);
+      assert.equal(await p.$$eval(".chat-tool.result.bad", (n) => n.length), 1);
+      await context.close();
+    }));
+
+  it("shows malformed output as errors and carries on", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "broken output");
+      await exits(p, 1);
+      const errors = await texts(p, ".chat-line.error");
+      assert.equal(errors.length, 2);
+      assert.match(errors[0], /malformed line/);
+      assert.match(errors[1], /malformed assistant event/);
+      assert.ok((await p.textContent("#chat-log")).includes("Listing the files."));
+      await context.close();
+    }));
+
+  it("starts a new session when another directory is picked", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "list the files");
+      await exits(p, 1);
+      await idle(p);
+      await p.selectOption("#chat-dir", { label: "web" });
+      assert.equal(await p.textContent(".chat-line.note"), "New directory, new session.");
+      await say(p, "again");
+      await exits(p, 2);
+      assert.ok(!server.argv().at(-1).includes("--resume"), server.argv().at(-1));
+      await context.close();
+    }));
+
   it("shows tool input and a result on demand", () =>
     withServer({}, async (server) => {
       const { page: p, context } = await page(server);
