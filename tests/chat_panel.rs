@@ -1,7 +1,10 @@
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 
-use crate::chat::{chatty, chatty_with, refused, Chatty, TOKEN};
+#[cfg(target_os = "linux")]
+use crate::chat::chatty_with;
+use crate::chat::{chatty, refused, Chatty, TOKEN};
 use crate::chat_runner::{start, Events};
 use crate::server::{config, get, raw, start_with, Reply};
 
@@ -47,6 +50,7 @@ fn dirs_is_a_500_that_names_the_root_when_the_root_cannot_be_read() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn dirs_leaves_out_a_directory_whose_name_is_not_utf8() {
     let c = chatty();
@@ -58,6 +62,7 @@ fn dirs_leaves_out_a_directory_whose_name_is_not_utf8() {
     assert_eq!(body["dirs"], serde_json::json!(["app"]));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn dirs_is_a_500_when_the_root_path_is_not_utf8() {
     let parent = tempfile::tempdir().unwrap();
