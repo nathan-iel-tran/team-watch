@@ -717,7 +717,12 @@ fn the_token_is_in_the_page_and_nowhere_else() {
     }
     let plain = start_with(config());
     let plain_page = crate::server::get(plain.port, "/");
-    assert_eq!(plain_page.body, page.body.replace(&format!("\n{tag}"), ""));
+    let without_chat = page
+        .body
+        .replace(&format!("\n{tag}"), "")
+        .replace("\n<link rel=\"stylesheet\" href=\"/chat.css\">", "")
+        .replace("<script src=\"/chat.js\"></script>\n", "");
+    assert_eq!(plain_page.body, without_chat);
 }
 
 #[test]

@@ -24,7 +24,7 @@ echo "$$ $$" > "$dir/pids.$$"
 echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"deaf-$$\"}"
 while :; do sleep 0.2; done"#;
 
-struct Frame {
+pub(crate) struct Frame {
     id: Option<u64>,
     event: String,
     data: String,
@@ -35,7 +35,7 @@ impl Frame {
         serde_json::from_str(&self.data).unwrap()
     }
 
-    fn kind(&self) -> String {
+    pub(crate) fn kind(&self) -> String {
         match self.event.as_str() {
             "chat" => self.json()["type"].as_str().unwrap().to_string(),
             other => other.to_string(),
@@ -43,10 +43,10 @@ impl Frame {
     }
 }
 
-struct Events(BufReader<TcpStream>);
+pub(crate) struct Events(BufReader<TcpStream>);
 
 impl Events {
-    fn open(port: u16, target: &str, extra: &str) -> Self {
+    pub(crate) fn open(port: u16, target: &str, extra: &str) -> Self {
         let mut stream = connect(port);
         let request = format!(
             "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}Connection: close\r\n\r\n"
@@ -89,7 +89,7 @@ impl Events {
         frames
     }
 
-    fn until_exits(&mut self, exits: usize) -> Vec<Frame> {
+    pub(crate) fn until_exits(&mut self, exits: usize) -> Vec<Frame> {
         self.until(|frames| frames.iter().filter(|f| f.kind() == "exit").count() >= exits)
     }
 
@@ -118,7 +118,7 @@ fn json(reply: &crate::server::Reply) -> Value {
     serde_json::from_str(&reply.body).unwrap()
 }
 
-fn start(c: &Chatty, session: Option<&str>) -> crate::server::Reply {
+pub(crate) fn start(c: &Chatty, session: Option<&str>) -> crate::server::Reply {
     let mut text = serde_json::json!({"path": c.root.join("app"), "prompt": "hello"});
     if let Some(id) = session {
         text["session_id"] = serde_json::json!(id);

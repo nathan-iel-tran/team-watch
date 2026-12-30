@@ -8,6 +8,8 @@ mod cadence;
 #[cfg(unix)]
 mod chat;
 #[cfg(unix)]
+mod chat_panel;
+#[cfg(unix)]
 mod chat_runner;
 mod chat_windows;
 mod fake_scripts;

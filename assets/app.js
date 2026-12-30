@@ -1023,6 +1023,7 @@
     const events = new EventSource("/events");
     link.events = events;
     link.attemptedAt = Date.now();
+    document.dispatchEvent(new CustomEvent("team-watch:stream", { detail: events }));
     events.addEventListener("model", (event) => {
       try {
         const model = JSON.parse(event.data);
@@ -1200,6 +1201,7 @@
 
   function onKey(event) {
     if (event.metaKey || event.ctrlKey || event.altKey || !state.model) return;
+    if (event.target.closest?.("#chat")) return;
     if (event.target === filterBox) return onFilterKey(event);
     if (typing(event.target)) return;
     const keys = {

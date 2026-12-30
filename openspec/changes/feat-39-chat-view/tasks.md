@@ -14,9 +14,12 @@
 - [x] 2.6 Review items from group 1: one status for a path outside the root, `--chat` without HOME when the root variable is set, the token never in `/events`, a real over-cap body, the body read on the head deadline
 
 ## 3. Page panel (PR 3)
-- [ ] 3.1 Page tests first: Claude text, tool names and results render as text, never markup
-- [ ] 3.2 The chat pane, repo and worktree picker (worktrees listed lazily), send and stop
-- [ ] 3.3 Screenshots at 390 px and desktop width
+- [x] 3.1 Page tests first: Claude text, tool names and results render as text, never markup
+- [x] 3.2 The chat pane, repo and worktree picker (worktrees listed lazily), send and stop
+- [x] 3.3 Screenshots at 390 px and desktop width
+- [x] 3.4 `GET /chat/dirs`, `/chat.js` and `/chat.css` behind `--chat`; the page unchanged without it
+- [x] 3.5 Group 2 review items: admission closed in `stop_all`, `pipe2(O_CLOEXEC)`, slot freed before `exit`, `getppid()` after `PR_SET_PDEATHSIG`, the `/chat/stop` 200 body in the README
+- [x] 3.6 README, diagrams and alt text no longer say GET-only or "reads and never acts"; the feat-1 scenarios restored in the MODIFIED requirement
 
 ## 4. Gates
 - [x] 4.1 `openspec validate --all --strict`, `cargo test`, clippy, fmt (groups 1 and 2)

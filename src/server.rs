@@ -38,7 +38,7 @@ const SECURITY: [(&str, &str); 3] = [
     ("Cache-Control", "no-store"),
 ];
 
-use crate::page::{self, APP_CSS, APP_JS, ICON};
+use crate::page::{self, APP_CSS, APP_JS, CHAT_CSS, CHAT_JS, ICON};
 
 /// How the server builds models and bounds its clients.
 #[derive(Clone)]
@@ -363,6 +363,16 @@ fn bad_reply(why: &str) -> Reply {
     Reply::text(400, &format!("bad request: {why}"))
 }
 
+fn dirs_reply(chat: &Chat, request: &Request) -> Reply {
+    match chat.dirs(&request.tokens) {
+        Ok(dirs) => match serde_json::to_string(&dirs) {
+            Ok(json) => Reply::new(200, "application/json; charset=utf-8", json),
+            Err(e) => Reply::text(500, &format!("listing the chat root: {e}")),
+        },
+        Err(refusal) => Reply::text(refusal.status, &refusal.why),
+    }
+}
+
 /// Reads a request head, up to and without its blank line, within `within` in total.
 /// A socket that refuses its timeout because the peer already reset it reports the reset.
 pub fn read_head<W: Wire + Read>(stream: &mut W, within: Duration) -> Result<Vec<u8>, Early> {
@@ -640,6 +650,16 @@ impl Context {
             path if path.starts_with("/sprites/") => self.sprite_reply(path),
             "/model" => self.model_reply(),
             "/events" => return None,
+            "/chat.js" if self.config.chat.is_some() => {
+                Reply::new(200, "text/javascript; charset=utf-8", CHAT_JS)
+            }
+            "/chat.css" if self.config.chat.is_some() => {
+                Reply::new(200, "text/css; charset=utf-8", CHAT_CSS)
+            }
+            "/chat/dirs" => self.config.chat.as_ref().map_or_else(
+                || Reply::text(404, "not found"),
+                |chat| dirs_reply(chat, request),
+            ),
             _ => Reply::text(404, "not found"),
         })
     }

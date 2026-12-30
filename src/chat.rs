@@ -3,7 +3,10 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+/// The most subdirectory names `GET /chat/dirs` lists.
+pub const MAX_DIRS: usize = 500;
 
 /// The most body bytes a chat request may announce.
 pub const MAX_BODY: usize = 64 * 1024;
@@ -51,6 +54,14 @@ pub struct Start {
     pub path: PathBuf,
     pub prompt: String,
     pub session_id: Option<String>,
+}
+
+/// The subdirectories of the chat root, as `GET /chat/dirs` sends them.
+#[derive(Debug, Serialize)]
+pub struct Dirs {
+    pub root: PathBuf,
+    pub dirs: Vec<String>,
+    pub truncated: bool,
 }
 
 /// A turn to stop.
@@ -131,10 +142,7 @@ impl Chat {
             [origin] if ours.contains(origin) => {}
             _ => return refuse(403, "forbidden: Origin"),
         }
-        match headers.tokens {
-            [token] if same_text(token, &self.token) => {}
-            _ => return refuse(403, format!("forbidden: {TOKEN_HEADER}")),
-        }
+        self.check_token(headers.tokens)?;
         match headers.content_types {
             [kind] if is_json_type(kind) => {}
             _ => return refuse(415, "Content-Type must be application/json"),
@@ -144,6 +152,42 @@ impl Chat {
             Some(n) if n > MAX_BODY as u64 => refuse(413, format!("body over {MAX_BODY} bytes")),
             Some(_) => Ok(()),
         }
+    }
+
+    fn check_token(&self, tokens: &[String]) -> Result<(), Refusal> {
+        match tokens {
+            [token] if same_text(token, &self.token) => Ok(()),
+            _ => refuse(403, format!("forbidden: {TOKEN_HEADER}")),
+        }
+    }
+
+    /// The `GET /chat/dirs` answer: the root and the names of its immediate subdirectories, for a request that carries the token.
+    pub fn dirs(&self, tokens: &[String]) -> Result<Dirs, Refusal> {
+        self.check_token(tokens)?;
+        let entries = fs::read_dir(&self.root).or_else(|e| {
+            refuse(
+                500,
+                format!("reading the chat root {}: {e}", self.root.display()),
+            )
+        })?;
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.or_else(|e| refuse(500, format!("reading the chat root: {e}")))?;
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !name.starts_with('.') && entry.path().is_dir() {
+                names.push(name);
+            }
+        }
+        names.sort();
+        let truncated = names.len() > MAX_DIRS;
+        names.truncate(MAX_DIRS);
+        Ok(Dirs {
+            root: self.root.clone(),
+            dirs: names,
+            truncated,
+        })
     }
 
     /// Checks a `POST /chat` body and resolves its path inside the root.
