@@ -8,20 +8,61 @@ use std::thread;
 use std::time::Duration;
 
 use team_watch::chat::{self, Chat};
+use team_watch::runner::Runner;
 
+use crate::common::fake;
 use crate::server::{config, connect, raw, read_head, start_with, Reply, Running};
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-struct Chatty {
-    run: Running,
-    root: PathBuf,
-    outside: PathBuf,
+pub(crate) const STREAM: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/claude-stream.jsonl"
+);
+
+pub(crate) const REPLAY: &str = r#"dir="$(dirname "$0")"
+{ echo "ARGS: $*"; echo "CWD: $(pwd -P)"; echo "STDIN: $(cat)"; } >> "$dir/calls.log"
+cat "$STREAM""#;
+
+pub(crate) struct Chatty {
+    pub(crate) run: Running,
+    pub(crate) root: PathBuf,
+    pub(crate) outside: PathBuf,
+    pub(crate) bin: tempfile::TempDir,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 
-fn chatty_with(tune: impl FnOnce(&mut team_watch::server::Config)) -> Chatty {
+impl Drop for Chatty {
+    fn drop(&mut self) {
+        self.run.server.turns().stop_all();
+    }
+}
+
+impl Chatty {
+    pub(crate) fn claude(&self, body: &str) {
+        fake(self.bin.path(), "claude", body);
+    }
+
+    pub(crate) fn idle(&self) {
+        let turns = self.run.server.turns();
+        for _ in 0..500 {
+            if turns.running() == 0 {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("a turn is still running");
+    }
+}
+
+pub(crate) fn chatty_with(tune: impl FnOnce(&mut team_watch::server::Config)) -> Chatty {
     let (root_dir, outside_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let bin = tempfile::tempdir().unwrap();
+    fake(
+        bin.path(),
+        "claude",
+        &format!("STREAM={STREAM:?}\n{REPLAY}"),
+    );
     let root = root_dir.path().canonicalize().unwrap();
     let outside = outside_dir.path().canonicalize().unwrap();
     fs::create_dir(root.join("app")).unwrap();
@@ -31,33 +72,35 @@ fn chatty_with(tune: impl FnOnce(&mut team_watch::server::Config)) -> Chatty {
         token: TOKEN.to_string(),
         root: root.clone(),
     });
+    config.runner = Runner::new().with_path_prefix(bin.path()).unwrap();
     tune(&mut config);
     Chatty {
         run: start_with(config),
         root,
         outside,
+        bin,
         _dirs: (root_dir, outside_dir),
     }
 }
 
-fn chatty() -> Chatty {
+pub(crate) fn chatty() -> Chatty {
     chatty_with(|_| {})
 }
 
-struct Req {
+pub(crate) struct Req {
     method: &'static str,
     target: &'static str,
     headers: Vec<(String, String)>,
-    body: String,
+    pub(crate) body: String,
     length: Option<String>,
 }
 
 impl Req {
-    fn to(c: &Chatty, target: &'static str, body: &str) -> Self {
+    pub(crate) fn to(c: &Chatty, target: &'static str, body: &str) -> Self {
         Self::at(c.run.port, target, body)
     }
 
-    fn at(port: u16, target: &'static str, body: &str) -> Self {
+    pub(crate) fn at(port: u16, target: &'static str, body: &str) -> Self {
         Self {
             method: "POST",
             target,
@@ -72,34 +115,34 @@ impl Req {
         }
     }
 
-    fn start(c: &Chatty, body: &str) -> Self {
+    pub(crate) fn start(c: &Chatty, body: &str) -> Self {
         Self::to(c, "/chat", body)
     }
 
-    fn stop(c: &Chatty, body: &str) -> Self {
+    pub(crate) fn stop(c: &Chatty, body: &str) -> Self {
         Self::to(c, "/chat/stop", body)
     }
 
-    fn without(mut self, name: &str) -> Self {
+    pub(crate) fn without(mut self, name: &str) -> Self {
         self.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
         self
     }
 
-    fn with(mut self, name: &str, value: &str) -> Self {
+    pub(crate) fn with(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    fn set(self, name: &str, value: &str) -> Self {
+    pub(crate) fn set(self, name: &str, value: &str) -> Self {
         self.without(name).with(name, value)
     }
 
-    fn length(mut self, length: &str) -> Self {
+    pub(crate) fn length(mut self, length: &str) -> Self {
         self.length = Some(length.into());
         self
     }
 
-    fn head(&self) -> String {
+    pub(crate) fn head(&self) -> String {
         let mut out = format!("{} {} HTTP/1.1\r\n", self.method, self.target);
         for (name, value) in &self.headers {
             out.push_str(&format!("{name}: {value}\r\n"));
@@ -115,7 +158,7 @@ impl Req {
         out
     }
 
-    fn send(&self, port: u16) -> Reply {
+    pub(crate) fn send(&self, port: u16) -> Reply {
         let sends_body = self.length.is_none() || self.length.as_deref() == Some("none");
         let mut bytes = self.head().into_bytes();
         if sends_body {
@@ -125,27 +168,27 @@ impl Req {
     }
 }
 
-fn body(path: &Path) -> String {
+pub(crate) fn body(path: &Path) -> String {
     serde_json::json!({"path": path, "prompt": "hello"}).to_string()
 }
 
-fn refused(reply: &Reply, status: u16, what: &str) {
+pub(crate) fn refused(reply: &Reply, status: u16, what: &str) {
     assert_eq!(reply.status, status, "{what}: {}", reply.body);
     reply.assert_hardened(what);
 }
 
 #[test]
-fn a_valid_start_passes_every_check_and_answers_501() {
+fn a_valid_start_passes_every_check_and_starts_a_turn() {
     let c = chatty();
     let reply = Req::start(&c, &body(&c.root.join("app"))).send(c.run.port);
-    refused(&reply, 501, "valid start");
+    refused(&reply, 200, "valid start");
 }
 
 #[test]
-fn a_valid_stop_passes_every_check_and_answers_501() {
+fn a_valid_stop_for_a_session_that_is_not_running_is_404() {
     let c = chatty();
     let reply = Req::stop(&c, r#"{"session_id":"abc-123_X"}"#).send(c.run.port);
-    refused(&reply, 501, "valid stop");
+    refused(&reply, 404, "valid stop");
 }
 
 #[test]
@@ -215,7 +258,7 @@ fn localhost_is_an_accepted_host_and_origin() {
         .set("Host", &format!("localhost:{port}"))
         .set("Origin", &format!("http://localhost:{port}"))
         .send(port);
-    refused(&reply, 501, "localhost");
+    refused(&reply, 200, "localhost");
 }
 
 #[test]
@@ -273,7 +316,7 @@ fn a_bad_token_is_403() {
         .without("X-Team-Watch-Token")
         .with("x-team-watch-token", TOKEN)
         .send(c.run.port);
-    refused(&wrong_case_name, 501, "header names are case-insensitive");
+    refused(&wrong_case_name, 200, "header names are case-insensitive");
 }
 
 #[test]
@@ -311,7 +354,8 @@ fn a_content_type_other_than_json_is_415() {
         let reply = Req::start(&c, &good)
             .set("Content-Type", kind)
             .send(c.run.port);
-        refused(&reply, 501, kind);
+        refused(&reply, 200, kind);
+        c.idle();
     }
 }
 
@@ -355,6 +399,44 @@ fn a_body_over_64_kib_is_413_and_never_read() {
 }
 
 #[test]
+fn an_over_cap_body_that_is_a_valid_start_is_413_and_starts_nothing() {
+    let c = chatty();
+    let path = c.root.join("app");
+    let head = serde_json::json!({"path": path, "prompt": "go"}).to_string();
+    let padded = format!("{head}{}", " ".repeat(chat::MAX_BODY + 1 - head.len()));
+    assert_eq!(padded.len(), chat::MAX_BODY + 1);
+    let reply = Req::start(&c, &padded).send(c.run.port);
+    refused(&reply, 413, "over-cap body");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(c.run.server.turns().running(), 0);
+    assert_eq!(c.run.shared.chat_since(None).1, 0);
+    assert!(!c.bin.path().join("calls.log").exists());
+}
+
+#[test]
+fn the_body_read_shares_the_heads_deadline() {
+    let c = chatty_with(|config| config.head_deadline = Duration::from_millis(800));
+    let req = Req::start(&c, &body(&c.root.join("app")));
+    let head = req.head();
+    let (first, second) = head.split_at(20);
+    let mut stream = connect(c.run.port);
+    let begun = std::time::Instant::now();
+    stream.write_all(first.as_bytes()).unwrap();
+    thread::sleep(Duration::from_millis(500));
+    stream.write_all(second.as_bytes()).unwrap();
+    stream.write_all(&req.body.as_bytes()[..10]).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut reply = read_head(&mut reader);
+    reader.read_to_string(&mut reply.body).unwrap();
+    refused(&reply, 408, "stalled body");
+    assert!(
+        begun.elapsed() < Duration::from_millis(1150),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+#[test]
 fn a_body_of_exactly_64_kib_is_accepted() {
     let c = chatty();
     let path = c.root.join("app");
@@ -363,7 +445,7 @@ fn a_body_of_exactly_64_kib_is_accepted() {
     let text = serde_json::json!({"path": path, "prompt": "p".repeat(fill)}).to_string();
     assert_eq!(text.len(), chat::MAX_BODY);
     let reply = Req::start(&c, &text).send(c.run.port);
-    refused(&reply, 501, "exactly 64 KiB");
+    refused(&reply, 200, "exactly 64 KiB");
 }
 
 #[test]
@@ -379,7 +461,7 @@ fn a_body_arriving_in_pieces_is_assembled() {
     stream.write_all(second.as_bytes()).unwrap();
     let mut reader = BufReader::new(stream);
     let reply = read_head(&mut reader);
-    assert_eq!(reply.status, 501);
+    assert_eq!(reply.status, 200);
 }
 
 #[test]
@@ -419,7 +501,7 @@ fn bytes_after_the_announced_body_are_ignored() {
     let mut bytes = req.head().into_bytes();
     bytes.extend_from_slice(req.body.as_bytes());
     let reply = raw(c.run.port, &bytes);
-    refused(&reply, 501, "trailing bytes");
+    refused(&reply, 200, "trailing bytes");
 }
 
 #[test]
@@ -469,7 +551,8 @@ fn a_bad_body_is_400() {
     let longest = "y".repeat(128);
     for id in ["a", "abc-123_X", longest.as_str()] {
         let reply = Req::start(&c, &with("session_id", serde_json::json!(id))).send(c.run.port);
-        refused(&reply, 501, id);
+        refused(&reply, 200, id);
+        c.idle();
     }
 }
 
@@ -505,7 +588,8 @@ fn a_path_inside_the_root_is_accepted() {
         PathBuf::from(format!("{}/", c.root.join("app").display())),
     ] {
         let reply = Req::start(&c, &body(&path)).send(c.run.port);
-        refused(&reply, 501, &path.display().to_string());
+        refused(&reply, 200, &path.display().to_string());
+        c.idle();
     }
 }
 
@@ -529,6 +613,33 @@ fn a_path_outside_the_root_is_403() {
         refused(&reply, 403, &path.display().to_string());
     }
     fs::remove_dir(sibling_prefix).unwrap();
+}
+
+#[test]
+fn a_path_outside_the_root_is_403_whether_or_not_it_exists() {
+    let c = chatty();
+    fs::write(c.outside.join("file.txt"), "x").unwrap();
+    symlink(c.outside.join("nowhere"), c.root.join("dangling-out")).unwrap();
+    let sibling = format!("{}-missing", c.root.display());
+    let paths = [
+        c.outside.join("secret"),
+        c.outside.join("no-such-dir"),
+        c.outside.join("no-such-dir/deeper/still"),
+        c.outside.join("no-such-dir/.."),
+        c.outside.join("file.txt"),
+        c.outside.join("file.txt/sub"),
+        c.root.join("app/../../no-such-sibling"),
+        c.root.join("missing/../../no-such-sibling"),
+        PathBuf::from(sibling),
+        PathBuf::from("/no-such-top-level-dir"),
+        PathBuf::from("/tmp/no-such-dir-for-team-watch"),
+    ];
+    for path in paths {
+        let reply = Req::start(&c, &body(&path)).send(c.run.port);
+        refused(&reply, 403, &path.display().to_string());
+    }
+    let inside_missing = Req::start(&c, &body(&c.root.join("no-such-dir"))).send(c.run.port);
+    refused(&inside_missing, 400, "missing inside the root");
 }
 
 #[test]
@@ -574,7 +685,7 @@ fn a_path_that_is_not_a_directory_is_400() {
 fn a_stop_never_looks_at_a_path() {
     let c = chatty();
     let reply = Req::stop(&c, r#"{"session_id":"a"}"#).send(c.run.port);
-    refused(&reply, 501, "stop");
+    refused(&reply, 404, "stop");
 }
 
 #[test]
@@ -652,7 +763,7 @@ fn write_config(roots: &Roots, text: &str) {
 fn the_root_defaults_to_github_under_home() {
     let r = roots();
     let home = r.home.path().to_str().unwrap();
-    let got = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap();
+    let got = chat::root(env(&[("HOME", home)]), Ok(r.config.path())).unwrap();
     assert_eq!(got, canon(&r.home.path().join("Github")));
 }
 
@@ -662,13 +773,13 @@ fn the_environment_beats_config_beats_home() {
     let home = r.home.path().to_str().unwrap();
     let other = r.other.path().to_str().unwrap();
     write_config(&r, &format!(r#"{{"chat":{{"root":{other:?}}}}}"#));
-    let from_config = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap();
+    let from_config = chat::root(env(&[("HOME", home)]), Ok(r.config.path())).unwrap();
     assert_eq!(from_config, canon(r.other.path()));
     let elsewhere = tempfile::tempdir().unwrap();
     let wanted = elsewhere.path().to_str().unwrap();
     let from_env = chat::root(
         env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", wanted)]),
-        r.config.path(),
+        Ok(r.config.path()),
     )
     .unwrap();
     assert_eq!(from_env, canon(elsewhere.path()));
@@ -680,7 +791,7 @@ fn an_empty_variable_counts_as_unset() {
     let home = r.home.path().to_str().unwrap();
     let got = chat::root(
         env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", "")]),
-        r.config.path(),
+        Ok(r.config.path()),
     )
     .unwrap();
     assert_eq!(got, canon(&r.home.path().join("Github")));
@@ -691,7 +802,7 @@ fn a_config_without_a_chat_key_leaves_the_default() {
     let r = roots();
     let home = r.home.path().to_str().unwrap();
     write_config(&r, r#"{"owners":["example-owner"]}"#);
-    let got = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap();
+    let got = chat::root(env(&[("HOME", home)]), Ok(r.config.path())).unwrap();
     assert_eq!(got, canon(&r.home.path().join("Github")));
 }
 
@@ -709,13 +820,13 @@ fn a_bad_root_is_an_error_naming_it() {
     ] {
         let err = chat::root(
             env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", wanted)]),
-            r.config.path(),
+            Ok(r.config.path()),
         )
         .unwrap_err();
         assert!(err.contains(wanted), "{err}");
     }
     write_config(&r, r#"{"chat":{"root":"relative"}}"#);
-    let err = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap_err();
+    let err = chat::root(env(&[("HOME", home)]), Ok(r.config.path())).unwrap_err();
     assert!(err.contains("relative"), "{err}");
 }
 
@@ -724,12 +835,12 @@ fn an_unreadable_config_is_an_error_unless_the_environment_decides() {
     let r = roots();
     let home = r.home.path().to_str().unwrap();
     write_config(&r, "{ not json");
-    let err = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap_err();
+    let err = chat::root(env(&[("HOME", home)]), Ok(r.config.path())).unwrap_err();
     assert!(err.contains("config.json"), "{err}");
     let other = r.other.path().to_str().unwrap();
     let got = chat::root(
         env(&[("HOME", home), ("TEAM_WATCH_CHAT_ROOT", other)]),
-        r.config.path(),
+        Ok(r.config.path()),
     )
     .unwrap();
     assert_eq!(got, canon(r.other.path()));
@@ -738,8 +849,26 @@ fn an_unreadable_config_is_an_error_unless_the_environment_decides() {
 #[test]
 fn no_home_and_no_setting_is_an_error() {
     let r = roots();
-    let err = chat::root(env(&[]), r.config.path()).unwrap_err();
+    let err = chat::root(env(&[]), Ok(r.config.path())).unwrap_err();
     assert!(err.contains("HOME"), "{err}");
+}
+
+#[test]
+fn the_variable_decides_without_home_or_a_config_directory() {
+    let r = roots();
+    let other = r.other.path().to_str().unwrap();
+    let got = chat::root(
+        env(&[("TEAM_WATCH_CHAT_ROOT", other)]),
+        Err("no config directory".into()),
+    )
+    .unwrap();
+    assert_eq!(got, canon(r.other.path()));
+}
+
+#[test]
+fn without_the_variable_a_missing_config_directory_is_the_error() {
+    let err = chat::root(env(&[]), Err("no config directory".into())).unwrap_err();
+    assert!(err.contains("no config directory"), "{err}");
 }
 
 #[test]
@@ -747,6 +876,6 @@ fn a_default_root_that_does_not_exist_is_an_error() {
     let r = roots();
     let elsewhere = tempfile::tempdir().unwrap();
     let home = elsewhere.path().to_str().unwrap();
-    let err = chat::root(env(&[("HOME", home)]), r.config.path()).unwrap_err();
+    let err = chat::root(env(&[("HOME", home)]), Ok(r.config.path())).unwrap_err();
     assert!(err.contains("Github"), "{err}");
 }

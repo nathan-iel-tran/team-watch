@@ -1,0 +1,427 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use wait_timeout::ChildExt;
+
+use crate::chat::{Refusal, Start};
+use crate::chat_events::{parse_line, ChatEvent};
+use crate::live::Shared;
+use crate::runner::{terminate, Runner};
+
+/// The most turns that run at once.
+pub const MAX_TURNS: usize = 2;
+const MAX_LINE: usize = 1024 * 1024;
+const STDERR_TAIL: usize = 2048;
+const POLL: Duration = Duration::from_millis(50);
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+
+const ARGS: [&str; 6] = [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-prompts",
+    "none",
+];
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn refuse<T>(status: u16, why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal {
+        status,
+        why: why.into(),
+    })
+}
+
+struct Entry {
+    turn: String,
+    resumed: Option<String>,
+    learned: Mutex<Option<String>>,
+    stop: AtomicBool,
+}
+
+impl Entry {
+    fn answers_to(&self, id: &str) -> bool {
+        self.resumed.as_deref() == Some(id) || locked(&self.learned).as_deref() == Some(id)
+    }
+}
+
+/// A turn that has started.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Started {
+    pub turn: String,
+    pub session_id: Option<String>,
+}
+
+/// The running turns: at most `MAX_TURNS`, each a `claude` child in its own process group.
+pub struct Turns {
+    live: Mutex<Vec<Arc<Entry>>>,
+    next: AtomicU64,
+}
+
+impl Turns {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            live: Mutex::new(Vec::new()),
+            next: AtomicU64::new(1),
+        })
+    }
+
+    pub fn running(&self) -> usize {
+        locked(&self.live).len()
+    }
+
+    fn admit(&self, session_id: Option<&String>) -> Result<Arc<Entry>, Refusal> {
+        let mut live = locked(&self.live);
+        if live.len() >= MAX_TURNS {
+            return refuse(429, format!("{MAX_TURNS} turns are already running"));
+        }
+        if session_id.is_some_and(|id| live.iter().any(|entry| entry.answers_to(id))) {
+            return refuse(409, "that session already has a running turn");
+        }
+        let entry = Arc::new(Entry {
+            turn: format!("t{}", self.next.fetch_add(1, Ordering::Relaxed)),
+            resumed: session_id.cloned(),
+            learned: Mutex::new(None),
+            stop: AtomicBool::new(false),
+        });
+        live.push(Arc::clone(&entry));
+        Ok(entry)
+    }
+
+    fn release(&self, entry: &Arc<Entry>) {
+        locked(&self.live).retain(|other| !Arc::ptr_eq(other, entry));
+    }
+
+    /// Starts a turn on its own thread, which spawns the child, so the child's parent thread lives as long as it does.
+    pub fn start(
+        self: &Arc<Self>,
+        shared: &Arc<Shared>,
+        runner: &Runner,
+        start: Start,
+    ) -> Result<Started, Refusal> {
+        let entry = self.admit(start.session_id.as_ref())?;
+        let started = Started {
+            turn: entry.turn.clone(),
+            session_id: start.session_id.clone(),
+        };
+        let (ready, answer) = mpsc::channel();
+        let job = Turn {
+            turns: Arc::clone(self),
+            entry: Arc::clone(&entry),
+            shared: Arc::clone(shared),
+            runner: runner.clone(),
+            start,
+        };
+        if let Err(e) = thread::Builder::new().spawn(move || job.run(&ready)) {
+            self.release(&entry);
+            return refuse(500, format!("could not start a turn thread: {e}"));
+        }
+        match answer.recv() {
+            Ok(Ok(())) => Ok(started),
+            Ok(Err(why)) => refuse(500, why),
+            Err(_) => refuse(500, "the turn thread ended before the child started"),
+        }
+    }
+
+    /// Asks the turn that has `session_id` to end; its thread then kills the process group.
+    pub fn stop(&self, session_id: &str) -> Result<String, Refusal> {
+        let live = locked(&self.live);
+        match live.iter().find(|entry| entry.answers_to(session_id)) {
+            Some(entry) => {
+                entry.stop.store(true, Ordering::SeqCst);
+                Ok(entry.turn.clone())
+            }
+            None => refuse(404, "no running turn has that session_id"),
+        }
+    }
+
+    /// Stops every turn and waits, up to 5 s, for their children to be gone.
+    pub fn stop_all(&self) {
+        for entry in locked(&self.live).iter() {
+            entry.stop.store(true, Ordering::SeqCst);
+        }
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        while self.running() > 0 && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+    }
+}
+
+struct Turn {
+    turns: Arc<Turns>,
+    entry: Arc<Entry>,
+    shared: Arc<Shared>,
+    runner: Runner,
+    start: Start,
+}
+
+struct Release<'a>(&'a Turn);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.turns.release(&self.0.entry);
+    }
+}
+
+impl Turn {
+    fn publish(&self, event: &ChatEvent) {
+        self.shared.publish_chat(event.json());
+    }
+
+    fn run(&self, ready: &mpsc::Sender<Result<(), String>>) {
+        let _release = Release(self);
+        let mut child = match self.spawn() {
+            Ok(child) => child,
+            Err(why) => {
+                let _ = ready.send(Err(why));
+                return;
+            }
+        };
+        let _ = ready.send(Ok(()));
+        let (stdin, stdout, stderr) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let feeder = stdin.map(|stdin| self.feed(stdin));
+        let reader = stdout.map(|stdout| self.read_events(stdout));
+        let tail = stderr.map(read_tail);
+        let waited = self.wait(&mut child);
+        if let Some(reader) = reader {
+            self.join(reader.join(), "reading its output");
+        }
+        if let Some(feeder) = feeder {
+            self.join(feeder.join(), "writing its prompt");
+        }
+        let stderr = tail.and_then(|t| t.join().ok()).unwrap_or_default();
+        match waited {
+            Ok(status) => self.publish(&exit_event(&self.entry.turn, &status, stderr)),
+            Err(why) => {
+                self.publish(&ChatEvent::error(&self.entry.turn, why));
+                self.publish(&ChatEvent::Exit {
+                    turn: self.entry.turn.clone(),
+                    code: None,
+                    signal: None,
+                    stderr,
+                });
+            }
+        }
+    }
+
+    fn join(&self, joined: thread::Result<()>, what: &str) {
+        if joined.is_err() {
+            self.publish(&ChatEvent::error(
+                &self.entry.turn,
+                format!("the thread {what} panicked"),
+            ));
+        }
+    }
+
+    fn spawn(&self) -> Result<Child, String> {
+        let mut args: Vec<&str> = ARGS.to_vec();
+        if let Some(id) = &self.start.session_id {
+            args.extend(["--resume", id]);
+        }
+        self.runner
+            .spawn_session("claude", &args, &self.start.path)
+            .map_err(|e| e.to_string())
+    }
+
+    fn feed(&self, mut stdin: ChildStdin) -> thread::JoinHandle<()> {
+        let prompt = self.start.prompt.clone();
+        let (shared, turn) = (Arc::clone(&self.shared), self.entry.turn.clone());
+        thread::spawn(move || {
+            if let Err(e) = stdin.write_all(prompt.as_bytes()) {
+                if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    let event = ChatEvent::error(&turn, format!("writing the prompt: {e}"));
+                    shared.publish_chat(event.json());
+                }
+            }
+        })
+    }
+
+    fn read_events(&self, stdout: ChildStdout) -> thread::JoinHandle<()> {
+        let (shared, entry) = (Arc::clone(&self.shared), Arc::clone(&self.entry));
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let line = match next_line(&mut reader) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => return,
+                    Err(why) => {
+                        let event = ChatEvent::error(&entry.turn, why);
+                        shared.publish_chat(event.json());
+                        if reader.fill_buf().map_or(true, <[u8]>::is_empty) {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                for event in parse_line(&entry.turn, &line) {
+                    if let ChatEvent::Session { session_id, .. } = &event {
+                        *locked(&entry.learned) = Some(session_id.clone());
+                    }
+                    shared.publish_chat(event.json());
+                }
+            }
+        })
+    }
+
+    fn wait(&self, child: &mut Child) -> Result<ExitStatus, String> {
+        loop {
+            match child.wait_timeout(POLL) {
+                Ok(Some(status)) => {
+                    terminate(child, true).map_err(|e| format!("stopping leftovers: {e}"))?;
+                    return Ok(status);
+                }
+                Ok(None) if self.entry.stop.load(Ordering::SeqCst) => {
+                    terminate(child, false).map_err(|e| format!("stopping the turn: {e}"))?;
+                    return child.wait().map_err(|e| format!("waiting: {e}"));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let stopped = terminate(child, false);
+                    let also = stopped.err().map(|e| format!("; stopping it failed: {e}"));
+                    return Err(format!("waiting: {e}{}", also.unwrap_or_default()));
+                }
+            }
+        }
+    }
+}
+
+fn exit_event(turn: &str, status: &ExitStatus, stderr: String) -> ChatEvent {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(status);
+    #[cfg(not(unix))]
+    let signal = None;
+    ChatEvent::Exit {
+        turn: turn.to_string(),
+        code: status.code(),
+        signal,
+        stderr,
+    }
+}
+
+fn next_line(reader: &mut BufReader<ChildStdout>) -> Result<Option<String>, String> {
+    let mut line = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut line)
+        .map_err(|e| format!("reading the output: {e}"))?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if line.len() > MAX_LINE && line.last() != Some(&b'\n') {
+        discard_line(reader)?;
+        return Err(format!("output line over {MAX_LINE} bytes was dropped"));
+    }
+    String::from_utf8(line)
+        .map(Some)
+        .map_err(|_| "malformed line: not UTF-8".to_string())
+}
+
+fn discard_line(reader: &mut BufReader<ChildStdout>) -> Result<(), String> {
+    let mut scratch = Vec::new();
+    loop {
+        scratch.clear();
+        let read = reader
+            .by_ref()
+            .take(MAX_LINE as u64)
+            .read_until(b'\n', &mut scratch)
+            .map_err(|e| format!("reading the output: {e}"))?;
+        if read == 0 || scratch.last() == Some(&b'\n') {
+            return Ok(());
+        }
+    }
+}
+
+fn read_tail(mut stderr: ChildStderr) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut tail: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&chunk[..n]);
+            if tail.len() > STDERR_TAIL {
+                tail.drain(..tail.len() - STDERR_TAIL);
+            }
+        }
+        String::from_utf8_lossy(&tail).trim().to_string()
+    })
+}
+
+#[cfg(unix)]
+static SIGNAL_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+#[cfg(unix)]
+extern "C" fn on_signal(signal: libc::c_int) {
+    let fd = SIGNAL_PIPE.load(Ordering::Relaxed);
+    let byte = [signal as u8];
+    unsafe {
+        libc::write(fd, byte.as_ptr().cast(), 1);
+    }
+}
+
+#[cfg(unix)]
+fn os_error<T>(result: libc::c_int, then: impl FnOnce() -> T) -> std::io::Result<T> {
+    if result == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(then())
+}
+
+/// On SIGINT or SIGTERM, ends every turn's process group, then exits with 128 plus the signal.
+/// Without this a Ctrl-C would leave the children, which lead their own groups, running.
+#[cfg(unix)]
+pub fn exit_on_signal(turns: Arc<Turns>) -> std::io::Result<()> {
+    let mut fds = [0 as libc::c_int; 2];
+    os_error(unsafe { libc::pipe(fds.as_mut_ptr()) }, || ())?;
+    for fd in fds {
+        os_error(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            || (),
+        )?;
+    }
+    SIGNAL_PIPE.store(fds[1], Ordering::Relaxed);
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        os_error(unsafe { libc::sigemptyset(&mut action.sa_mask) }, || ())?;
+        os_error(
+            unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) },
+            || (),
+        )?;
+    }
+    let read_fd = fds[0];
+    thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || {
+            let mut byte = [0u8; 1];
+            loop {
+                let n = unsafe { libc::read(read_fd, byte.as_mut_ptr().cast(), 1) };
+                if n == 1 {
+                    turns.stop_all();
+                    std::process::exit(128 + i32::from(byte[0]));
+                }
+                let error = std::io::Error::last_os_error();
+                if n == -1 && error.kind() != std::io::ErrorKind::Interrupted {
+                    eprintln!("team-watch: reading the signal pipe: {error}");
+                    turns.stop_all();
+                    std::process::exit(1);
+                }
+            }
+        })
+        .map(|_| ())
+}

@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"sess-abc","cwd":"/work/app","tools":["Bash"],"model":"example-model"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Listing the files."},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]},"session_id":"sess-abc"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"a.txt\nb.txt","is_error":false}]},"session_id":"sess-abc"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"Two files: <b>a</b> and b."}]},"session_id":"sess-abc"}
+{"type":"rate_limit_event","info":{"status":"allowed"}}
+{"type":"result","subtype":"success","is_error":false,"result":"Two files: <b>a</b> and b.","session_id":"sess-abc"}

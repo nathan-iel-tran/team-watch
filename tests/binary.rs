@@ -27,6 +27,11 @@ fn sandbox() -> Sandbox {
     for tool in ["gh", "team-status", "team-schedule"] {
         fake(sandbox.bin.path(), tool, "echo 'fixture only' >&2\nexit 1");
     }
+    fake(
+        sandbox.bin.path(),
+        "claude",
+        r#"echo '{"type":"result","is_error":false,"result":"ok"}'"#,
+    );
     sandbox
 }
 
@@ -607,7 +612,150 @@ fn chat_serves_a_token_in_the_page_and_guards_the_routes() {
     let origin = format!("Origin: http://127.0.0.1:{port}\r\n");
     assert!(post(&origin).starts_with("HTTP/1.1 403"));
     let both = format!("{origin}X-Team-Watch-Token: {token}\r\n");
-    assert!(post(&both).starts_with("HTTP/1.1 501"));
+    let started = post(&both);
+    assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+    assert!(started.contains(r#""turn":"t1""#), "{started}");
+}
+
+const HANG: &str = r#"dir="$(dirname "$0")"
+sleep 300 &
+echo "$$ $!" > "$dir/pids"
+wait"#;
+
+fn token_of(port: u16) -> String {
+    let page = request(
+        port,
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    let marker = "<meta name=\"team-watch-chat\" content=\"";
+    page.split(marker)
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+fn within(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..300 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{what} did not happen within 15 s");
+}
+
+#[test]
+fn a_signal_ends_the_live_children_and_team_watch_exits_with_it() {
+    for (signal, code) in [(libc::SIGTERM, 143), (libc::SIGINT, 130)] {
+        let sandbox = sandbox();
+        fake(sandbox.bin.path(), "claude", HANG);
+        let root = tempfile::tempdir().unwrap();
+        let (mut child, port, _) = started(
+            &sandbox,
+            &["--port", "0", "--no-open", "--chat"],
+            root.path(),
+        );
+        let token = token_of(port);
+        let body = format!(
+            r#"{{"path":{:?},"prompt":"hi"}}"#,
+            root.path().canonicalize().unwrap().to_str().unwrap()
+        );
+        let reply = request(
+            port,
+            &format!(
+                "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Team-Watch-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let pids = sandbox.bin.path().join("pids");
+        within("the fake claude's pids", || {
+            fs::read_to_string(&pids).is_ok_and(|text| text.trim().contains(' '))
+        });
+        let text = fs::read_to_string(&pids).unwrap();
+        let pids: Vec<i32> = text
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert!(pids.iter().all(|pid| common::alive(*pid)));
+        assert_eq!(unsafe { libc::kill(child.0.id() as i32, signal) }, 0);
+        let mut status = None;
+        within("team-watch exiting", || {
+            status = child.0.try_wait().unwrap();
+            status.is_some()
+        });
+        assert_eq!(status.unwrap().code(), Some(code), "signal {signal}");
+        within("the children being gone", || {
+            pids.iter().all(|pid| !common::alive(*pid))
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_killed_team_watch_takes_the_child_with_it_on_linux() {
+    let sandbox = sandbox();
+    fake(sandbox.bin.path(), "claude", HANG);
+    let root = tempfile::tempdir().unwrap();
+    let (mut child, port, _) = started(
+        &sandbox,
+        &["--port", "0", "--no-open", "--chat"],
+        root.path(),
+    );
+    let token = token_of(port);
+    let body = format!(
+        r#"{{"path":{:?},"prompt":"hi"}}"#,
+        root.path().canonicalize().unwrap().to_str().unwrap()
+    );
+    let reply = request(
+        port,
+        &format!(
+            "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Team-Watch-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let file = sandbox.bin.path().join("pids");
+    within("the fake claude's pids", || {
+        fs::read_to_string(&file).is_ok_and(|text| text.trim().contains(' '))
+    });
+    let text = fs::read_to_string(&file).unwrap();
+    let pids: Vec<i32> = text
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .collect();
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    within("the child being gone", || !common::alive(pids[0]));
+    unsafe { libc::kill(pids[1], libc::SIGKILL) };
+}
+
+#[test]
+fn chat_starts_with_a_root_variable_when_home_and_the_config_dirs_are_unset() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"]);
+    command
+        .env("TEAM_WATCH_CHAT_ROOT", root.path())
+        .env_remove("HOME")
+        .env_remove("TEAM_CONFIG_DIR")
+        .env_remove("TEAM_STATE_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME");
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let (mut first, mut second) = (String::new(), String::new());
+    stdout.read_line(&mut first).unwrap();
+    stdout.read_line(&mut second).unwrap();
+    let canonical = root.path().canonicalize().unwrap();
+    assert_eq!(
+        second.trim(),
+        format!("chat on, root {}", canonical.display())
+    );
+    assert!(child.0.try_wait().unwrap().is_none());
 }
 
 #[test]

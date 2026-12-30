@@ -176,17 +176,42 @@ impl Chat {
         if raw.is_empty() || raw.contains('\0') || !Path::new(raw).is_absolute() {
             return refuse(400, "path must be an absolute directory");
         }
-        let canonical = match fs::canonicalize(raw) {
-            Ok(path) => path,
-            Err(e) => return refuse(400, format!("path: {e}")),
-        };
-        if !canonical.starts_with(&self.root) {
+        let (located, exists) = locate(Path::new(raw));
+        if !located.starts_with(&self.root) {
             return refuse(403, "forbidden: path is outside the chat root");
         }
-        if !canonical.is_dir() {
+        if !exists {
+            return refuse(400, "path does not exist");
+        }
+        if !located.is_dir() {
             return refuse(400, "path is not a directory");
         }
-        Ok(canonical)
+        Ok(located)
+    }
+}
+
+fn locate(raw: &Path) -> (PathBuf, bool) {
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut prefix = raw;
+    loop {
+        if let Ok(mut resolved) = fs::canonicalize(prefix) {
+            let exists = missing.is_empty();
+            for name in missing.into_iter().rev() {
+                if name == ".." {
+                    resolved.pop();
+                } else if name != "." {
+                    resolved.push(name);
+                }
+            }
+            return (resolved, exists);
+        }
+        let (Some(name), Some(parent)) =
+            (prefix.file_name().or(Some("..".as_ref())), prefix.parent())
+        else {
+            return (PathBuf::from("/"), false);
+        };
+        missing.push(name);
+        prefix = parent;
     }
 }
 
@@ -200,8 +225,8 @@ struct ConfigChat {
     root: Option<String>,
 }
 
-fn configured_root(config_dir: &Path) -> Result<Option<String>, String> {
-    let path = config_dir.join("config.json");
+fn configured_root(config_dir: Result<&Path, String>) -> Result<Option<String>, String> {
+    let path = config_dir?.join("config.json");
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -214,7 +239,11 @@ fn configured_root(config_dir: &Path) -> Result<Option<String>, String> {
 
 /// The canonical chat root: `TEAM_WATCH_CHAT_ROOT`, else `chat.root` in `config.json` under `config_dir`, else `$HOME/Github`.
 /// Empty variables count as unset; the root must be absolute and an existing directory.
-pub fn root(get: impl Fn(&str) -> Option<OsString>, config_dir: &Path) -> Result<PathBuf, String> {
+/// `config_dir` is an error when it could not be worked out, which matters only if the variable is unset.
+pub fn root(
+    get: impl Fn(&str) -> Option<OsString>,
+    config_dir: Result<&Path, String>,
+) -> Result<PathBuf, String> {
     let var = |name: &str| get(name).filter(|v| !v.is_empty());
     let wanted: PathBuf = match var(ROOT_VAR) {
         Some(value) => PathBuf::from(value),
@@ -246,7 +275,7 @@ impl Chat {
     /// A new launch: the root from `root` and a fresh token.
     pub fn launch(
         get: impl Fn(&str) -> Option<OsString>,
-        config_dir: &Path,
+        config_dir: Result<&Path, String>,
     ) -> Result<Self, String> {
         Ok(Self {
             root: root(get, config_dir)?,

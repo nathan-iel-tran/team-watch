@@ -24,6 +24,17 @@ pub fn fake_apart(dir: &Path, name: &str, body: &str) {
     link_fake(SHIM_APART, dir, name, body);
 }
 
+/// Whether `pid` is a running process; a zombie that nothing has reaped yet counts as gone.
+#[allow(dead_code)]
+pub fn alive(pid: i32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(out.stdout).unwrap();
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
 fn link_fake(shim: &str, dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
     fs::write(dir.join(format!("{name}.body")), format!("{body}\n")).unwrap();
