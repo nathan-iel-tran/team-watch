@@ -2,7 +2,7 @@
 name = "team-watch"
 version = "0.1.0"
 rust-version = "1.87"
-edition ="2021"
+edition = "2021"
 description = "Live local web view of the do-no-work team"
 license = "MIT"
 publish = false

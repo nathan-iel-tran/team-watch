@@ -5,7 +5,7 @@ Live local web view of the do-no-work software team: every job from every repo m
 All seven task groups of `openspec/changes/feat-1-factory-view/` are built: the sources, the model, the server, the flow-line page, `--once`, `--snapshot`, the installers and, in the do-no-work repo, the `team-status --scope-json` and `team-schedule next` commands it reads (merged there as PR #131).
 
 ## Install
-From a checkout, with Rust installed ([rustup.rs](https://rustup.rs)):
+From a checkout, with Rust 1.87 or newer installed ([rustup.rs](https://rustup.rs)):
 - Linux, macOS: `./install.sh`
 - Windows, PowerShell: `powershell -ExecutionPolicy Bypass -File .\install.ps1`, or `pwsh -File .\install.ps1`. A plain `.\install.ps1` is refused on a stock Windows client, where the default execution policy blocks scripts.
 
