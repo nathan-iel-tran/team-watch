@@ -2,8 +2,11 @@ import { chromium } from "playwright-core";
 import { trackCoverage } from "./jscoverage.mjs";
 
 export async function launch() {
-  const executablePath = process.env.TEAM_WATCH_CHROME;
-  return chromium.launch(executablePath ? { executablePath } : { channel: "chrome" });
+  return chromium.launch(launchOptions(process.env));
+}
+
+export function launchOptions(env) {
+  return env.TEAM_WATCH_CHROME ? { executablePath: env.TEAM_WATCH_CHROME } : {};
 }
 
 export async function open(
