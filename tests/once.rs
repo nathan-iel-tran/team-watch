@@ -32,7 +32,7 @@ fn answer(issues: Vec<Value>, open_prs: Vec<Value>, merged: Vec<Value>) -> Strin
 }
 
 fn owner_answer() -> String {
-    let open = json!({"number": 40, "url": "https://github.com/example-owner/web/pull/40", "isDraft": false,
+    let open = json!({"number": 40, "title": "Open PR 40", "createdAt": "2026-12-15T00:00:00Z", "url": "https://github.com/example-owner/web/pull/40", "isDraft": false,
         "repository": {"nameWithOwner": "example-owner/web"}, "labels": labels(&["REVIEWED"]),
         "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}});
     let merged = json!({"number": 50, "url": "https://github.com/example-owner/web/pull/50",

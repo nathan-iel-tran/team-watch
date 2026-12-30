@@ -48,7 +48,8 @@ fn open_pr(repo: &str, number: u64, labels: &[&str], ci: Option<&str>) -> BoardP
         |s| json!([{"commit": {"statusCheckRollup": {"state": s}}}]),
     );
     serde_json::from_value(json!({
-        "number": number, "url": pr_url(repo, number), "isDraft": false,
+        "number": number, "title": format!("pr {number}"), "createdAt": "2026-12-10T00:00:00Z",
+        "url": pr_url(repo, number), "isDraft": false,
         "repository": {"nameWithOwner": format!("{OWNER}/{repo}")},
         "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
         "commits": {"nodes": commits},
