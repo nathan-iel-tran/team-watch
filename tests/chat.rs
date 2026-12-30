@@ -519,7 +519,7 @@ fn a_path_outside_the_root_is_403() {
         c.outside.join("secret"),
         c.root.join("../"),
         c.root.join("app/../.."),
-        c.root.join("app/../../../etc"),
+        c.root.join("app/../../.."),
         PathBuf::from("/"),
         PathBuf::from("/tmp"),
         sibling_prefix.clone(),
