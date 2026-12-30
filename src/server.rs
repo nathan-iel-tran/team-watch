@@ -337,15 +337,16 @@ fn watch_for_hangup<W: Watched>(
 
 /// Runs `serve` on `stream` once `spawn` has started a watcher, which reads and discards what the
 /// client sends until it hangs up, reports a read that fails for any other reason, and then calls
-/// `hung_up`. A watcher that cannot start is the error, and `serve` does not run.
-/// A socket that refuses its timeout because the peer already reset it reports the reset.
-pub fn serve_watched<W: Watched, E: From<io::Error>>(
+/// `hung_up`. A watcher that cannot start is the error, as `unwatched` puts it, and `serve` does
+/// not run. A socket that refuses its timeout because the peer already reset it reports the reset.
+pub fn serve_watched<W: Watched, E>(
     stream: &mut W,
     spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
     hung_up: impl FnOnce() + Send + 'static,
+    unwatched: impl FnOnce(io::Error) -> E,
     serve: impl FnOnce(&mut W) -> Result<(), E>,
 ) -> Result<(), E> {
-    watch_for_hangup(stream, spawn, hung_up)?;
+    watch_for_hangup(stream, spawn, hung_up).map_err(unwatched)?;
     serve(stream)
 }
 
@@ -898,7 +899,7 @@ impl Context {
                 drop(watching);
             }
         };
-        let outcome = serve_watched(&mut stream, on_a_thread, hung_up, |stream| {
+        let outcome = serve_watched(&mut stream, on_a_thread, hung_up, Gone::Client, |stream| {
             self.stream_events(stream, resume, chat_ok, &gone)
         });
         match outcome {
@@ -963,13 +964,6 @@ enum Gone {
     Client(io::Error),
     Model(String),
 }
-
-impl From<io::Error> for Gone {
-    fn from(error: io::Error) -> Self {
-        Self::Client(error)
-    }
-}
-
 fn aborted_while_queued(error: &io::Error) -> bool {
     use io::ErrorKind::{ConnectionAborted, ConnectionReset};
     matches!(error.kind(), ConnectionAborted | ConnectionReset)

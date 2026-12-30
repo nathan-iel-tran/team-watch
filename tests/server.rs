@@ -1482,7 +1482,12 @@ fn never_served<W>(_: &mut W) -> io::Result<()> {
 
 fn watch_refusing(pending: fn() -> io::Result<Option<io::Error>>) -> io::Error {
     let mut refusing = Refusing { pending };
-    server::serve_watched(&mut refusing, never_spawned, || {}, never_served).unwrap_err()
+    unwatched(&mut refusing)
+}
+
+fn unwatched<W: server::Watched>(stream: &mut W) -> io::Error {
+    let as_it_is = std::convert::identity;
+    server::serve_watched(stream, never_spawned, || {}, as_it_is, never_served).unwrap_err()
 }
 
 #[test]
@@ -1530,7 +1535,7 @@ impl server::Watched for Single {
 
 #[test]
 fn a_watch_with_no_second_handle_reports_why() {
-    let error = server::serve_watched(&mut Single, never_spawned, || {}, never_served).unwrap_err();
+    let error = unwatched(&mut Single);
     assert_eq!(error.to_string(), "no descriptors left");
     assert!(!server::client_left(&error), "{error}");
 }
@@ -1588,6 +1593,7 @@ fn watch_scripted(
             &mut script,
             spawn,
             move || hung_up.store(true, Ordering::SeqCst),
+            |why| io::Error::other(format!("not watched: {why}")),
             |_| {
                 served = true;
                 Err(io::Error::other("the stream's own ending"))
@@ -1621,7 +1627,10 @@ fn at_once(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
 #[test]
 fn a_watch_with_no_thread_reports_why_and_never_says_the_client_hung_up() {
     let watch = watch_scripted(vec![Ok(0)], |_| Err(io::Error::other("no threads left")));
-    assert_eq!(watch.ended.unwrap_err().to_string(), "no threads left");
+    assert_eq!(
+        watch.ended.unwrap_err().to_string(),
+        "not watched: no threads left"
+    );
     assert!(!watch.served);
     assert!(!watch.hung_up);
     assert_eq!(watch.reads_left, 1);
