@@ -367,6 +367,105 @@ describe("chat panel", () => {
       await context.close();
     }));
 
+  it("says the directory list failed, keeps the picker empty and tries again on the next open", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await context.route("**/chat/dirs", (route) => route.fulfill({ status: 500, body: "" }));
+      await p.click("#chat-button");
+      await p.waitForSelector(".chat-line.error");
+      assert.match(await p.textContent(".chat-line.error"), /^Could not list directories: 500 Internal Server Error$/);
+      assert.equal(await p.$$eval("#chat-dir option", (n) => n.length), 0);
+      await context.unroute("**/chat/dirs");
+      await p.click(".chat-close");
+      await p.click("#chat-button");
+      await p.waitForFunction(() => document.querySelectorAll("#chat-dir option").length > 2);
+      assert.equal(await p.$$eval(".chat-line.error", (n) => n.length), 1);
+      await context.close();
+    }));
+
+  it("says so when the directory list was cut off", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      const listing = { root: server.root, dirs: ["app"], truncated: true };
+      await context.route("**/chat/dirs", (route) => route.fulfill({ status: 200, json: listing }));
+      await p.click("#chat-button");
+      await p.waitForSelector(".chat-line.note");
+      assert.equal(await p.textContent(".chat-line.note"), "The directory list was cut off at 500 names.");
+      await context.close();
+    }));
+
+  it("says the stop failed, lets the reader try again and ends the turn when it works", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      await context.route("**/chat/stop", (route) => route.fulfill({ status: 404, body: "no such turn\n" }));
+      await p.click(".chat-stop");
+      await p.waitForSelector(".chat-line.error");
+      assert.equal(await p.textContent(".chat-line.error"), "Could not stop: 404 no such turn");
+      assert.equal(await p.textContent(".chat-status"), "turn running");
+      assert.equal(await p.isEnabled(".chat-stop"), true);
+      assert.equal(await p.isDisabled(".chat-send"), true);
+      await context.unroute("**/chat/stop");
+      await p.click(".chat-stop");
+      await exits(p, 1);
+      await idle(p);
+      assert.equal(await p.$$eval(".chat-line.error", (n) => n.length), 1);
+      await context.close();
+    }));
+
+  it("says a failed turn failed even when it gave no reason", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "failed please");
+      await exits(p, 1);
+      assert.deepEqual(await texts(p, ".chat-line.error"), ["The turn failed."]);
+      await context.close();
+    }));
+
+  it("names a tool result it never saw the call for and shows an empty one as empty", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "orphan result");
+      await exits(p, 1);
+      assert.equal(await p.textContent(".chat-tool.result summary .chat-tool-name"), "tool result");
+      assert.equal(await p.textContent(".chat-tool.result summary .chat-tool-sum"), "(empty)");
+      await context.close();
+    }));
+
+  it("shows a frame it cannot read, an event it does not know and an exit with no code", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      const turn = await p.evaluate(
+        () =>
+          new Promise((done) => {
+            const source = new EventSource("/events");
+            source.addEventListener("chat", (m) => (source.close(), done(JSON.parse(m.data).turn)));
+          }),
+      );
+      await p.evaluate((id) => {
+        const fake = new EventTarget();
+        document.dispatchEvent(new CustomEvent("team-watch:stream", { detail: fake }));
+        const frame = (seq, data) => fake.dispatchEvent(Object.assign(new Event("chat"), { data, lastEventId: String(seq) }));
+        frame(900001, "{not json");
+        frame(900002, JSON.stringify({ type: "bogus", turn: id }));
+        frame(900003, JSON.stringify({ type: "exit", turn: id, code: null, signal: null, stderr: "" }));
+      }, turn);
+      const errors = await texts(p, ".chat-line.error");
+      assert.equal(errors.length, 2);
+      assert.match(errors[0], /^A chat event could not be read: /);
+      assert.equal(errors[1], "Unrecognised chat event: bogus");
+      assert.match(await p.textContent(".chat-line.exit"), /Turn .* ended: exit \?/);
+      assert.equal(await p.textContent(".chat-status"), "");
+      await context.close();
+    }));
+
   it("fits 390 px with the pane open and leaves the board and footer reachable", () =>
     withServer({}, async (server) => {
       const { page: p, context } = await page(server, { width: 390, height: 844 });

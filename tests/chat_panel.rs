@@ -1,6 +1,7 @@
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 
-use crate::chat::{chatty, refused, Chatty, TOKEN};
+use crate::chat::{chatty, chatty_with, refused, Chatty, TOKEN};
 use crate::chat_runner::{start, Events};
 use crate::server::{config, get, raw, start_with, Reply};
 
@@ -30,6 +31,56 @@ fn dirs_lists_the_roots_subdirectories_sorted_without_files_or_dot_names() {
     assert_eq!(body["root"], c.root.to_str().unwrap());
     assert_eq!(body["dirs"], serde_json::json!(["alias", "app", "web"]));
     assert_eq!(body["truncated"], false);
+}
+
+#[test]
+fn dirs_is_a_500_that_names_the_root_when_the_root_cannot_be_read() {
+    let c = chatty();
+    fs::remove_dir_all(&c.root).unwrap();
+    let reply = listed(&c);
+    refused(&reply, 500, "root gone");
+    assert!(
+        reply.body.contains("reading the chat root")
+            && reply.body.contains(c.root.to_str().unwrap()),
+        "{}",
+        reply.body
+    );
+}
+
+#[test]
+fn dirs_leaves_out_a_directory_whose_name_is_not_utf8() {
+    let c = chatty();
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9");
+    fs::create_dir(c.root.join(odd)).unwrap();
+    let reply = listed(&c);
+    refused(&reply, 200, "dirs");
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(body["dirs"], serde_json::json!(["app"]));
+}
+
+#[test]
+fn dirs_is_a_500_when_the_root_path_is_not_utf8() {
+    let parent = tempfile::tempdir().unwrap();
+    let odd = parent
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join(std::ffi::OsStr::from_bytes(b"root\xe9"));
+    fs::create_dir(&odd).unwrap();
+    let wanted = odd.clone();
+    let c = chatty_with(move |config| {
+        config.chat = Some(team_watch::chat::Chat {
+            token: TOKEN.to_string(),
+            root: wanted,
+        });
+    });
+    let reply = listed(&c);
+    refused(&reply, 500, "root not utf-8");
+    assert!(
+        reply.body.contains("listing the chat root"),
+        "{}",
+        reply.body
+    );
 }
 
 #[test]
