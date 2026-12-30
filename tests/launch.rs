@@ -50,6 +50,8 @@ mod page {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
+    use team_watch::launch::Opener;
+
     use super::{plan_with, URL};
 
     const LINK: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -146,22 +148,57 @@ mod page {
     }
 
     #[test]
-    fn a_second_exit_removal_is_refused_and_its_directory_is_removed_now() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let gone = second.path().join("gone");
-        team_watch::launch::remove_at_exit(first.path()).unwrap();
-        let refused = team_watch::launch::remove_at_exit(second.path()).unwrap_err();
+    fn an_opener_with_no_arguments_gets_the_page_as_its_only_one() {
+        let runtime = tempfile::tempdir().unwrap();
+        let env = [("XDG_RUNTIME_DIR", runtime.path().to_str().unwrap())];
+        let mut plan = plan_with(&env, false);
+        plan.open = Some(Opener {
+            program: "my-browser".to_string(),
+            args: Vec::new(),
+        });
+        assert!(plan.chat_link(LINK).failure.is_none());
+        let page = plan.page_dir().unwrap().join("open.html");
+        assert_eq!(plan.open.unwrap().args, [page.to_str().unwrap()]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_file_that_cannot_be_made_drops_the_opener_and_names_the_directory() {
+        const DIR_NAME: usize = "/team-watch-".len() + 64;
+        let base = tempfile::tempdir().unwrap();
+        let mut runtime = base.path().to_path_buf();
+        let wanted = libc::PATH_MAX as usize - DIR_NAME - "/open".len();
+        let mut left = wanted - runtime.as_os_str().len();
+        while left > 0 {
+            let name = if left >= 202 { 100 } else { left - 1 };
+            runtime.push("d".repeat(name));
+            left -= name + 1;
+        }
+        fs::create_dir_all(&runtime).unwrap();
+        let env = [
+            ("BROWSER", "my-browser"),
+            ("XDG_RUNTIME_DIR", runtime.to_str().unwrap()),
+        ];
+        let mut plan = plan_with(&env, false);
+        let chat = plan.chat_link(LINK);
+        let failure = chat.failure.unwrap().to_string();
+        let made: Vec<PathBuf> = fs::read_dir(&runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(made.len(), 1, "{made:?}");
+        assert_eq!(mode(&made[0]), 0o700);
+        assert_eq!(fs::read_dir(&made[0]).unwrap().count(), 0);
         assert!(
-            refused.to_string().contains("already registered"),
-            "{refused}"
+            failure.starts_with(&format!("cannot write a page into {}: ", made[0].display())),
+            "{failure}"
         );
-        assert!(!second.path().exists());
-        let missing = team_watch::launch::remove_at_exit(&gone).unwrap_err();
-        let text = missing.to_string();
-        assert!(
-            text.contains("already registered") && text.contains("stays"),
-            "{text}"
+        assert!(!failure.contains(LINK), "{failure}");
+        assert!(plan.open.is_none());
+        assert!(plan.page_dir().is_none());
+        assert_eq!(
+            chat.line,
+            format!("chat link (works once): {URL}/?chat={LINK}")
         );
     }
 
@@ -186,7 +223,10 @@ mod page {
         let mut plan = plan_with(&env, false);
         let chat = plan.chat_link(LINK);
         let failure = chat.failure.unwrap().to_string();
-        assert!(failure.contains("missing"), "{failure}");
+        assert!(
+            failure.starts_with(&format!("cannot create {}/team-watch-", missing.display())),
+            "{failure}"
+        );
         assert!(!failure.contains(LINK), "{failure}");
         assert!(plan.open.is_none());
         assert!(plan.page_dir().is_none());

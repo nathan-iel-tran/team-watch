@@ -31,6 +31,9 @@ impl Plan {
     /// Returns the line that prints the one-use chat link. The opener, if any, is pointed at a
     /// private HTML page that redirects to the link, so the link is in no process's arguments;
     /// when the page cannot be written the opener is dropped and the reason is in `failure`.
+    /// The page's directory is removed when the process ends, by a normal return from `main` or
+    /// by `std::process::exit`, which the signal exits use; a signal handler that is to cover
+    /// the page must be installed before this is called.
     pub fn chat_link(&mut self, link: &str) -> ChatLink {
         let linked = format!("{}/?chat={link}", self.url);
         let line = format!("chat link (works once): {linked}");
@@ -38,9 +41,8 @@ impl Plan {
         if let Some(opener) = self.open.as_mut() {
             match write_page(&self.scratch, &linked) {
                 Ok((dir, file)) => {
-                    if let Some(arg) = opener.args.last_mut() {
-                        *arg = file.to_string_lossy().into_owned();
-                    }
+                    opener.args.pop();
+                    opener.args.push(file.to_string_lossy().into_owned());
                     self.page_dir = Some(dir);
                 }
                 Err(e) => {
@@ -60,38 +62,31 @@ impl Plan {
 
 #[cfg(unix)]
 fn write_page(scratch: &Path, linked: &str) -> io::Result<(PathBuf, PathBuf)> {
-    use std::fs::{self, DirBuilder, OpenOptions};
+    use std::fs::{DirBuilder, OpenOptions};
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
     let token = crate::chat::random_token().map_err(io::Error::other)?;
     let dir = std::path::absolute(scratch.join(format!("team-watch-{token}")))?;
-    let made = |what: &str, e: io::Error| {
+    let named = |what: &str, e: io::Error| {
         io::Error::new(e.kind(), format!("{what} {}: {e}", dir.display()))
     };
+    remove_at_exit(&dir)?;
     DirBuilder::new()
         .mode(0o700)
         .create(&dir)
-        .map_err(|e| made("cannot create", e))?;
+        .map_err(|e| named("cannot create", e))?;
     let file = dir.join("open.html");
     let page = format!(
         "<!doctype html>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"0;url={linked}\">\n<title>team-watch</title>\n"
     );
-    let written = OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&file)
-        .and_then(|mut handle| handle.write_all(page.as_bytes()));
-    if let Err(e) = written {
-        return Err(match fs::remove_dir_all(&dir) {
-            Ok(()) => made("cannot write into", e),
-            Err(cleanup) => made(
-                &format!("cannot write into (and could not remove it: {cleanup})"),
-                e,
-            ),
-        });
-    }
+        .and_then(|mut handle| handle.write_all(page.as_bytes()))
+        .map_err(|e| named("cannot write a page into", e))?;
     Ok((dir, file))
 }
 
@@ -103,38 +98,33 @@ fn write_page(_scratch: &Path, _linked: &str) -> io::Result<(PathBuf, PathBuf)> 
     ))
 }
 
-/// Removes `dir` and what is in it when the process ends, by a normal return from `main` or by
-/// `std::process::exit`, which the signal exits use. Call it once.
 #[cfg(unix)]
-pub fn remove_at_exit(dir: &Path) -> io::Result<()> {
-    use std::sync::OnceLock;
+fn remove_at_exit(dir: &Path) -> io::Result<()> {
+    use std::sync::{Mutex, OnceLock, PoisonError};
 
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static REGISTERED: OnceLock<bool> = OnceLock::new();
 
     extern "C" fn remove() {
-        let Some(dir) = DIR.get() else { return };
-        match std::fs::remove_dir_all(dir) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                eprintln!("team-watch: cannot remove {}: {e}", dir.display());
+        for dir in DIRS.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            match std::fs::remove_dir_all(dir) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    eprintln!("team-watch: cannot remove {}: {e}", dir.display());
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
-    let registered = DIR
-        .set(dir.to_path_buf())
-        .map_err(|_| io::Error::other("an exit removal is already registered"))
-        .and_then(|()| {
-            if unsafe { libc::atexit(remove) } == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        });
-    registered.map_err(|e| match std::fs::remove_dir_all(dir) {
-        Ok(()) => e,
-        Err(cleanup) => io::Error::other(format!("{e}; and {} stays: {cleanup}", dir.display())),
-    })
+    if !*REGISTERED.get_or_init(|| unsafe { libc::atexit(remove) } == 0) {
+        return Err(io::Error::other(
+            "cannot arrange for the opener page to be removed at exit",
+        ));
+    }
+    DIRS.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(dir.to_path_buf());
+    Ok(())
 }
 
 fn scratch_dir(var: &impl Fn(&str) -> Option<String>) -> PathBuf {
@@ -143,13 +133,7 @@ fn scratch_dir(var: &impl Fn(&str) -> Option<String>) -> PathBuf {
         .chain(var("TMPDIR"))
         .map(PathBuf::from)
         .find(|path| path.is_absolute())
-        .unwrap_or_else(|| {
-            if cfg!(unix) {
-                PathBuf::from("/tmp")
-            } else {
-                std::env::temp_dir()
-            }
-        })
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
 fn platform_opener(url: &str) -> Opener {

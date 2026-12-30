@@ -26,15 +26,19 @@ With `--chat`, team-watch SHALL generate at start two independent values of 256 
 ## ADDED Requirements
 
 ### Requirement: Chat opener page
-With `--chat`, when a browser opener is to run, team-watch SHALL write, before it starts the opener, a directory named `team-watch-<64 lower-case hex digits from the operating system's random source>` created with mode 0700 and in it a file `open.html` created with mode 0600, both with those modes from the start and never widened. The directory SHALL be under `$XDG_RUNTIME_DIR` when that is set to an absolute path, else under the temp directory (`$TMPDIR`, else `/tmp`). The file SHALL be an HTML document whose only active content is `<meta http-equiv="refresh" content="0;url=<link URL>">`, with no script. The opener's arguments SHALL be what they are without `--chat` with the absolute path of that file where the URL was. The terminal line `chat link (works once): <link URL>` SHALL still be printed. The directory and file SHALL be removed when team-watch exits normally and when it exits on SIGINT, SIGTERM, SIGHUP or SIGQUIT. When the directory or file cannot be made, team-watch SHALL print one line on standard error naming the failure, SHALL run no opener, SHALL NOT pass the link in any form to one, and SHALL keep serving. Without `--chat`, and with `--chat` when no opener is to run (`--no-open`, or SSH with no `DISPLAY` and no `BROWSER`), no file SHALL be written and the opener's arguments SHALL be unchanged.
+With `--chat`, when a browser opener is to run, team-watch SHALL write, before it starts the opener, a directory named `team-watch-<64 lower-case hex digits from the operating system's random source>` created with mode 0700 and in it a file `open.html` created with mode 0600, both with those modes from the start and never widened. The directory SHALL be under `$XDG_RUNTIME_DIR` when that is set to an absolute path, else under the temp directory (`$TMPDIR`, else `/tmp`). The file SHALL be an HTML document whose only active content is `<meta http-equiv="refresh" content="0;url=<link URL>">`, with no script. The opener's arguments SHALL be what they are without `--chat` with the absolute path of that file where the URL was. The terminal line `chat link (works once): <link URL>` SHALL still be printed. The directory and file SHALL be removed when team-watch exits normally and when it exits on SIGINT, SIGTERM, SIGHUP or SIGQUIT; the handler for those signals SHALL be installed, and the removal arranged, before the directory is made. A removal that fails SHALL be reported on one line on standard error naming the directory and not the link. When the directory or file cannot be made, team-watch SHALL print one line on standard error naming the failure, SHALL run no opener, SHALL NOT pass the link in any form to one, and SHALL keep serving. Without `--chat`, and with `--chat` when no opener is to run (`--no-open`, or SSH with no `DISPLAY` and no `BROWSER`), no file SHALL be written and the opener's arguments SHALL be unchanged.
 
 #### Scenario: Opener argument
 - **WHEN** team-watch starts with `--chat` and `BROWSER` names a program
 - **THEN** the program's one argument is the absolute path of a file named `open.html` with mode 0600 in a directory with mode 0700, and the file's body redirects to the printed link
 
 #### Scenario: Removed at exit
-- **WHEN** team-watch is stopped by SIGTERM, or its server ends normally
+- **WHEN** team-watch is stopped by SIGTERM, or returns from `main`
 - **THEN** the directory and the file no longer exist
+
+#### Scenario: Removal fails
+- **WHEN** the directory cannot be removed at exit
+- **THEN** one line on standard error names the directory and does not hold the link
 
 #### Scenario: Plain launch unchanged
 - **WHEN** team-watch starts without `--chat`

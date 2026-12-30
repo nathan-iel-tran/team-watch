@@ -166,6 +166,11 @@ fn serve(cli: &Cli, chat: Option<(Chat, Duration)>) -> Result<bool, String> {
         config.turn_timeout = timeout;
     }
     let server = Server::start(listener, &shared, config)?;
+    #[cfg(unix)]
+    if root_line.is_some() {
+        team_watch::turns::exit_on_signal(server.turns())
+            .map_err(|e| format!("installing the signal handler: {e}"))?;
+    }
     let mut plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
     let link_line = link.map(|link| {
         let chat = plan.chat_link(&link);
@@ -176,16 +181,6 @@ fn serve(cli: &Cli, chat: Option<(Chat, Duration)>) -> Result<bool, String> {
         }
         chat.line
     });
-    #[cfg(unix)]
-    if let Some(dir) = plan.page_dir() {
-        launch::remove_at_exit(dir)
-            .map_err(|e| format!("removing the opener page at exit: {e}"))?;
-    }
-    #[cfg(unix)]
-    if root_line.is_some() {
-        team_watch::turns::exit_on_signal(server.turns())
-            .map_err(|e| format!("installing the signal handler: {e}"))?;
-    }
     let mut stdout = std::io::stdout().lock();
     for line in plan
         .lines

@@ -1028,14 +1028,91 @@ fn the_chat_opener_gets_a_private_redirect_page_and_never_the_link() {
     let cmdline = fs::read_to_string(sandbox.bin.path().join("cmdline")).unwrap();
     assert!(!cmdline.contains(&link), "{cmdline}");
     assert!(cookie_for(port, &link).starts_with("team_watch_chat_"));
+    assert_eq!(exit_code_after_sigterm(&mut child), Some(143));
+    assert!(!dir.exists(), "{dir:?} is still there");
+    assert_eq!(fs::read_dir(runtime.path()).unwrap().count(), 0);
+}
+
+fn exit_code_after_sigterm(child: &mut Killed) -> Option<i32> {
     assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) }, 0);
     let mut status = None;
     within("team-watch exiting", || {
         status = child.0.try_wait().unwrap();
         status.is_some()
     });
-    assert_eq!(status.unwrap().code(), Some(143));
-    assert!(!dir.exists(), "{dir:?} is still there");
+    status.unwrap().code()
+}
+
+#[test]
+fn a_page_directory_that_cannot_be_removed_at_exit_is_reported_without_the_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let opened = sandbox.bin.path().join("opened");
+    let browser = sandbox.bin.path().join("fake-browser");
+    fake(
+        sandbox.bin.path(),
+        "fake-browser",
+        &format!("echo \"$1\" > '{}'", opened.display()),
+    );
+    let (mut child, _, link_line) =
+        chat_with_opener(&sandbox, runtime.path(), &browser, root.path());
+    let link = link_token(&link_line);
+    within("the opener running", || {
+        fs::read_to_string(&opened).is_ok_and(|text| text.ends_with('\n'))
+    });
+    let page = std::path::PathBuf::from(fs::read_to_string(&opened).unwrap().trim());
+    let dir = page.parent().unwrap();
+    assert!(page.exists());
+    fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let code = exit_code_after_sigterm(&mut child);
+    fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(code, Some(143));
+    let mut stderr = child.0.stderr.take().unwrap();
+    let report = within_30_s("the program's stderr to end", move || {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).map(|_| text)
+    })
+    .unwrap();
+    assert!(
+        report.contains(&format!("team-watch: cannot remove {}: ", dir.display())),
+        "{report}"
+    );
+    assert!(!report.contains(&link), "{report}");
+    assert!(dir.exists());
+    assert!(!page.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_fails_after_the_page_is_written_returns_from_main_and_leaves_no_page() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let marker = sandbox.bin.path().join("ran");
+    fake(
+        sandbox.bin.path(),
+        "fake-browser",
+        &format!("touch '{}'", marker.display()),
+    );
+    let mut command = team_watch(&sandbox, &["--port", "0", "--chat"]);
+    command
+        .env("TEAM_WATCH_CHAT_ROOT", root.path())
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("DISPLAY", ":0")
+        .env("BROWSER", sandbox.bin.path().join("fake-browser"))
+        .stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        );
+    let output = within_30_s("team-watch exiting", move || command.output()).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("team-watch: stdout: "), "{stderr}");
+    assert!(!marker.exists());
     assert_eq!(fs::read_dir(runtime.path()).unwrap().count(), 0);
 }
 
@@ -1055,10 +1132,17 @@ fn a_chat_page_that_cannot_be_written_is_reported_and_no_opener_runs() {
     let (mut child, port, link_line) = chat_with_opener(&sandbox, &missing, &browser, root.path());
     let link = link_token(&link_line);
     let report = next_line(child.0.stderr.take().unwrap());
-    assert!(report.starts_with("team-watch: "), "{report}");
-    assert!(report.contains("missing"), "{report}");
+    assert!(
+        report.starts_with(&format!(
+            "team-watch: no browser opened, the chat link stays on the terminal: cannot create {}/team-watch-",
+            missing.display()
+        )),
+        "{report}"
+    );
     assert!(!report.contains(&link), "{report}");
     assert!(model(port).starts_with("HTTP/1.1 200"));
     assert!(!marker.exists());
     assert!(cookie_for(port, &link).starts_with("team_watch_chat_"));
+    assert_eq!(exit_code_after_sigterm(&mut child), Some(143));
+    assert!(!missing.exists());
 }
