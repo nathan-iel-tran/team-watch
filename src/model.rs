@@ -36,6 +36,7 @@ pub struct Model {
     pub sources: SourceStates,
     pub repos: Vec<RepoInfo>,
     pub stations: Stations,
+    pub prs: OpenPrs,
     pub today: Today,
     pub needs_you_first: Option<NeedsFirst>,
     pub up_next: UpNext,
@@ -170,6 +171,32 @@ pub struct Stations {
     pub needs_you: Station,
     pub librarian: Report,
     pub miner: Report,
+}
+
+/// Every open, non-draft PR of an in-scope repo, ready to merge first.
+#[derive(Debug, Serialize)]
+pub struct OpenPrs {
+    pub state: State,
+    pub error: Option<String>,
+    /// In-scope draft PRs the live data left out of `jobs`.
+    pub drafts: usize,
+    pub jobs: Vec<OpenPr>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpenPr {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub created: Option<String>,
+    pub ci: &'static str,
+    pub reviewed: Option<bool>,
+    pub needs_human: bool,
+    /// What the PR waits on: `ready`, `review`, `red`, `running` or `none`.
+    pub wait: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_since: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -406,6 +433,113 @@ fn ci_state(pr: &BoardPr) -> &'static str {
         Some("PENDING" | "EXPECTED") => "pending",
         Some(_) => "unknown",
     }
+}
+
+const WAITS: [&str; 5] = ["ready", "review", "red", "running", "none"];
+
+fn wait_of(ci: &str, reviewed: bool) -> &'static str {
+    match (ci, reviewed) {
+        ("success", true) => "ready",
+        ("success", false) => "review",
+        ("failure", _) => "red",
+        ("pending", _) => "running",
+        _ => "none",
+    }
+}
+
+type PrKey = (usize, bool, Option<Timestamp>, String, u64);
+
+fn pr_key(pr: &OpenPr) -> PrKey {
+    let created = pr.created.as_deref().and_then(|c| c.parse().ok());
+    let rank = WAITS
+        .iter()
+        .position(|w| *w == pr.wait)
+        .unwrap_or(WAITS.len());
+    (
+        rank,
+        created.is_none(),
+        created,
+        pr.repo.to_lowercase(),
+        pr.number,
+    )
+}
+
+fn open_prs(
+    view: &View,
+    scope_repos: Option<&BTreeSet<String>>,
+    gap: &Option<String>,
+    warnings: &mut Vec<String>,
+) -> OpenPrs {
+    let mut drafts = 0;
+    let mut jobs = Vec::new();
+    let listed = scope_repos.into_iter().flat_map(|scope| {
+        view.open
+            .values()
+            .filter(|pr| scope.contains(&pr.repo.to_lowercase()))
+    });
+    for pr in listed {
+        if pr.is_draft {
+            drafts += 1;
+            continue;
+        }
+        let ci = ci_state(pr);
+        let has = |label: &str| pr.labels.iter().any(|l| l == label);
+        let reviewed = has("REVIEWED");
+        let created = stamp(
+            Some(&pr.created_at),
+            &format!("{}/pull/{} created", pr.repo, pr.number),
+            warnings,
+        );
+        jobs.push(OpenPr {
+            repo: pr.repo.clone(),
+            number: pr.number,
+            title: pr.title.clone(),
+            url: pr.url.clone(),
+            created: created.map(iso),
+            ci,
+            reviewed: Some(reviewed),
+            needs_human: has("needs-human"),
+            wait: wait_of(ci, reviewed),
+            stale_since: None,
+        });
+    }
+    jobs.sort_by_cached_key(pr_key);
+    OpenPrs {
+        state: if gap.is_some() {
+            State::Unknown
+        } else {
+            State::Ok
+        },
+        error: gap.clone(),
+        drafts,
+        jobs,
+    }
+}
+
+fn keep_stale_prs(
+    prs: &mut OpenPrs,
+    last: Vec<OpenPr>,
+    fetched: &BTreeMap<String, Timestamp>,
+    github_at: Option<&str>,
+) {
+    if prs.state == State::Ok {
+        return;
+    }
+    let held: BTreeSet<String> = prs.jobs.iter().map(|p| p.url.to_lowercase()).collect();
+    for mut pr in last {
+        if held.contains(&pr.url.to_lowercase()) {
+            continue;
+        }
+        pr.stale_since = fetched
+            .get(&owner_of(&pr.repo))
+            .map(|at| iso(*at))
+            .or_else(|| github_at.map(String::from));
+        pr.ci = "unknown";
+        pr.reviewed = None;
+        pr.wait = "none";
+        prs.jobs.push(pr);
+    }
+    prs.jobs.sort_by_cached_key(pr_key);
 }
 
 fn ended_today(r: &Record, clock: &Clock, warnings: &mut Vec<String>) -> bool {
@@ -708,7 +842,8 @@ fn colours(scope: Option<&crate::sources::Scope>) -> Vec<RepoInfo> {
 pub fn build(src: &Sources, clock: &Clock) -> Model {
     let mut model = build_pass(src, clock, false);
     let stale = model.stations.intake.state == State::Unknown
-        || model.stations.needs_you.state == State::Unknown;
+        || model.stations.needs_you.state == State::Unknown
+        || model.prs.state == State::Unknown;
     if !stale {
         return model;
     }
@@ -722,6 +857,13 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         .filter_map(|(owner, board)| Some((owner.to_lowercase(), board.at?)))
         .collect();
     let held: BTreeSet<(String, u64)> = held_jobs(&model.stations);
+    let github_at = model.header.github_at.clone();
+    keep_stale_prs(
+        &mut model.prs,
+        last.prs.jobs,
+        &fetched,
+        github_at.as_deref(),
+    );
     let Stations {
         intake, needs_you, ..
     } = last.stations;
@@ -1019,6 +1161,8 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
         }),
     };
 
+    let prs = open_prs(&view, scope_repos.as_ref(), &gap, &mut warnings);
+
     let (next_tick, next_tick_reason, next_tick_cause) =
         match src.next_tick.good().map(|t| &t.dispatch) {
             Ok(Tick::At(at)) => (Some(iso(*at)), None, None),
@@ -1123,6 +1267,7 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
             librarian: report(&src.librarian, clock),
             miner: report(&src.miner, clock),
         },
+        prs,
         today,
         needs_you_first,
         up_next,
