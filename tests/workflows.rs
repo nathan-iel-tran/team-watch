@@ -355,6 +355,7 @@ fn the_coverage_job_uploads_one_pinned_lcov_report() {
     for expected in [
         "tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.154",
         "components: llvm-tools-preview",
+        "- run: mkdir coverage",
         "- run: cargo llvm-cov nextest --locked --lcov --output-path coverage/lcov.info",
         "name: coverage-rust",
         "path: coverage/lcov.info",
