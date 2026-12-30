@@ -15,5 +15,8 @@ Both are removed from an `atexit` handler registered once the directory exists. 
 ### Failure
 If the directory or file cannot be made, the opener is dropped from the plan, the reason goes to stderr and the server keeps running, like a failing opener. The link is never passed as an argument as a fallback. The printed link line is unchanged, so the owner can paste it.
 
+### Known limit: confined browsers
+A snap-confined browser (Ubuntu's default Firefox and Chromium) has a private `/tmp` and may read only `/run/user/<uid>/snap.<name>/` under `$XDG_RUNTIME_DIR`, so it can be refused the page. The owner then pastes the printed link. This is the same limit Jupyter's redirect file has; a location every snap can read would be under the home directory, which this change does not use because the page holds a live link. Not measured on a snap host here.
+
 ### Not verified here
 Linux with a fake `BROWSER` and a fake `xdg-open` is measured. A real browser following the refresh, `wslview` and macOS `open` with a path were not run: they are documented to take a file path and open it with the default HTML handler, and the redirect is the pattern Jupyter uses.

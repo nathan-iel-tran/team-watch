@@ -121,13 +121,20 @@ pub fn remove_at_exit(dir: &Path) -> io::Result<()> {
         }
     }
 
-    DIR.set(dir.to_path_buf())
-        .map_err(|_| io::Error::other("an exit removal is already registered"))?;
-    if unsafe { libc::atexit(remove) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    let registered = DIR
+        .set(dir.to_path_buf())
+        .map_err(|_| io::Error::other("an exit removal is already registered"))
+        .and_then(|()| {
+            if unsafe { libc::atexit(remove) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+    registered.map_err(|e| match std::fs::remove_dir_all(dir) {
+        Ok(()) => e,
+        Err(cleanup) => io::Error::other(format!("{e}; and {} stays: {cleanup}", dir.display())),
+    })
 }
 
 fn scratch_dir(var: &impl Fn(&str) -> Option<String>) -> PathBuf {
@@ -136,7 +143,13 @@ fn scratch_dir(var: &impl Fn(&str) -> Option<String>) -> PathBuf {
         .chain(var("TMPDIR"))
         .map(PathBuf::from)
         .find(|path| path.is_absolute())
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(|| {
+            if cfg!(unix) {
+                PathBuf::from("/tmp")
+            } else {
+                std::env::temp_dir()
+            }
+        })
 }
 
 fn platform_opener(url: &str) -> Opener {

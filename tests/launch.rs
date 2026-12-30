@@ -15,21 +15,8 @@ fn plan_with(vars: &[(&str, &str)], no_open: bool) -> Plan {
 const URL: &str = "http://127.0.0.1:7341";
 
 #[test]
-fn the_chat_link_is_printed_beside_the_plain_url_and_even_with_no_opener() {
-    let runtime = tempfile::tempdir().unwrap();
-    let dir = runtime.path().to_str().unwrap();
-    let mut plan = plan_with(
-        &[("BROWSER", "my-browser"), ("XDG_RUNTIME_DIR", dir)],
-        false,
-    );
-    let chat = plan.chat_link("abc");
-    assert!(chat.failure.is_none());
-    assert_eq!(
-        chat.line,
-        format!("chat link (works once): {URL}/?chat=abc")
-    );
-    assert_eq!(plan.lines, [format!("team-watch on {URL}")]);
-    let mut quiet = plan_with(&[("XDG_RUNTIME_DIR", dir)], true);
+fn the_chat_link_is_printed_even_with_no_opener_and_writes_nothing() {
+    let mut quiet = plan_with(&[], true);
     let chat = quiet.chat_link("abc");
     assert_eq!(
         chat.line,
@@ -38,6 +25,23 @@ fn the_chat_link_is_printed_beside_the_plain_url_and_even_with_no_opener() {
     assert!(chat.failure.is_none());
     assert!(quiet.open.is_none());
     assert!(quiet.page_dir().is_none());
+    assert_eq!(quiet.lines, [format!("team-watch on {URL}")]);
+}
+
+#[cfg(not(unix))]
+#[test]
+fn without_unix_the_opener_is_dropped_and_the_failure_says_unsupported() {
+    let mut plan = plan_with(&[("BROWSER", "my-browser")], false);
+    let chat = plan.chat_link("abc");
+    assert_eq!(
+        chat.failure.unwrap().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert!(plan.open.is_none());
+    assert_eq!(
+        chat.line,
+        format!("chat link (works once): {URL}/?chat=abc")
+    );
 }
 
 #[cfg(unix)]
@@ -139,6 +143,16 @@ mod page {
                 "{env:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_relative_tmpdir_is_ignored_for_tmp() {
+        let mut plan = plan_with(&[("TMPDIR", "relative/tmp")], false);
+        assert!(plan.chat_link(LINK).failure.is_none());
+        let dir = plan.page_dir().unwrap().to_path_buf();
+        let parent = dir.parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(parent, Path::new("/tmp"));
     }
 
     #[test]

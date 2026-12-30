@@ -974,6 +974,7 @@ fn chat_with_opener(
     (child, url_port(&first), third)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_chat_opener_gets_a_private_redirect_page_and_never_the_link() {
     use std::os::unix::fs::PermissionsExt;
