@@ -612,6 +612,42 @@ fn a_silent_client_that_is_still_there_keeps_its_slot() {
 }
 
 #[test]
+fn a_silent_client_outlives_the_head_deadline() {
+    let mut config = quiet_config();
+    config.head_deadline = Duration::from_millis(100);
+    let run = start_with(config);
+    let streams = open_streams(run.port, 1);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(run.server.open_streams(), 1);
+    drop(streams);
+}
+
+#[test]
+fn a_client_that_keeps_sending_keeps_its_slot() {
+    let run = start_with(quiet_config());
+    let mut streams = open_streams(run.port, 1);
+    streams[0]
+        .reader
+        .get_mut()
+        .write_all(b"extra bytes after the head")
+        .unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(run.server.open_streams(), 1);
+    run.shared.update(|_| {});
+    assert!(!streams[0].model().is_null());
+}
+
+#[test]
+fn a_reset_client_frees_its_slot() {
+    let run = start_with(quiet_config());
+    let events = open_streams(run.port, 1);
+    run.shared.update(|_| {});
+    thread::sleep(Duration::from_millis(200));
+    drop(events);
+    eventually("the slot is free", || run.server.open_streams() == 0);
+}
+
+#[test]
 fn stopping_does_not_wait_for_open_streams() {
     let mut config = config();
     config.stall = Duration::from_secs(3600);

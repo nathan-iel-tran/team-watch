@@ -855,7 +855,12 @@ impl Context {
                     Ok(0) => break,
                     Ok(_) => {}
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
+                    Err(e) => {
+                        if !client_left(&e) {
+                            eprintln!("team-watch: event stream ended: {e}");
+                        }
+                        break;
+                    }
                 }
             }
             gone.store(true, Ordering::SeqCst);
