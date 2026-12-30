@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,6 +38,7 @@ pub enum Signal {
     Chat,
     Timeout,
     Stopped,
+    Gone,
 }
 
 /// What a waiter learned when it woke.
@@ -126,14 +128,29 @@ impl Shared {
         (events, ring.last)
     }
 
+    /// Wakes every stream waiter so it re-reads its `gone` flag.
+    pub fn wake_streams(&self) {
+        drop(self.pulse());
+        self.changed.notify_all();
+    }
+
     /// Blocks until the board generation is past `seen`, a chat event is past `seen_chat`, the program is
-    /// stopping, or `timeout` passes.
-    pub fn wait_signal(&self, seen: u64, seen_chat: u64, timeout: Duration) -> Signal {
+    /// stopping, `gone` is set and a wake-up follows, or `timeout` passes.
+    pub fn wait_signal(
+        &self,
+        seen: u64,
+        seen_chat: u64,
+        timeout: Duration,
+        gone: &AtomicBool,
+    ) -> Signal {
         let deadline = Instant::now() + timeout;
         let mut pulse = self.pulse();
         loop {
             if pulse.stopped {
                 return Signal::Stopped;
+            }
+            if gone.load(Ordering::SeqCst) {
+                return Signal::Gone;
             }
             if pulse.generation > seen {
                 return Signal::Board(pulse.generation);

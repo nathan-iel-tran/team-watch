@@ -830,7 +830,12 @@ impl Context {
             .chat
             .as_ref()
             .is_some_and(|chat| chat.has_cookie(&request.cookies));
-        match self.stream_events(&mut stream, resume, chat_ok) {
+        let gone = Arc::new(AtomicBool::new(false));
+        let outcome = match self.watch_for_hangup(&stream, &gone) {
+            Ok(()) => self.stream_events(&mut stream, resume, chat_ok, &gone),
+            Err(e) => Err(Gone::Client(e)),
+        };
+        match outcome {
             Ok(()) => {}
             Err(Gone::Client(e)) if client_left(&e) => {}
             Err(Gone::Client(e)) => eprintln!("team-watch: event stream ended: {e}"),
@@ -839,11 +844,32 @@ impl Context {
         close(&stream);
     }
 
+    fn watch_for_hangup(&self, stream: &TcpStream, gone: &Arc<AtomicBool>) -> io::Result<()> {
+        let mut watched = stream.try_clone()?;
+        watched.set_read_timeout(None)?;
+        let (shared, gone) = (Arc::clone(&self.shared), Arc::clone(gone));
+        thread::Builder::new().spawn(move || {
+            let mut sink = [0u8; 512];
+            loop {
+                match watched.read(&mut sink) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            gone.store(true, Ordering::SeqCst);
+            shared.wake_streams();
+        })?;
+        Ok(())
+    }
+
     fn stream_events(
         &self,
         stream: &mut TcpStream,
         resume: Option<u64>,
         chat_ok: bool,
+        gone: &AtomicBool,
     ) -> Result<(), Gone> {
         let (shared, config) = (&self.shared, &self.config);
         let event = || {
@@ -859,8 +885,8 @@ impl Context {
         put(stream, &event()?)?;
         let mut sent = self.send_chat(stream, resume, chat_ok)?;
         loop {
-            match shared.wait_signal(seen, sent, config.heartbeat) {
-                Signal::Stopped => return Ok(()),
+            match shared.wait_signal(seen, sent, config.heartbeat, gone) {
+                Signal::Stopped | Signal::Gone => return Ok(()),
                 Signal::Timeout => put(stream, b": keep-alive\n\n")?,
                 Signal::Board(generation) => {
                     seen = generation;

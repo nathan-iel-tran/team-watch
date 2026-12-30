@@ -559,6 +559,58 @@ fn closed_streams_free_their_slots() {
     }
 }
 
+fn quiet_config() -> Config {
+    let mut config = config();
+    config.heartbeat = Duration::from_secs(3600);
+    config
+}
+
+#[test]
+fn a_closed_client_frees_its_slot_without_any_write() {
+    let run = start_with(quiet_config());
+    let streams = open_streams(run.port, 4);
+    assert_eq!(run.server.open_streams(), 4);
+    drop(streams);
+    eventually("every slot is free", || run.server.open_streams() == 0);
+}
+
+#[test]
+fn a_stream_opened_straight_after_four_closed_ones_is_served() {
+    let run = start_with(quiet_config());
+    drop(open_streams(run.port, 4));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = Events::open(run.port);
+        if events.head.status == 200 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "slots stayed held after close");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_half_closed_client_frees_its_slot() {
+    let run = start_with(quiet_config());
+    let streams = open_streams(run.port, 1);
+    streams[0]
+        .reader
+        .get_ref()
+        .shutdown(std::net::Shutdown::Write)
+        .unwrap();
+    eventually("the slot is free", || run.server.open_streams() == 0);
+}
+
+#[test]
+fn a_silent_client_that_is_still_there_keeps_its_slot() {
+    let run = start_with(quiet_config());
+    let mut streams = open_streams(run.port, 2);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(run.server.open_streams(), 2);
+    run.shared.update(|_| {});
+    assert!(!streams[0].model().is_null());
+}
+
 #[test]
 fn stopping_does_not_wait_for_open_streams() {
     let mut config = config();
