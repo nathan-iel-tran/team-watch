@@ -14,6 +14,15 @@ use crate::common::fake;
 use crate::server::{config, connect, raw, read_head, start_with, Reply, Running};
 
 pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(crate) const LINK: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+pub(crate) fn cookie_named(session: &str, value: &str) -> String {
+    format!("{}_{}={value}", chat::COOKIE, &session[..8])
+}
+
+pub(crate) fn cookie(value: &str) -> String {
+    cookie_named(TOKEN, value)
+}
 
 pub(crate) const STREAM: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -46,7 +55,7 @@ impl Chatty {
     pub(crate) fn idle(&self) {
         let turns = self.run.server.turns();
         for _ in 0..500 {
-            if turns.running() == 0 {
+            if turns.present() == 0 {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
@@ -68,10 +77,7 @@ pub(crate) fn chatty_with(tune: impl FnOnce(&mut team_watch::server::Config)) ->
     fs::create_dir(root.join("app")).unwrap();
     fs::create_dir(outside.join("secret")).unwrap();
     let mut config = config();
-    config.chat = Some(Chat {
-        token: TOKEN.to_string(),
-        root: root.clone(),
-    });
+    config.chat = Some(Chat::new(root.clone(), LINK.to_string(), TOKEN.to_string()));
     config.runner = Runner::new().with_path_prefix(bin.path()).unwrap();
     tune(&mut config);
     Chatty {
@@ -107,7 +113,7 @@ impl Req {
             headers: vec![
                 ("Host".into(), format!("127.0.0.1:{port}")),
                 ("Origin".into(), format!("http://127.0.0.1:{port}")),
-                ("X-Team-Watch-Token".into(), TOKEN.into()),
+                ("Cookie".into(), cookie(TOKEN)),
                 ("Content-Type".into(), "application/json".into()),
             ],
             body: body.to_string(),
@@ -292,31 +298,43 @@ fn a_bad_origin_is_403() {
 }
 
 #[test]
-fn a_bad_token_is_403() {
+fn a_bad_cookie_is_401() {
     let c = chatty();
     let good = body(&c.root.join("app"));
     let longer = format!("{TOKEN}0");
     let shouted = TOKEN.to_uppercase();
-    let bad = [&TOKEN[..63], &TOKEN[..32], "", "x", &longer, &shouted];
-    for token in bad {
+    let bad = [&TOKEN[..63], &TOKEN[..32], "", "x", &longer, &shouted, LINK];
+    for value in bad {
         let reply = Req::start(&c, &good)
-            .set("X-Team-Watch-Token", token)
+            .set("Cookie", &cookie(value))
             .send(c.run.port);
-        refused(&reply, 403, &format!("token {token:?}"));
+        refused(&reply, 401, &format!("cookie {value:?}"));
     }
-    let missing = Req::start(&c, &good)
-        .without("X-Team-Watch-Token")
+    let missing = Req::start(&c, &good).without("Cookie").send(c.run.port);
+    refused(&missing, 401, "no cookie");
+    let other_name = Req::start(&c, &good)
+        .set("Cookie", &format!("other={TOKEN}"))
         .send(c.run.port);
-    refused(&missing, 403, "no token");
+    refused(&other_name, 401, "another cookie name");
     let twice = Req::start(&c, &good)
+        .set("Cookie", &format!("{}; {}", cookie(TOKEN), cookie(TOKEN)))
+        .send(c.run.port);
+    refused(&twice, 401, "two cookies of the name");
+    let old_header = Req::start(&c, &good)
+        .without("Cookie")
         .with("X-Team-Watch-Token", TOKEN)
         .send(c.run.port);
-    refused(&twice, 403, "two tokens");
-    let wrong_case_name = Req::start(&c, &good)
-        .without("X-Team-Watch-Token")
-        .with("x-team-watch-token", TOKEN)
+    refused(&old_header, 401, "the old header is not read");
+    let among_others = Req::start(&c, &good)
+        .set("Cookie", &format!("a=b; {}; c=d", cookie(TOKEN)))
         .send(c.run.port);
-    refused(&wrong_case_name, 200, "header names are case-insensitive");
+    refused(&among_others, 200, "other cookies beside ours");
+    c.idle();
+    let split = Req::start(&c, &good)
+        .set("Cookie", "a=b")
+        .with("Cookie", &cookie(TOKEN))
+        .send(c.run.port);
+    refused(&split, 200, "cookie headers are joined");
 }
 
 #[test]
@@ -365,15 +383,15 @@ fn origin_is_checked_before_token_before_type_before_length() {
     let port = c.run.port;
     let worst = Req::start(&c, "x")
         .set("Origin", "null")
-        .set("X-Team-Watch-Token", "no")
+        .set("Cookie", "none")
         .set("Content-Type", "text/plain")
         .length("99999");
     refused(&worst.send(port), 403, "origin first");
     let worst = Req::start(&c, "x")
-        .set("X-Team-Watch-Token", "no")
+        .set("Cookie", "none")
         .set("Content-Type", "text/plain")
         .length("99999");
-    refused(&worst.send(port), 403, "token second");
+    refused(&worst.send(port), 401, "cookie second");
     let worst = Req::start(&c, "x")
         .set("Content-Type", "text/plain")
         .length("99999");
@@ -581,6 +599,67 @@ fn a_bad_stop_body_is_400() {
 }
 
 #[test]
+fn a_stop_turn_id_must_be_t_and_digits() {
+    let c = chatty();
+    let long = format!(r#"{{"turn":"t{}"}}"#, "1".repeat(21));
+    for text in [
+        r#"{"turn":"x"}"#,
+        r#"{"turn":"t"}"#,
+        r#"{"turn":"t1a"}"#,
+        r#"{"turn":"T1"}"#,
+        r#"{"turn":""}"#,
+        r#"{"turn":"t-1"}"#,
+        long.as_str(),
+        r#"{"turn":"t1","session_id":"a"}"#,
+        r#"{"turn":null,"session_id":null}"#,
+    ] {
+        refused(&Req::stop(&c, text).send(c.run.port), 400, text);
+    }
+    refused(
+        &Req::stop(&c, r#"{"turn":"t99"}"#).send(c.run.port),
+        404,
+        "well formed, not running",
+    );
+    let longest = format!(r#"{{"turn":"t{}"}}"#, "1".repeat(20));
+    refused(&Req::stop(&c, &longest).send(c.run.port), 404, "20 digits");
+}
+
+#[test]
+fn two_servers_sharing_one_cookie_jar_each_accept_their_own_cookie_only() {
+    let other = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    let a = chatty();
+    let root = a.root.clone();
+    let b = chatty_with(move |config| {
+        config.chat = Some(Chat::new(root.clone(), "1".repeat(64), other.to_string()));
+    });
+    let jar = format!("{}; {}", cookie(TOKEN), cookie_named(other, other));
+    let body_a = body(&a.root.join("app"));
+    refused(
+        &Req::start(&a, &body_a).set("Cookie", &jar).send(a.run.port),
+        200,
+        "a with both cookies",
+    );
+    let body_b = body_a.clone();
+    refused(
+        &Req::start(&b, &body_b).set("Cookie", &jar).send(b.run.port),
+        200,
+        "b with both cookies",
+    );
+    let only_a = cookie(TOKEN);
+    refused(
+        &Req::start(&b, &body_b)
+            .set("Cookie", &only_a)
+            .send(b.run.port),
+        401,
+        "b with a's cookie",
+    );
+    assert_ne!(
+        Chat::new(a.root.clone(), "x".into(), TOKEN.into()).cookie_name(),
+        Chat::new(a.root.clone(), "x".into(), other.into()).cookie_name()
+    );
+}
+
+#[test]
 fn a_path_inside_the_root_is_accepted() {
     let c = chatty();
     fs::create_dir_all(c.root.join("app/deep/er")).unwrap();
@@ -703,26 +782,82 @@ fn a_stop_never_looks_at_a_path() {
 }
 
 #[test]
-fn the_token_is_in_the_page_and_nowhere_else() {
+fn no_response_holds_the_link_or_the_session_value() {
     let c = chatty();
     let port = c.run.port;
     let page = crate::server::get(port, "/");
     assert_eq!(page.status, 200);
-    let tag = format!(r#"<meta name="team-watch-chat" content="{TOKEN}">"#);
-    assert_eq!(page.body.matches(&tag).count(), 1);
-    for path in ["/model", "/app.js", "/app.css", "/icon.svg", "/nope"] {
+    for path in [
+        "/",
+        "/model",
+        "/app.js",
+        "/app.css",
+        "/icon.svg",
+        "/chat.js",
+        "/chat.css",
+        "/nope",
+    ] {
         let reply = crate::server::get(port, path);
-        assert!(!reply.body.contains(TOKEN), "{path}");
-        assert!(reply.header("X-Team-Watch-Token").is_none(), "{path}");
+        for secret in [TOKEN, LINK] {
+            assert!(!reply.body.contains(secret), "{path}");
+        }
+        assert!(
+            !reply.body.contains("team-watch-chat"),
+            "{path}: no meta tag"
+        );
+        assert!(reply.header("Set-Cookie").is_none(), "{path}");
     }
     let plain = start_with(config());
     let plain_page = crate::server::get(plain.port, "/");
     let without_chat = page
         .body
-        .replace(&format!("\n{tag}"), "")
         .replace("\n<link rel=\"stylesheet\" href=\"/chat.css\">", "")
         .replace("<script src=\"/chat.js\"></script>\n", "");
     assert_eq!(plain_page.body, without_chat);
+}
+
+#[test]
+fn the_link_is_exchanged_once_for_an_http_only_strict_cookie() {
+    let c = chatty();
+    let port = c.run.port;
+    let exchange = |value: &str| crate::server::get(port, &format!("/?chat={value}"));
+    let wrong = exchange(&format!("{}0", LINK));
+    refused(&wrong, 403, "wrong link");
+    assert!(wrong.header("Set-Cookie").is_none());
+    let first = exchange(LINK);
+    refused(&first, 302, "first use");
+    assert_eq!(first.header("Location"), Some("/"));
+    let set = first.header("Set-Cookie").unwrap();
+    assert_eq!(
+        set,
+        format!("{}; HttpOnly; SameSite=Strict; Path=/", cookie(TOKEN))
+    );
+    assert!(!first.body.contains(TOKEN));
+    let second = exchange(LINK);
+    refused(&second, 403, "second use");
+    assert!(second.header("Set-Cookie").is_none());
+}
+
+#[test]
+fn a_link_on_a_server_without_chat_is_ignored_and_a_foreign_host_cannot_use_it() {
+    let plain = start_with(config());
+    let page = crate::server::get(plain.port, &format!("/?chat={LINK}"));
+    refused(&page, 200, "no chat");
+    assert!(page.header("Set-Cookie").is_none());
+    let c = chatty();
+    let foreign = crate::server::raw(
+        c.run.port,
+        format!(
+            "GET /?chat={LINK} HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    refused(&foreign, 421, "foreign host");
+    refused(
+        &crate::server::get(c.run.port, &format!("/?chat={LINK}")),
+        302,
+        "the foreign try did not use the link",
+    );
 }
 
 #[test]
@@ -863,6 +998,60 @@ fn an_unreadable_config_is_an_error_unless_the_environment_decides() {
     )
     .unwrap();
     assert_eq!(got, canon(r.other.path()));
+}
+
+#[test]
+fn claude_is_found_only_as_an_executable_file_on_the_path() {
+    let (with, without, plain) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    fake(with.path(), "claude", "true");
+    fs::write(plain.path().join("claude"), "x").unwrap();
+    let joined = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+    let found = chat::find_on_path("claude", Some(joined(&[without.path(), with.path()])));
+    assert_eq!(found.unwrap(), with.path().join("claude"));
+    for path in [
+        Some(joined(&[without.path()])),
+        Some(joined(&[plain.path()])),
+        Some(OsString::new()),
+        None,
+    ] {
+        let err = chat::find_on_path("claude", path).unwrap_err();
+        assert!(err.contains("claude") && err.contains("PATH"), "{err}");
+    }
+}
+
+#[test]
+fn the_turn_timeout_is_a_positive_whole_number_of_seconds_and_defaults_to_30_minutes() {
+    let timeout = |value: Option<&str>| {
+        let pairs: Vec<(&str, &str)> = value
+            .map(|v| ("TEAM_WATCH_CHAT_TURN_TIMEOUT", v))
+            .into_iter()
+            .collect();
+        chat::turn_timeout(env(&pairs))
+    };
+    assert_eq!(timeout(None).unwrap(), Duration::from_secs(1800));
+    assert_eq!(timeout(Some("")).unwrap(), Duration::from_secs(1800));
+    assert_eq!(timeout(Some("90")).unwrap(), Duration::from_secs(90));
+    assert_eq!(
+        timeout(Some("31536000")).unwrap(),
+        Duration::from_secs(31_536_000)
+    );
+    for bad in [
+        "0",
+        "-5",
+        "soon",
+        "1.5",
+        " 7",
+        "31536001",
+        "9999999999999999999",
+        "99999999999999999999",
+    ] {
+        let err = timeout(Some(bad)).unwrap_err();
+        assert!(err.contains("TEAM_WATCH_CHAT_TURN_TIMEOUT"), "{bad}: {err}");
+    }
 }
 
 #[test]

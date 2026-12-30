@@ -2,6 +2,9 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,20 +13,29 @@ pub const MAX_DIRS: usize = 500;
 
 /// The most body bytes a chat request may announce.
 pub const MAX_BODY: usize = 64 * 1024;
-/// The request header that carries the per-launch token.
-pub const TOKEN_HEADER: &str = "X-Team-Watch-Token";
+/// The name of the cookie that proves a client used the launch link.
+pub const COOKIE: &str = "team_watch_chat";
 /// The environment variable that sets the chat root.
 pub const ROOT_VAR: &str = "TEAM_WATCH_CHAT_ROOT";
+/// The environment variable that sets how long a turn may run, in whole seconds.
+pub const TURN_TIMEOUT_VAR: &str = "TEAM_WATCH_CHAT_TURN_TIMEOUT";
+/// How long a turn may run when `TURN_TIMEOUT_VAR` is unset.
+pub const DEFAULT_TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+const MAX_TURN_TIMEOUT_SECS: u64 = 365 * 24 * 60 * 60;
 const MAX_SESSION_ID: usize = 128;
+const MAX_TURN_ID: usize = 21;
 const TOKEN_BYTES: usize = 32;
 
-/// What a chat request needs to be allowed: the launch token and the directory every path must be inside.
+/// What a chat request needs to be allowed: the cookie the launch link hands out and the directory every path must be inside.
+/// The link is printed once at start and works once; the cookie value is a second secret that no response body holds.
 #[derive(Clone)]
 pub struct Chat {
-    pub token: String,
     /// Canonical.
     pub root: PathBuf,
+    link: String,
+    session: String,
+    link_used: Arc<AtomicBool>,
 }
 
 /// Why a chat request was refused: the status and the text of the reply.
@@ -43,7 +55,7 @@ fn refuse<T>(status: u16, why: impl Into<String>) -> Result<T, Refusal> {
 /// The request headers a chat route looks at, by how often each came.
 pub struct Headers<'a> {
     pub origins: &'a [String],
-    pub tokens: &'a [String],
+    pub cookies: &'a [String],
     pub content_types: &'a [String],
     pub content_length: Option<u64>,
 }
@@ -64,10 +76,11 @@ pub struct Dirs {
     pub truncated: bool,
 }
 
-/// A turn to stop.
-#[derive(Debug)]
-pub struct Stop {
-    pub session_id: String,
+/// The turn a `POST /chat/stop` names.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
+    Turn(String),
+    Session(String),
 }
 
 #[derive(Deserialize)]
@@ -81,7 +94,8 @@ struct StartBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StopBody {
-    session_id: String,
+    turn: Option<String>,
+    session_id: Option<String>,
 }
 
 /// 256 bits from the operating system's random source, as 64 lower-case hex digits.
@@ -131,8 +145,97 @@ fn session_id(id: &str) -> Result<(), Refusal> {
     )
 }
 
+fn valid_turn_id(id: &str) -> bool {
+    id.len() <= MAX_TURN_ID
+        && id
+            .strip_prefix('t')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn turn_id(id: &str) -> Result<(), Refusal> {
+    if valid_turn_id(id) {
+        return Ok(());
+    }
+    refuse(400, "turn must be t followed by digits")
+}
+
+fn not_a_directory(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    let looped = matches!(
+        error.raw_os_error(),
+        Some(code) if code == libc::ELOOP || code == libc::ENOTDIR
+    );
+    #[cfg(not(unix))]
+    let looped = false;
+    looped || error.kind() == io::ErrorKind::NotFound
+}
+
 impl Chat {
-    /// Checks the Origin, the token, the Content-Type and the announced length of a chat request, in that order.
+    /// A chat server's secrets and root: `link` goes in the URL team-watch prints, `session` in the cookie the link buys.
+    pub fn new(root: PathBuf, link: String, session: String) -> Self {
+        Self {
+            root,
+            link,
+            session,
+            link_used: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The value the printed link carries.
+    pub fn link(&self) -> &str {
+        &self.link
+    }
+
+    /// Whether `presented` is the launch link and this is its first use; a first use spends it.
+    pub fn redeem(&self, presented: &str) -> bool {
+        same_text(presented, &self.link)
+            && self
+                .link_used
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+    }
+
+    /// The cookie's name: `COOKIE` and the first 8 characters of this launch's session value, because a browser
+    /// shares cookies between ports and two instances must not overwrite each other's.
+    pub fn cookie_name(&self) -> String {
+        let tag: String = self.session.chars().take(8).collect();
+        format!("{COOKIE}_{tag}")
+    }
+
+    /// The `Set-Cookie` value that proves a client used the link.
+    pub fn set_cookie(&self) -> String {
+        format!(
+            "{}={}; HttpOnly; SameSite=Strict; Path=/",
+            self.cookie_name(),
+            self.session
+        )
+    }
+
+    /// Whether the request carries exactly one cookie of our name and it is the session value.
+    pub fn has_cookie(&self, cookies: &[String]) -> bool {
+        let name = self.cookie_name();
+        let mut ours = cookies
+            .iter()
+            .flat_map(|line| line.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .filter(|(candidate, _)| *candidate == name);
+        match (ours.next(), ours.next()) {
+            (Some((_, value)), None) => same_text(value, &self.session),
+            _ => false,
+        }
+    }
+
+    fn check_cookie(&self, cookies: &[String]) -> Result<(), Refusal> {
+        if self.has_cookie(cookies) {
+            return Ok(());
+        }
+        refuse(
+            401,
+            "unauthorized: open the link team-watch printed at start (it works once; restart team-watch for a new one)",
+        )
+    }
+
+    /// Checks the Origin, the cookie, the Content-Type and the announced length of a chat request, in that order.
     pub fn authorize(&self, port: u16, headers: &Headers) -> Result<(), Refusal> {
         let ours = [
             format!("http://127.0.0.1:{port}"),
@@ -142,7 +245,7 @@ impl Chat {
             [origin] if ours.contains(origin) => {}
             _ => return refuse(403, "forbidden: Origin"),
         }
-        self.check_token(headers.tokens)?;
+        self.check_cookie(headers.cookies)?;
         match headers.content_types {
             [kind] if is_json_type(kind) => {}
             _ => return refuse(415, "Content-Type must be application/json"),
@@ -154,16 +257,14 @@ impl Chat {
         }
     }
 
-    fn check_token(&self, tokens: &[String]) -> Result<(), Refusal> {
-        match tokens {
-            [token] if same_text(token, &self.token) => Ok(()),
-            _ => refuse(403, format!("forbidden: {TOKEN_HEADER}")),
-        }
+    /// Refuses a GET chat route's request that lacks the cookie.
+    pub fn require_cookie(&self, cookies: &[String]) -> Result<(), Refusal> {
+        self.check_cookie(cookies)
     }
 
-    /// The `GET /chat/dirs` answer: the root and the names of its immediate subdirectories, for a request that carries the token.
-    pub fn dirs(&self, tokens: &[String]) -> Result<Dirs, Refusal> {
-        self.check_token(tokens)?;
+    /// The `GET /chat/dirs` answer: the root and the names of its immediate subdirectories that stay inside it, for a request that carries the cookie.
+    pub fn dirs(&self, cookies: &[String]) -> Result<Dirs, Refusal> {
+        self.check_cookie(cookies)?;
         let entries = fs::read_dir(&self.root).or_else(|e| {
             refuse(
                 500,
@@ -176,7 +277,7 @@ impl Chat {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
-            if !name.starts_with('.') && entry.path().is_dir() {
+            if !name.starts_with('.') && self.inside_directory(&name, &entry.path())? {
                 names.push(name);
             }
         }
@@ -207,14 +308,44 @@ impl Chat {
         })
     }
 
-    /// Checks a `POST /chat/stop` body.
+    fn inside_directory(&self, name: &str, path: &Path) -> Result<bool, Refusal> {
+        let examined = |e: io::Error| {
+            refuse(
+                500,
+                format!(
+                    "examining {name} in the chat root {}: {e}",
+                    self.root.display()
+                ),
+            )
+        };
+        match fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if not_a_directory(&e) => return Ok(false),
+            Err(e) => return examined(e),
+        }
+        match fs::canonicalize(path) {
+            Ok(real) => Ok(real.starts_with(&self.root)),
+            Err(e) if not_a_directory(&e) => Ok(false),
+            Err(e) => examined(e),
+        }
+    }
+
+    /// Checks a `POST /chat/stop` body: exactly one of `turn` and `session_id`.
     pub fn stop(&self, body: &[u8]) -> Result<Stop, Refusal> {
         let parsed: StopBody =
             serde_json::from_slice(body).or_else(|e| refuse(400, format!("bad JSON body: {e}")))?;
-        session_id(&parsed.session_id)?;
-        Ok(Stop {
-            session_id: parsed.session_id,
-        })
+        match (parsed.turn, parsed.session_id) {
+            (Some(turn), None) => {
+                turn_id(&turn)?;
+                Ok(Stop::Turn(turn))
+            }
+            (None, Some(id)) => {
+                session_id(&id)?;
+                Ok(Stop::Session(id))
+            }
+            _ => refuse(400, "send exactly one of turn and session_id"),
+        }
     }
 
     fn resolve(&self, raw: &str) -> Result<PathBuf, Refusal> {
@@ -333,14 +464,53 @@ pub fn root(
 }
 
 impl Chat {
-    /// A new launch: the root from `root` and a fresh token.
+    /// A new launch: the root from `root`, a fresh link and a fresh cookie value.
     pub fn launch(
         get: impl Fn(&str) -> Option<OsString>,
         config_dir: Result<&Path, String>,
     ) -> Result<Self, String> {
-        Ok(Self {
-            root: root(get, config_dir)?,
-            token: random_token()?,
-        })
+        Ok(Self::new(
+            root(get, config_dir)?,
+            random_token()?,
+            random_token()?,
+        ))
     }
+}
+
+/// How long a turn may run: `TEAM_WATCH_CHAT_TURN_TIMEOUT` in whole seconds above 0, else 30 minutes.
+/// An empty variable counts as unset.
+pub fn turn_timeout(get: impl Fn(&str) -> Option<OsString>) -> Result<Duration, String> {
+    let Some(value) = get(TURN_TIMEOUT_VAR).filter(|v| !v.is_empty()) else {
+        return Ok(DEFAULT_TURN_TIMEOUT);
+    };
+    let text = value.to_string_lossy();
+    match text.parse::<u64>() {
+        Ok(secs) if (1..=MAX_TURN_TIMEOUT_SECS).contains(&secs) => Ok(Duration::from_secs(secs)),
+        _ => Err(format!(
+            "{TURN_TIMEOUT_VAR} {text:?}: want a whole number of seconds from 1 to {MAX_TURN_TIMEOUT_SECS}"
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The first executable file called `program` in the directories of `path`.
+pub fn find_on_path(program: &str, path: Option<OsString>) -> Result<PathBuf, String> {
+    let path = path.unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(program))
+        .find(|candidate| is_executable(candidate))
+        .ok_or_else(|| {
+            format!("{program} was not found on PATH; --chat runs it for every turn, so install the Claude Code CLI or fix PATH")
+        })
 }

@@ -1,7 +1,6 @@
 (() => {
   "use strict";
 
-  const TOKEN = document.querySelector('meta[name="team-watch-chat"]').content;
   const foot = document.querySelector(".foot");
   const actions = document.querySelector(".foot-actions");
 
@@ -70,7 +69,9 @@
     dirsLoaded: false,
     session: null,
     turn: null,
+    live: new Set(),
     sending: false,
+    loading: true,
     lastSeq: 0,
     stopping: false,
     mine: new Set(),
@@ -97,13 +98,13 @@
   }
 
   function running() {
-    return state.sending || state.turn !== null;
+    return state.sending || state.live.size > 0;
   }
 
   function paint() {
     const busy = running();
-    send.disabled = busy;
-    stop.disabled = !busy || state.turn === null || !state.session || state.stopping;
+    send.disabled = busy || state.loading;
+    stop.disabled = !busy || state.live.size === 0 || state.stopping;
     picker.disabled = busy;
     status.textContent = state.stopping ? "stopping" : busy ? "turn running" : "";
     status.dataset.busy = String(busy);
@@ -216,11 +217,14 @@
     add(wrap);
   }
 
-  function endTurn() {
-    state.mine.delete(state.turn);
-    state.tools.clear();
-    state.turn = null;
-    state.stopping = false;
+  function endTurn(turn) {
+    state.mine.delete(turn);
+    state.live.delete(turn);
+    if (state.turn === turn) state.turn = state.live.values().next().value ?? null;
+    if (state.live.size === 0) {
+      state.tools.clear();
+      state.stopping = false;
+    }
     paint();
   }
 
@@ -230,7 +234,7 @@
       if (event.turn === state.turn) state.session = event.sessionId;
     } else if (event.kind === "exit") {
       if (state.sending) state.exits.add(event.turn);
-      if (event.turn === state.turn) endTurn();
+      if (state.live.has(event.turn)) endTurn(event.turn);
     }
     paint();
   }
@@ -261,11 +265,15 @@
       state.lastSeq = seq;
     }
     const event = normalise(message.data);
-    if (event.kind === "unreadable") return void show(event);
     const own = state.mine.has(event.turn);
+    if (event.kind === "unreadable") {
+      if (running()) show(event);
+      else console.error(event.text);
+      return;
+    }
     note(event);
     if (own) show(event);
-    else if (state.sending) state.held.push(event);
+    else if (state.sending || state.loading) state.held.push(event);
   }
 
   document.addEventListener("team-watch:stream", (message) => {
@@ -276,11 +284,11 @@
     const reply = await fetch(path, {
       cache: "no-store",
       ...init,
-      headers: { "X-Team-Watch-Token": TOKEN, ...(init?.body ? { "Content-Type": "application/json" } : {}) },
+      headers: init?.body ? { "Content-Type": "application/json" } : {},
     });
     const text = await reply.text();
-    if (reply.status === 403) {
-      throw new Error(`403 ${text.trim()} (the token is new on every start of team-watch: reload this page if it restarted)`);
+    if (reply.status === 401) {
+      throw new Error(`401 this page has no chat access: open the link team-watch printed when it started (it works once, so restart team-watch for a new one)`);
     }
     if (!reply.ok) throw new Error(`${reply.status} ${text.trim() || reply.statusText}`);
     return text;
@@ -321,6 +329,7 @@
   function adopt(turn) {
     state.sending = false;
     state.turn = turn;
+    state.live.add(turn);
     state.mine.add(turn);
     const session = state.sessions.get(turn);
     if (session) state.session = session;
@@ -328,7 +337,7 @@
     const own = state.held.filter((event) => event.turn === turn);
     forget();
     own.forEach(show);
-    if (exited) endTurn();
+    if (exited) endTurn(turn);
     else paint();
   }
 
@@ -338,9 +347,35 @@
     state.exits.clear();
   }
 
+  async function resumeTurns() {
+    try {
+      const { turns } = JSON.parse(await request("/chat/turns"));
+      turns.forEach((live) => {
+        state.mine.add(live.turn);
+        state.live.add(live.turn);
+      });
+      const own = state.held.filter((event) => state.mine.has(event.turn));
+      forget();
+      if (turns.length > 0) {
+        state.turn = turns[0].turn;
+        state.session = turns[0].session_id;
+      }
+      state.loading = false;
+      own.forEach((event) => {
+        note(event);
+        show(event);
+      });
+    } catch (error) {
+      state.loading = false;
+      forget();
+      line("error", `Could not list running turns: ${error.message}`);
+    }
+    paint();
+  }
+
   async function submit() {
     const text = prompt.value;
-    if (running() || !text.trim()) return;
+    if (state.loading || running() || !text.trim()) return;
     if (!picker.value) return void line("note", "Pick a directory first.");
     state.sending = true;
     paint();
@@ -365,7 +400,9 @@
     state.stopping = true;
     paint();
     try {
-      await request("/chat/stop", { method: "POST", body: JSON.stringify({ session_id: state.session }) });
+      await Promise.all(
+        [...state.live].map((turn) => request("/chat/stop", { method: "POST", body: JSON.stringify({ turn }) })),
+      );
     } catch (error) {
       state.stopping = false;
       line("error", `Could not stop: ${error.message}`);
@@ -396,4 +433,5 @@
   });
 
   paint();
+  resumeTurns();
 })();

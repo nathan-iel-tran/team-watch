@@ -87,7 +87,7 @@ jobs:
 
   diff-coverage:
     needs: merge-coverage
-    if: github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     uses: nathan-iel-tran/.github/.github/workflows/diff-coverage.yml@f4447c938bbfd9e9331e4a847cfc779c708b54db
     with:
       coverage-file: coverage-report

@@ -431,7 +431,7 @@ fn the_diff_coverage_job_enforces_ninety_percent_through_the_pinned_fleet_workfl
     );
     for expected in [
         "needs: merge-coverage",
-        "if: github.event_name == 'pull_request'",
+        "if: ${{ !cancelled() && github.event_name == 'pull_request' }}",
         format!("ref: {sha}").as_str(),
         "coverage-file: coverage-report",
         "mode: enforce",

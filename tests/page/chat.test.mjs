@@ -21,7 +21,7 @@ async function withServer(options, body) {
 }
 
 async function page(server, size) {
-  const opened = await open(browser, server.url, size);
+  const opened = await open(browser, server.url, { ...size, cookies: server.cookies });
   await opened.page.waitForSelector('[data-conn="live"]');
   return opened;
 }
@@ -64,7 +64,7 @@ describe("chat panel", () => {
   it("lists directories only when the pane is first opened", () =>
     withServer({}, async (server) => {
       const requested = [];
-      const { page: p, context, problems, violations } = await open(browser, server.url);
+      const { page: p, context, problems, violations } = await open(browser, server.url, { cookies: server.cookies });
       p.on("request", (r) => requested.push(new URL(r.url()).pathname));
       await p.waitForSelector('[data-conn="live"]');
       assert.equal(await p.getAttribute("#chat", "hidden"), "");
@@ -150,6 +150,136 @@ describe("chat panel", () => {
       assert.equal(await b.page.$$eval("#chat-log .chat-tool", (n) => n.length), 0);
       await a.context.close();
       await b.context.close();
+    }));
+
+  it("gets its cookie from the printed link, once, and holds no secret in the page", () =>
+    withServer({ exchangeLink: false }, async (server) => {
+      const { page: p, context } = await open(browser, server.link);
+      await p.waitForSelector('[data-conn="live"]');
+      assert.equal(new URL(p.url()).pathname, "/");
+      assert.equal(new URL(p.url()).search, "");
+      assert.equal(await p.evaluate(() => document.cookie), "");
+      assert.ok(!(await p.content()).includes(new URL(server.link).searchParams.get("chat")));
+      await p.click("#chat-button");
+      await p.waitForFunction(() => document.querySelectorAll("#chat-dir option").length > 2);
+      const second = await p.evaluate(async (link) => (await fetch(link, { redirect: "manual" })).status, server.link);
+      assert.equal(second, 403);
+      await context.close();
+    }));
+
+  it("says what to do when the page has no cookie", () =>
+    withServer({ exchangeLink: false }, async (server) => {
+      const { page: p, context } = await open(browser, server.url);
+      await p.waitForSelector('[data-conn="live"]');
+      await p.click("#chat-button");
+      await p.waitForSelector(".chat-line.error");
+      const messages = await texts(p, ".chat-line.error");
+      assert.ok(messages.some((m) => /^Could not list directories: 401 .*open the link team-watch printed/.test(m)), messages.join());
+      assert.ok(messages.some((m) => /^Could not list running turns: 401 /.test(m)), messages.join());
+      assert.equal(await p.$$eval(".chat-line.claude, .chat-tool", (n) => n.length), 0);
+      await context.close();
+    }));
+
+  it("takes a turn that is running after a reload back and stops it by its turn id", () =>
+    withServer({}, async (server) => {
+      const { page: p, context, problems } = await page(server);
+      await openChat(p);
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      await p.reload();
+      await p.waitForSelector('[data-conn="live"]');
+      await p.waitForFunction(() => document.querySelector(".chat-status")?.dataset.busy === "true");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      await p.click("#chat-button");
+      assert.equal(await p.isDisabled(".chat-send"), true);
+      const stops = [];
+      p.on("request", (r) => r.url().endsWith("/chat/stop") && stops.push(r.postData()));
+      await p.click(".chat-stop");
+      await exits(p, 1);
+      assert.deepEqual(stops, ['{"turn":"t1"}']);
+      assert.match(await p.textContent(".chat-line.exit"), /killed by signal 15/);
+      await idle(p);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
+  it("ends a turn that exited while its live list was still loading", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      const [cookie] = server.cookies;
+      const headers = {
+        Cookie: `${cookie.name}=${cookie.value}`,
+        Origin: new URL(server.url).origin,
+        "Content-Type": "application/json",
+      };
+      let release;
+      const gate = new Promise((done) => (release = done));
+      let entered;
+      const inside = new Promise((done) => (entered = done));
+      await context.route("**/chat/turns", async (route) => {
+        const response = await route.fetch();
+        await fetch(`${server.url}chat/stop`, { method: "POST", headers, body: JSON.stringify({ turn: "t1" }) });
+        for (let i = 0; i < 100; i += 1) {
+          const left = await (await fetch(`${server.url}chat/turns`, { headers })).json();
+          if (left.turns.length === 0) break;
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        await new Promise((done) => setTimeout(done, 300));
+        entered();
+        await gate;
+        await route.fulfill({ response });
+      });
+      await p.reload();
+      await inside;
+      assert.equal(await p.isDisabled(".chat-send"), true, "no send while the list loads");
+      release();
+      await idle(p);
+      await p.click("#chat-button");
+      await exits(p, 1);
+      assert.match(await p.textContent(".chat-line.exit"), /killed by signal 15/);
+      assert.equal(await p.isEnabled(".chat-send"), true);
+      assert.equal(await p.isDisabled(".chat-stop"), true);
+      await context.close();
+    }));
+
+  it("stops every live turn it takes back after a reload", () =>
+    withServer({}, async (server) => {
+      const a = await page(server);
+      const b = await page(server);
+      for (const { page: p } of [a, b]) {
+        await openChat(p);
+        await say(p, "hang on");
+        await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      }
+      await a.page.reload();
+      await a.page.waitForSelector('[data-conn="live"]');
+      await a.page.click("#chat-button");
+      await a.page.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      const stops = [];
+      a.page.on("request", (r) => r.url().endsWith("/chat/stop") && stops.push(r.postData()));
+      await a.page.click(".chat-stop");
+      await exits(a.page, 2);
+      assert.deepEqual(stops.sort(), ['{"turn":"t1"}', '{"turn":"t2"}']);
+      await idle(a.page);
+      assert.equal(await a.page.isEnabled(".chat-send"), true);
+      await a.context.close();
+      await b.context.close();
+    }));
+
+  it("does not show an unreadable event while no turn runs, and logs it", () =>
+    withServer({}, async (server) => {
+      const { page: p, context, problems } = await page(server);
+      await p.evaluate(() => {
+        window.__fake = new EventTarget();
+        document.dispatchEvent(new CustomEvent("team-watch:stream", { detail: window.__fake }));
+        window.__fake.dispatchEvent(Object.assign(new Event("chat"), { data: "{not json", lastEventId: "900001" }));
+      });
+      assert.equal(await p.$$eval("#chat-log > *", (n) => n.length), 0);
+      assert.ok(problems.some((m) => m.includes("A chat event could not be read")), problems.join());
+      await context.close();
     }));
 
   it("leaves the board's keys alone while focus is in the pane", () =>
@@ -294,7 +424,7 @@ describe("chat panel", () => {
       await p.click(".chat-stop");
       await exits(p, 1);
       assert.deepEqual(shownWhenSent, ["stopping"]);
-      assert.deepEqual(stops, ['{"session_id":"sess-hang"}']);
+      assert.deepEqual(stops, ['{"turn":"t1"}']);
       assert.match(await p.textContent(".chat-line.exit"), /killed by signal 15/);
       await idle(p);
       assert.equal(await p.textContent(".chat-status"), "");
@@ -349,6 +479,7 @@ describe("chat panel", () => {
   it("hears every stream the page opens, the first one included", () =>
     withServer({}, async (server) => {
       const context = await browser.newContext();
+      await context.addCookies(server.cookies);
       const p = await context.newPage();
       await p.addInitScript(() => {
         window.__streams = 0;
@@ -364,10 +495,10 @@ describe("chat panel", () => {
     withServer({}, async (server) => {
       const { page: p, context } = await page(server);
       await openChat(p);
-      await context.route("**/chat", (route) => route.fulfill({ status: 403, body: "forbidden: X-Team-Watch-Token\n" }));
+      await context.route("**/chat", (route) => route.fulfill({ status: 401, body: "unauthorized\n" }));
       await say(p, "hello");
       await p.waitForSelector(".chat-line.error");
-      assert.match(await p.textContent(".chat-line.error"), /Not sent: 403 forbidden.*reload this page/);
+      assert.match(await p.textContent(".chat-line.error"), /Not sent: 401 .*open the link team-watch printed/);
       assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "hello");
       assert.equal(await p.isEnabled(".chat-send"), true);
       await context.close();

@@ -3,16 +3,23 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const appPath = join(root, "assets/app.js");
+
+export const ASSETS = ["assets/app.js", "assets/chat.js"];
+
+const fileName = (asset) => asset.split("/").pop();
+
+export function assetSource(asset) {
+  return readFileSync(join(root, asset), "utf8");
+}
 
 let written = 0;
 
-export function appEntries(entries, appSource = readFileSync(appPath, "utf8")) {
+export function sourceEntries(entries, source) {
   const result = [];
   for (const entry of entries) {
-    const at = entry.source ? entry.source.indexOf(appSource) : -1;
+    const at = entry.source ? entry.source.indexOf(source) : -1;
     if (at < 0) continue;
-    const inside = (range) => range.startOffset >= at && range.endOffset <= at + appSource.length;
+    const inside = (range) => range.startOffset >= at && range.endOffset <= at + source.length;
     const functions = entry.functions
       .filter((fn) => fn.ranges.every(inside))
       .map((fn) => ({
@@ -25,11 +32,17 @@ export function appEntries(entries, appSource = readFileSync(appPath, "utf8")) {
 }
 
 export function writeCoverage(dir, entries) {
-  const result = appEntries(entries);
-  if (result.length === 0) return;
-  mkdirSync(dir, { recursive: true });
-  written += 1;
-  writeFileSync(join(dir, `coverage-${process.pid}-${written}.json`), JSON.stringify({ result }));
+  for (const asset of ASSETS) {
+    const result = sourceEntries(entries, assetSource(asset));
+    if (result.length === 0) continue;
+    mkdirSync(dir, { recursive: true });
+    written += 1;
+    writeFileSync(join(dir, `coverage-${fileName(asset)}-${process.pid}-${written}.json`), JSON.stringify({ result }));
+  }
+}
+
+export function coverageFiles(names, asset) {
+  return names.filter((name) => name.startsWith(`coverage-${fileName(asset)}-`) && name.endsWith(".json"));
 }
 
 function executableLines(source) {

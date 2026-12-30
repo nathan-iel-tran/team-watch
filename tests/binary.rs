@@ -555,46 +555,88 @@ fn request(port: u16, raw: &str) -> String {
     reply
 }
 
-fn started(sandbox: &Sandbox, args: &[&str], root: &Path) -> (Killed, u16, String) {
+struct Started {
+    child: Killed,
+    port: u16,
+    root_line: String,
+    link: String,
+}
+
+fn started_chat(sandbox: &Sandbox, args: &[&str], root: &Path) -> Started {
     let mut command = team_watch(sandbox, args);
     command.env("TEAM_WATCH_CHAT_ROOT", root);
     let mut child = Killed(command.spawn().unwrap());
     let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
-    let (mut first, mut second) = (String::new(), String::new());
+    let (mut first, mut second, mut third) = (String::new(), String::new(), String::new());
     stdout.read_line(&mut first).unwrap();
     if args.contains(&"--chat") {
         stdout.read_line(&mut second).unwrap();
+        stdout.read_line(&mut third).unwrap();
     }
-    (child, url_port(&first), second)
+    Started {
+        child,
+        port: url_port(&first),
+        root_line: second,
+        link: third,
+    }
+}
+
+fn started(sandbox: &Sandbox, args: &[&str], root: &Path) -> (Killed, u16, String) {
+    let Started {
+        child,
+        port,
+        root_line,
+        ..
+    } = started_chat(sandbox, args, root);
+    (child, port, root_line)
+}
+
+fn link_token(line: &str) -> String {
+    let prefix = "chat link (works once): ";
+    let url = line
+        .trim()
+        .strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("{line:?}"));
+    url.split_once("/?chat=").unwrap().1.to_string()
+}
+
+fn cookie_for(port: u16, link: &str) -> String {
+    let reply = request(
+        port,
+        &format!(
+            "GET /?chat={link} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(reply.starts_with("HTTP/1.1 302"), "{reply}");
+    let line = reply
+        .lines()
+        .find_map(|line| line.strip_prefix("Set-Cookie: "))
+        .unwrap_or_else(|| panic!("{reply}"));
+    line.split(';').next().unwrap().to_string()
 }
 
 #[test]
-fn chat_serves_a_token_in_the_page_and_guards_the_routes() {
+fn chat_hands_the_owner_a_one_use_link_and_guards_the_routes() {
     let sandbox = sandbox();
     let root = tempfile::tempdir().unwrap();
-    let (_child, port, second) = started(
+    let started = started_chat(
         &sandbox,
         &["--port", "0", "--no-open", "--chat"],
         root.path(),
     );
+    let (_child, port) = (&started.child, started.port);
     let canonical = root.path().canonicalize().unwrap();
     assert_eq!(
-        second.trim(),
+        started.root_line.trim(),
         format!("chat on, root {}", canonical.display())
     );
+    let link = link_token(&started.link);
+    assert_eq!(link.len(), 64, "{link}");
     let page = request(
         port,
         &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
     );
-    let marker = "<meta name=\"team-watch-chat\" content=\"";
-    let token = page
-        .split(marker)
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    assert_eq!(token.len(), 64, "{token}");
+    assert!(!page.contains(&link) && !page.contains("team-watch-chat"));
     let post = |extra: &str| {
         let body = format!(
             r#"{{"path":{:?},"prompt":"hi"}}"#,
@@ -610,11 +652,55 @@ fn chat_serves_a_token_in_the_page_and_guards_the_routes() {
     };
     assert!(post("").starts_with("HTTP/1.1 403"));
     let origin = format!("Origin: http://127.0.0.1:{port}\r\n");
-    assert!(post(&origin).starts_with("HTTP/1.1 403"));
-    let both = format!("{origin}X-Team-Watch-Token: {token}\r\n");
-    let started = post(&both);
+    assert!(post(&origin).starts_with("HTTP/1.1 401"));
+    let wrong = post(&format!("{origin}Cookie: team_watch_chat={link}\r\n"));
+    assert!(wrong.starts_with("HTTP/1.1 401"), "{wrong}");
+    let cookie = cookie_for(port, &link);
+    let started = post(&format!("{origin}Cookie: {cookie}\r\n"));
     assert!(started.starts_with("HTTP/1.1 200"), "{started}");
     assert!(started.contains(r#""turn":"t1""#), "{started}");
+    let again = request(
+        port,
+        &format!(
+            "GET /?chat={link} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(again.starts_with("HTTP/1.1 403"), "{again}");
+}
+
+#[test]
+fn chat_exits_two_when_claude_is_not_on_path() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let output = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"])
+        .env("PATH", empty.path())
+        .env("TEAM_WATCH_CHAT_ROOT", root.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("claude") && stderr.contains("PATH"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn a_turn_timeout_that_is_not_a_positive_whole_number_exits_two() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    for value in ["0", "-1", "soon", "1.5"] {
+        let output = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"])
+            .env("TEAM_WATCH_CHAT_ROOT", root.path())
+            .env("TEAM_WATCH_CHAT_TURN_TIMEOUT", value)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{value:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("TEAM_WATCH_CHAT_TURN_TIMEOUT"), "{stderr}");
+    }
 }
 
 const HANG: &str = r#"dir="$(dirname "$0")"
@@ -622,19 +708,18 @@ sleep 300 &
 echo "$$ $!" > "$dir/pids"
 wait"#;
 
-fn token_of(port: u16) -> String {
-    let page = request(
-        port,
-        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+fn start_request(port: u16, cookie: &str, root: &Path) -> String {
+    let body = format!(
+        r#"{{"path":{:?},"prompt":"hi"}}"#,
+        root.canonicalize().unwrap().to_str().unwrap()
     );
-    let marker = "<meta name=\"team-watch-chat\" content=\"";
-    page.split(marker)
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap()
-        .to_string()
+    request(
+        port,
+        &format!(
+            "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
 }
 
 fn within(what: &str, mut done: impl FnMut() -> bool) {
@@ -649,27 +734,23 @@ fn within(what: &str, mut done: impl FnMut() -> bool) {
 
 #[test]
 fn a_signal_ends_the_live_children_and_team_watch_exits_with_it() {
-    for (signal, code) in [(libc::SIGTERM, 143), (libc::SIGINT, 130)] {
+    for (signal, code) in [
+        (libc::SIGTERM, 143),
+        (libc::SIGINT, 130),
+        (libc::SIGHUP, 129),
+        (libc::SIGQUIT, 131),
+    ] {
         let sandbox = sandbox();
         fake(sandbox.bin.path(), "claude", HANG);
         let root = tempfile::tempdir().unwrap();
-        let (mut child, port, _) = started(
+        let live = started_chat(
             &sandbox,
             &["--port", "0", "--no-open", "--chat"],
             root.path(),
         );
-        let token = token_of(port);
-        let body = format!(
-            r#"{{"path":{:?},"prompt":"hi"}}"#,
-            root.path().canonicalize().unwrap().to_str().unwrap()
-        );
-        let reply = request(
-            port,
-            &format!(
-                "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Team-Watch-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ),
-        );
+        let (mut child, port) = (live.child, live.port);
+        let cookie = cookie_for(port, &link_token(&live.link));
+        let reply = start_request(port, &cookie, root.path());
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         let pids = sandbox.bin.path().join("pids");
         within("the fake claude's pids", || {
@@ -694,29 +775,98 @@ fn a_signal_ends_the_live_children_and_team_watch_exits_with_it() {
     }
 }
 
+const DEAF: &str = r#"trap '' TERM
+dir="$(dirname "$0")"
+echo "$$ $$" > "$dir/pids"
+while :; do sleep 0.2; done"#;
+
+#[test]
+fn a_second_signal_while_the_turns_end_exits_at_once() {
+    let sandbox = sandbox();
+    fake(sandbox.bin.path(), "claude", DEAF);
+    let root = tempfile::tempdir().unwrap();
+    let live = started_chat(
+        &sandbox,
+        &["--port", "0", "--no-open", "--chat"],
+        root.path(),
+    );
+    let (mut child, port) = (live.child, live.port);
+    let cookie = cookie_for(port, &link_token(&live.link));
+    let reply = start_request(port, &cookie, root.path());
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let pids = sandbox.bin.path().join("pids");
+    within("the fake claude's pids", || {
+        fs::read_to_string(&pids).is_ok_and(|text| text.trim().contains(' '))
+    });
+    let pid: i32 = fs::read_to_string(&pids)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = child.0.id() as i32;
+    assert_eq!(unsafe { libc::kill(id, libc::SIGINT) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "ended before the grace"
+    );
+    let second = std::time::Instant::now();
+    assert_eq!(unsafe { libc::kill(id, libc::SIGINT) }, 0);
+    let mut status = None;
+    within("team-watch exiting", || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(second.elapsed() < std::time::Duration::from_millis(1500));
+    assert_eq!(status.unwrap().code(), Some(130));
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+#[test]
+fn a_sighup_that_was_inherited_ignored_stays_ignored() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"]);
+    command.env("TEAM_WATCH_CHAT_ROOT", root.path());
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    for _ in 0..3 {
+        stdout.read_line(&mut String::new()).unwrap();
+    }
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGHUP) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(child.0.try_wait().unwrap().is_none(), "SIGHUP ended it");
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGQUIT) }, 0);
+    let mut status = None;
+    within("team-watch exiting on SIGQUIT", || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().code(), Some(131));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_killed_team_watch_takes_the_child_with_it_on_linux() {
     let sandbox = sandbox();
     fake(sandbox.bin.path(), "claude", HANG);
     let root = tempfile::tempdir().unwrap();
-    let (mut child, port, _) = started(
+    let live = started_chat(
         &sandbox,
         &["--port", "0", "--no-open", "--chat"],
         root.path(),
     );
-    let token = token_of(port);
-    let body = format!(
-        r#"{{"path":{:?},"prompt":"hi"}}"#,
-        root.path().canonicalize().unwrap().to_str().unwrap()
-    );
-    let reply = request(
-        port,
-        &format!(
-            "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Team-Watch-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ),
-    );
+    let (mut child, port) = (live.child, live.port);
+    let cookie = cookie_for(port, &link_token(&live.link));
+    let reply = start_request(port, &cookie, root.path());
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     let file = sandbox.bin.path().join("pids");
     within("the fake claude's pids", || {
