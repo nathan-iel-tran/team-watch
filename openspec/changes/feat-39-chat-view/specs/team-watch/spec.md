@@ -50,7 +50,7 @@ Until the session runner exists, a request that passes every check SHALL answer 
 - **THEN** the response is 403
 
 #### Scenario: Not JSON
-- **WHEN** `Content-Type` is missing, repeated, `text/plain`, a form type or `application/json` with another charset
+- **WHEN** `Content-Type` is missing, repeated, a plain-text type, a form type or `application/json` with another charset
 - **THEN** the response is 415
 
 #### Scenario: Body size

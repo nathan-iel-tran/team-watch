@@ -11,7 +11,7 @@ A request is refused with no side effect unless every one holds:
 - Host is `127.0.0.1:<port>` or `localhost:<port>` (the existing check, 421): stops DNS rebinding.
 - Origin is exactly `http://127.0.0.1:<port>` or `http://localhost:<port>` (403): a page on another site cannot forge it, and a missing Origin is refused, so a plain `curl` needs the header too. That is deliberate: the page is the only intended client.
 - A per-launch token in `X-Team-Watch-Token` (403): 256 bits from the OS RNG (`/dev/urandom`, no crate), compared in constant time, embedded in `/` as a `<meta>` tag and never in `/model`, `/events` or an asset. The page is served only to a request whose Host passed, and without CORS headers, so another origin cannot read it. A token also stops another local user's process that can reach the port but did not read the page.
-- `Content-Type: application/json` (415): a cross-site form or `text/plain` fetch cannot send it without a preflight, and the server sends no CORS headers, so the preflight fails. Only `charset=utf-8` is accepted as a parameter.
+- `Content-Type: application/json` (415): a cross-site form or plain-text fetch cannot send it without a preflight, and the server sends no CORS headers, so the preflight fails. Only `charset=utf-8` is accepted as a parameter.
 - A body of at most 64 KiB (413 over, 400 when missing), read after the head from the announced `Content-Length`. Transfer-Encoding is already refused, so the length is the only framing. The cap is checked before any body byte is read.
 Order: Host 421, method 405, Origin 403, token 403, Content-Type 415, length 400/413, body 400/408, path 400/403.
 
