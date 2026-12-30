@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use team_watch::live::{Shared, RING_BYTES, RING_EVENTS};
+use team_watch::runner::Runner;
 
 use crate::chat::{chatty, refused, Chatty, Req, TOKEN};
 use crate::common::alive;
@@ -329,6 +330,21 @@ fn a_third_turn_gets_429_and_a_freed_slot_takes_another() {
     refused(&stop(&c, &id), 200, "stop one");
     events.until_exits(1);
     wait_for_slot(&c);
+}
+
+#[test]
+fn a_child_that_cannot_start_is_500_and_frees_its_slot() {
+    let c = crate::chat::chatty_with(|config| {
+        let nowhere = std::path::Path::new("/no-such-bin-dir-for-team-watch");
+        config.runner = Runner::new().with_only_path(nowhere).unwrap();
+    });
+    for _ in 0..3 {
+        let reply = start(&c, None);
+        refused(&reply, 500, "no claude");
+        assert!(reply.body.contains("claude"), "{}", reply.body);
+    }
+    assert_eq!(c.run.server.turns().running(), 0);
+    assert_eq!(c.run.shared.chat_since(None).1, 0);
 }
 
 #[test]

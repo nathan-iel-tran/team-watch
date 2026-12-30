@@ -104,6 +104,12 @@ impl Runner {
         Ok(self)
     }
 
+    /// Looks commands up in `dir` only.
+    pub fn with_only_path(mut self, dir: &Path) -> Result<Self, std::env::JoinPathsError> {
+        self.path = Some(std::env::join_paths([dir])?);
+        Ok(self)
+    }
+
     pub fn with_timeouts(mut self, local: Duration, github: Duration) -> Self {
         self.local = local;
         self.github = github;

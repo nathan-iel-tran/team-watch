@@ -540,6 +540,12 @@ fn a_bad_body_is_400() {
         with("session_id", serde_json::json!("has space")),
         with("session_id", serde_json::json!("semi;colon")),
         with("session_id", serde_json::json!("-r evil")),
+        with(
+            "session_id",
+            serde_json::json!("--dangerously-skip-permissions"),
+        ),
+        with("session_id", serde_json::json!("-continue")),
+        with("session_id", serde_json::json!("_lead")),
         with("session_id", serde_json::json!("x".repeat(129))),
         with("session_id", serde_json::json!("\u{e9}")),
         "{\"path\":\"/\",\"path\":\"/\",\"prompt\":\"x\"}".to_string(),
@@ -621,7 +627,15 @@ fn a_path_outside_the_root_is_403_whether_or_not_it_exists() {
     fs::write(c.outside.join("file.txt"), "x").unwrap();
     symlink(c.outside.join("nowhere"), c.root.join("dangling-out")).unwrap();
     let sibling = format!("{}-missing", c.root.display());
+    symlink("/no-such-top-level-dir/x", c.root.join("dangling-abs")).unwrap();
+    symlink("../no-such-sibling", c.root.join("dangling-rel")).unwrap();
+    symlink("dangling-out", c.root.join("dangling-chain")).unwrap();
     let paths = [
+        c.root.join("dangling-out"),
+        c.root.join("dangling-abs"),
+        c.root.join("dangling-rel"),
+        c.root.join("dangling-chain"),
+        c.root.join("dangling-out/deeper"),
         c.outside.join("secret"),
         c.outside.join("no-such-dir"),
         c.outside.join("no-such-dir/deeper/still"),

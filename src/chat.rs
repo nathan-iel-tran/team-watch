@@ -104,6 +104,7 @@ fn is_json_type(value: &str) -> bool {
 
 fn valid_session_id(id: &str) -> bool {
     (1..=MAX_SESSION_ID).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -115,7 +116,7 @@ fn session_id(id: &str) -> Result<(), Refusal> {
     }
     refuse(
         400,
-        format!("session_id must be 1 to {MAX_SESSION_ID} characters of A-Z a-z 0-9 - _"),
+        format!("session_id must be 1 to {MAX_SESSION_ID} characters of A-Z a-z 0-9 - _, not starting with - or _"),
     )
 }
 
@@ -190,10 +191,26 @@ impl Chat {
     }
 }
 
+const MAX_LINKS: u32 = 32;
+
 fn locate(raw: &Path) -> (PathBuf, bool) {
+    locate_following(raw, 0)
+}
+
+fn locate_following(raw: &Path, links: u32) -> (PathBuf, bool) {
     let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
     let mut prefix = raw;
     loop {
+        if let Ok(target) = fs::read_link(prefix) {
+            if fs::canonicalize(prefix).is_err() {
+                if links >= MAX_LINKS {
+                    return (PathBuf::from("/"), false);
+                }
+                let mut next = prefix.parent().unwrap_or(Path::new("/")).join(target);
+                next.extend(missing.iter().rev());
+                return (locate_following(&next, links + 1).0, false);
+            }
+        }
         if let Ok(mut resolved) = fs::canonicalize(prefix) {
             let exists = missing.is_empty();
             for name in missing.into_iter().rev() {
