@@ -1476,8 +1476,13 @@ fn never_spawned(_: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     panic!("started a watcher on a socket that was not ready")
 }
 
+fn never_served<W>(_: &mut W) -> io::Result<()> {
+    panic!("served a stream whose watcher never started")
+}
+
 fn watch_refusing(pending: fn() -> io::Result<Option<io::Error>>) -> io::Error {
-    server::watch_for_hangup(&Refusing { pending }, never_spawned, || {}).unwrap_err()
+    let mut refusing = Refusing { pending };
+    server::serve_watched(&mut refusing, never_spawned, || {}, never_served).unwrap_err()
 }
 
 #[test]
@@ -1525,7 +1530,7 @@ impl server::Watched for Single {
 
 #[test]
 fn a_watch_with_no_second_handle_reports_why() {
-    let error = server::watch_for_hangup(&Single, never_spawned, || {}).unwrap_err();
+    let error = server::serve_watched(&mut Single, never_spawned, || {}, never_served).unwrap_err();
     assert_eq!(error.to_string(), "no descriptors left");
     assert!(!server::client_left(&error), "{error}");
 }
@@ -1564,7 +1569,8 @@ impl server::Watched for Scripted {
 }
 
 struct Watch {
-    started: io::Result<()>,
+    ended: io::Result<()>,
+    served: bool,
     hung_up: bool,
     reads_left: usize,
 }
@@ -1573,19 +1579,37 @@ fn watch_scripted(
     reads: Vec<io::Result<usize>>,
     spawn: fn(Box<dyn FnOnce() + Send>) -> io::Result<()>,
 ) -> Watch {
-    let script = Scripted(Arc::new(Mutex::new(reads.into())));
+    let mut script = Scripted(Arc::new(Mutex::new(reads.into())));
     let hung_up = Arc::new(AtomicBool::new(false));
-    let started = {
+    let mut served = false;
+    let ended = {
         let hung_up = hung_up.clone();
-        server::watch_for_hangup(&script, spawn, move || {
-            hung_up.store(true, Ordering::SeqCst)
-        })
+        server::serve_watched(
+            &mut script,
+            spawn,
+            move || hung_up.store(true, Ordering::SeqCst),
+            |_| {
+                served = true;
+                Err(io::Error::other("the stream's own ending"))
+            },
+        )
     };
     let reads_left = script.0.lock().unwrap().len();
     Watch {
-        started,
+        ended,
+        served,
         hung_up: hung_up.load(Ordering::SeqCst),
         reads_left,
+    }
+}
+
+impl Watch {
+    fn assert_served_until_the_hang_up(&self) {
+        let ending = self.ended.as_ref().unwrap_err().to_string();
+        assert_eq!(ending, "the stream's own ending");
+        assert!(self.served);
+        assert!(self.hung_up);
+        assert_eq!(self.reads_left, 0);
     }
 }
 
@@ -1597,7 +1621,8 @@ fn at_once(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
 #[test]
 fn a_watch_with_no_thread_reports_why_and_never_says_the_client_hung_up() {
     let watch = watch_scripted(vec![Ok(0)], |_| Err(io::Error::other("no threads left")));
-    assert_eq!(watch.started.unwrap_err().to_string(), "no threads left");
+    assert_eq!(watch.ended.unwrap_err().to_string(), "no threads left");
+    assert!(!watch.served);
     assert!(!watch.hung_up);
     assert_eq!(watch.reads_left, 1);
 }
@@ -1605,28 +1630,20 @@ fn a_watch_with_no_thread_reports_why_and_never_says_the_client_hung_up() {
 #[test]
 fn a_watch_reads_through_bytes_and_interruptions_until_the_client_closes() {
     let interrupted = io::ErrorKind::Interrupted.into();
-    let watch = watch_scripted(vec![Ok(5), Err(interrupted), Ok(7), Ok(0)], at_once);
-    watch.started.unwrap();
-    assert!(watch.hung_up);
-    assert_eq!(watch.reads_left, 0);
+    watch_scripted(vec![Ok(5), Err(interrupted), Ok(7), Ok(0)], at_once)
+        .assert_served_until_the_hang_up();
 }
 
 #[test]
 fn a_watch_ends_on_a_read_that_fails() {
     let broke = io::Error::new(io::ErrorKind::InvalidInput, "watch broke");
-    let watch = watch_scripted(vec![Ok(3), Err(broke)], at_once);
-    watch.started.unwrap();
-    assert!(watch.hung_up);
-    assert_eq!(watch.reads_left, 0);
+    watch_scripted(vec![Ok(3), Err(broke)], at_once).assert_served_until_the_hang_up();
 }
 
 #[test]
 fn a_watch_ends_on_a_read_that_says_the_client_left() {
     let reset = io::ErrorKind::ConnectionReset.into();
-    let watch = watch_scripted(vec![Ok(3), Err(reset)], at_once);
-    watch.started.unwrap();
-    assert!(watch.hung_up);
-    assert_eq!(watch.reads_left, 0);
+    watch_scripted(vec![Ok(3), Err(reset)], at_once).assert_served_until_the_hang_up();
 }
 
 fn stderr_of(test: &str) -> String {

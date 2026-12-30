@@ -320,10 +320,7 @@ fn read_until_hangup<R: Read>(watched: &mut R) {
     }
 }
 
-/// Has `spawn` run a watcher that reads and discards what `stream`'s client sends until it hangs
-/// up, reports a read that fails for any other reason, and then calls `hung_up`.
-/// A socket that refuses its timeout because the peer already reset it reports the reset.
-pub fn watch_for_hangup<W: Watched>(
+fn watch_for_hangup<W: Watched>(
     stream: &W,
     spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
     hung_up: impl FnOnce() + Send + 'static,
@@ -336,6 +333,20 @@ pub fn watch_for_hangup<W: Watched>(
         read_until_hangup(&mut watched);
         hung_up();
     }))
+}
+
+/// Runs `serve` on `stream` once `spawn` has started a watcher, which reads and discards what the
+/// client sends until it hangs up, reports a read that fails for any other reason, and then calls
+/// `hung_up`. A watcher that cannot start is the error, and `serve` does not run.
+/// A socket that refuses its timeout because the peer already reset it reports the reset.
+pub fn serve_watched<W: Watched, E: From<io::Error>>(
+    stream: &mut W,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    hung_up: impl FnOnce() + Send + 'static,
+    serve: impl FnOnce(&mut W) -> Result<(), E>,
+) -> Result<(), E> {
+    watch_for_hangup(stream, spawn, hung_up)?;
+    serve(stream)
 }
 
 fn on_a_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
@@ -887,9 +898,9 @@ impl Context {
                 drop(watching);
             }
         };
-        let outcome = watch_for_hangup(&stream, on_a_thread, hung_up)
-            .map_err(Gone::Client)
-            .and_then(|()| self.stream_events(&mut stream, resume, chat_ok, &gone));
+        let outcome = serve_watched(&mut stream, on_a_thread, hung_up, |stream| {
+            self.stream_events(stream, resume, chat_ok, &gone)
+        });
         match outcome {
             Ok(()) => {}
             Err(Gone::Client(e)) if client_left(&e) => {}
@@ -951,6 +962,12 @@ impl Context {
 enum Gone {
     Client(io::Error),
     Model(String),
+}
+
+impl From<io::Error> for Gone {
+    fn from(error: io::Error) -> Self {
+        Self::Client(error)
+    }
 }
 
 fn aborted_while_queued(error: &io::Error) -> bool {
