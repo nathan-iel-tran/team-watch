@@ -398,3 +398,12 @@ fn a_failed_records_source_leaves_the_prs_ok_and_listed_once() {
     assert_eq!(numbers(&m), [1, 2, 3, 4, 5]);
     assert!(m.prs.jobs.iter().all(|j| j.stale_since.is_none()));
 }
+
+#[test]
+fn a_pr_with_no_creation_time_comes_last_in_its_group() {
+    let m = build(&world(board(vec![
+        pr(&spec(1, "yesterday")),
+        pr(&spec(2, "2026-12-12T00:00:00Z")),
+    ])));
+    assert_eq!(numbers(&m), [2, 1]);
+}

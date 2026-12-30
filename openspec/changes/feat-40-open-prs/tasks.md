@@ -9,6 +9,6 @@
 - [x] 2.2 `assets/index.html`, `assets/app.js`, `assets/app.css`: the Open PRs block
 
 ## 3. Docs and gates
-- [x] 3.1 README data sources, GitHub cost, Open PRs section; screenshots
+- [x] 3.1 README data sources, GitHub cost, Open PRs section
 - [x] 3.2 The feat-40 changelog fragment
 - [x] 3.3 `openspec validate --all --strict`, `cargo test`, clippy, fmt, `npm test`, public-safety scan

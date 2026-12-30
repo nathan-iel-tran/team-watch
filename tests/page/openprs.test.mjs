@@ -175,6 +175,22 @@ describe("Open PRs on a phone", () => {
     }
   });
 
+  it("is the first block above the captains strip when Needs you is empty and stays out of the flow line", async () => {
+    const { page, context } = await open(browser, snapshot("empty").url, PHONE);
+    try {
+      const order = await page.evaluate(() => {
+        const prs = document.querySelector("#open-prs");
+        return {
+          before: prs.nextElementSibling === document.querySelector("#captains"),
+          needsInFlow: document.querySelector('[data-station="needs_you"]').parentElement.classList.contains("flow"),
+        };
+      });
+      assert.deepEqual(order, { before: true, needsInFlow: true });
+    } finally {
+      await context.close();
+    }
+  });
+
   it("keeps every row at least 44px tall at 390px and inside the screen width", async () => {
     const { page, context } = await open(browser, snapshot("open-prs").url, PHONE);
     try {

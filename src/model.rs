@@ -848,8 +848,7 @@ fn colours(scope: Option<&crate::sources::Scope>) -> Vec<RepoInfo> {
 pub fn build(src: &Sources, clock: &Clock) -> Model {
     let mut model = build_pass(src, clock, false);
     let stale = model.stations.intake.state == State::Unknown
-        || model.stations.needs_you.state == State::Unknown
-        || model.prs.state == State::Unknown;
+        || model.stations.needs_you.state == State::Unknown;
     if !stale {
         return model;
     }
