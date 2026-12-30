@@ -1,8 +1,14 @@
 import { chromium } from "playwright-core";
 import { trackCoverage } from "./jscoverage.mjs";
 
-export async function launch() {
-  return chromium.launch(launchOptions(process.env));
+export const installCommand = "npx playwright-core install --only-shell chromium";
+
+export async function launch(env = process.env, browserType = chromium) {
+  try {
+    return await browserType.launch(launchOptions(env));
+  } catch (cause) {
+    throw new Error(`the page tests cannot start a browser; run \`${installCommand}\` or set TEAM_WATCH_CHROME`, { cause });
+  }
 }
 
 export function launchOptions(env) {

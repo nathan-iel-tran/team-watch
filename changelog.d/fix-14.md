@@ -1,1 +1,1 @@
-Page tests launch Playwright's bundled Chromium when TEAM_WATCH_CHROME is unset, so `npm test` runs without a local Google Chrome.
+Page tests launch Playwright's default Chromium headless shell when TEAM_WATCH_CHROME is unset (install it once with `npx playwright-core install --only-shell chromium`), so `npm test` runs without a local Google Chrome, and a browser that cannot start names that command.
