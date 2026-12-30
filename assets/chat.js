@@ -72,7 +72,6 @@
     session: null,
     turn: null,
     sending: false,
-    started: false,
     lastSeq: 0,
     stopping: false,
     sessions: new Map(),
@@ -185,7 +184,7 @@
   function note(event) {
     if (event.type === "session") {
       state.sessions.set(event.turn, event.session_id);
-      if (event.turn === state.turn || !state.started) state.session = event.session_id;
+      if (event.turn === state.turn) state.session = event.session_id;
     } else if (event.type === "exit") {
       state.exits.add(event.turn);
       if (event.turn === state.turn) endTurn();
@@ -294,7 +293,6 @@
     if (running() || !text.trim()) return;
     if (!picker.value) return void line("note", "Pick a directory first.");
     state.sending = true;
-    state.started = true;
     paint();
     line("you", text);
     prompt.value = "";

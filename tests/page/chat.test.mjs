@@ -114,6 +114,23 @@ describe("chat panel", () => {
       await context.close();
     }));
 
+  it("never resumes a session that another pane started", () =>
+    withServer({}, async (server) => {
+      const a = await page(server);
+      const b = await page(server);
+      await openChat(a.page, "web");
+      await openChat(b.page);
+      await say(b.page, "list the files");
+      await exits(b.page, 1);
+      await exits(a.page, 1);
+      await say(a.page, "mine");
+      await exits(a.page, 2);
+      const last = server.argv().at(-1);
+      assert.ok(!last.includes("--resume"), last);
+      await a.context.close();
+      await b.context.close();
+    }));
+
   it("shows tool input and a result on demand", () =>
     withServer({}, async (server) => {
       const { page: p, context } = await page(server);
