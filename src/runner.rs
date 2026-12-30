@@ -104,6 +104,12 @@ impl Runner {
         Ok(self)
     }
 
+    /// Looks commands up in `dir` only.
+    pub fn with_only_path(mut self, dir: &Path) -> Result<Self, std::env::JoinPathsError> {
+        self.path = Some(std::env::join_paths([dir])?);
+        Ok(self)
+    }
+
     pub fn with_timeouts(mut self, local: Duration, github: Duration) -> Self {
         self.local = local;
         self.github = github;
@@ -131,6 +137,43 @@ impl Runner {
             Ok(output) => output,
             Err(cause) => Err(call.stop(&mut child, exited, cause)),
         }
+    }
+
+    /// Starts `program` directly, never through a shell, in `cwd` and its own process group, with a
+    /// piped stdin, stdout and stderr. On Linux it gets SIGKILL when the thread that called this ends,
+    /// so call it from a thread that lives as long as the child.
+    pub fn spawn_session(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: &Path,
+    ) -> Result<Child, RunError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            });
+        }
+        command.spawn().map_err(|e| RunError::Spawn {
+            program: program.to_string(),
+            error: e.to_string(),
+        })
     }
 
     fn spawn(&self, program: &str, args: &[&str]) -> Result<Child, RunError> {
@@ -262,8 +305,10 @@ fn signal_group(leader: u32, signal: i32) -> io::Result<()> {
     }
 }
 
+/// Ends `child` and everything in its process group: SIGTERM, a 2 s grace, then SIGKILL. With
+/// `exited` set the child is already reaped and only its group's stragglers get SIGKILL.
 #[cfg(unix)]
-fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
+pub fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
     let mut reaped = exited;
     if !exited {
         signal_group(child.id(), libc::SIGTERM)?;
@@ -276,8 +321,9 @@ fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Ends `child`; this platform has no process groups.
 #[cfg(not(unix))]
-fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
+pub fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
     if exited {
         return Ok(());
     }

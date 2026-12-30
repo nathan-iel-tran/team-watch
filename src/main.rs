@@ -127,8 +127,13 @@ fn chat_launch() -> Result<Chat, String> {
     if cfg!(not(unix)) {
         return Err("--chat is not supported on this platform yet".to_string());
     }
-    let dirs = Dirs::from_env().map_err(|e| e.to_string())?;
-    Chat::launch(|name| std::env::var_os(name), &dirs.config)
+    let dirs = Dirs::from_env().map_err(|e| e.to_string());
+    Chat::launch(
+        |name| std::env::var_os(name),
+        dirs.as_ref()
+            .map(|dirs| dirs.config.as_path())
+            .map_err(Clone::clone),
+    )
 }
 
 fn serve(cli: &Cli, chat: Option<Chat>) -> Result<bool, String> {
@@ -154,6 +159,11 @@ fn serve(cli: &Cli, chat: Option<Chat>) -> Result<bool, String> {
         .map(|chat| format!("chat on, root {}", chat.root.display()));
     config.chat = chat;
     let server = Server::start(listener, &shared, config)?;
+    #[cfg(unix)]
+    if root_line.is_some() {
+        team_watch::turns::exit_on_signal(server.turns())
+            .map_err(|e| format!("installing the signal handler: {e}"))?;
+    }
     let plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
     let mut stdout = std::io::stdout().lock();
     for line in plan.lines.iter().chain(root_line.as_ref()) {

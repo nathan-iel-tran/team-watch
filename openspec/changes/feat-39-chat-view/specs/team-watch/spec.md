@@ -23,11 +23,9 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 ### Requirement: Chat mode
 `--chat` SHALL turn on `POST /chat` and `POST /chat/stop` and nothing else, on Unix only; on Windows `--chat` SHALL exit 2 with a message on stderr and no server. It SHALL NOT combine with `--once` or `--snapshot`. At start it SHALL generate a token of 256 bits from the operating system's random source, resolve the chat root and print one line naming the root, and any failure there SHALL exit 2 with a message and no server. The token SHALL be embedded in `/` as `<meta name="team-watch-chat" content="<hex>">` and appear in no other response.
 
-A chat request SHALL be refused, with no side effect, unless all hold, checked in this order: `Host` is ours (else 421); the method is `POST` (else 405 with `Allow: POST`); exactly one `Origin` that is exactly `http://127.0.0.1:<port>` or `http://localhost:<port>` (else 403); exactly one `X-Team-Watch-Token` equal to the launch token, compared in constant time (else 403); exactly one `Content-Type` of `application/json`, optionally with `charset=utf-8` (else 415); a `Content-Length` of at least 1 (else 400) and at most 65536 (else 413, before any body byte is read); a body that arrives complete within the head deadline (400 if the client leaves early, 408 if it stalls) and is one JSON object holding only the documented fields (else 400). `POST /chat` takes `path`, `prompt` and optional `session_id`; `POST /chat/stop` takes `session_id`. A `prompt` SHALL be non-empty after trimming and a `session_id` SHALL be 1 to 128 characters of `[A-Za-z0-9_-]`.
+A chat request SHALL be refused, with no side effect, unless all hold, checked in this order: `Host` is ours (else 421); the method is `POST` (else 405 with `Allow: POST`); exactly one `Origin` that is exactly `http://127.0.0.1:<port>` or `http://localhost:<port>` (else 403); exactly one `X-Team-Watch-Token` equal to the launch token, compared in constant time (else 403); exactly one `Content-Type` of `application/json`, optionally with `charset=utf-8` (else 415); a `Content-Length` of at least 1 (else 400) and at most 65536 (else 413, before any body byte is read); a body that arrives complete within the head deadline (400 if the client leaves early, 408 if it stalls) and is one JSON object holding only the documented fields (else 400). `POST /chat` takes `path`, `prompt` and optional `session_id`; `POST /chat/stop` takes `session_id`. A `prompt` SHALL be non-empty after trimming and a `session_id` SHALL be 1 to 128 characters of `[A-Za-z0-9_-]` and start with a letter or digit, so it can never be read as an option.
 
-The `path` SHALL be absolute, SHALL name a directory after the server canonicalises it (resolving symlinks and `..`; else 400), and the result SHALL be the chat root or inside it (else 403). The root SHALL be `TEAM_WATCH_CHAT_ROOT` if set and non-empty, else `chat.root` in `$TEAM_CONFIG_DIR/config.json`, else `$HOME/Github`; it SHALL be absolute and an existing directory, and is canonicalised once at start.
-
-Until the session runner exists, a request that passes every check SHALL answer 501 and start nothing.
+The `path` SHALL be absolute and the server SHALL resolve it (symlinks and `..`), as far as it exists and then by name. A result outside the chat root SHALL be 403 whether or not the path exists. Inside the root, a path that is missing or not a directory SHALL be 400. The root SHALL be `TEAM_WATCH_CHAT_ROOT` if set and non-empty, else `chat.root` in `$TEAM_CONFIG_DIR/config.json`, else `$HOME/Github`; it SHALL be absolute and an existing directory, and is canonicalised once at start.
 
 #### Scenario: Flag off
 - **WHEN** a `POST` to `/chat` carries a valid Origin, token and body but the server was started without `--chat`
@@ -62,17 +60,65 @@ Until the session runner exists, a request that passes every check SHALL answer 
 - **THEN** the response is 400
 
 #### Scenario: Path outside the root
-- **WHEN** `path` is outside the root, escapes it with `..`, or is a symlink inside the root that points outside it
+- **WHEN** `path` is outside the root, escapes it with `..`, or is a symlink inside the root that points outside it, and whether or not it exists
 - **THEN** the response is 403
 
 #### Scenario: Path that is not a directory
-- **WHEN** `path` is relative, missing or a file
+- **WHEN** `path` is relative, or inside the root and missing or a file
 - **THEN** the response is 400
-
-#### Scenario: Valid request, no runner yet
-- **WHEN** every check passes for `/chat` or `/chat/stop`
-- **THEN** the response is 501 and no process starts
 
 #### Scenario: Root selection
 - **WHEN** `TEAM_WATCH_CHAT_ROOT`, `chat.root` and `$HOME` are all available
 - **THEN** the environment variable wins, then `chat.root`, then `$HOME/Github`; a relative or missing root exits 2
+
+#### Scenario: Root variable without HOME
+- **WHEN** `TEAM_WATCH_CHAT_ROOT` is set and `HOME`, `TEAM_CONFIG_DIR` and `XDG_CONFIG_HOME` are not
+- **THEN** `--chat` starts
+
+### Requirement: Chat turns
+`POST /chat` that passes every check SHALL start one turn: the program `claude` with the arguments `-p --output-format stream-json --verbose --permission-prompts none`, plus `--resume <session_id>` when the request has a `session_id`, started directly and never through a shell, with the prompt on its standard input and its working directory the canonical path the check returned (the raw path is never resolved again). A bypass permission mode and `--dangerously-skip-permissions` SHALL never be passed. The answer is 200 with `{"turn": "<id>", "session_id": <string or null>}`. At most 2 turns SHALL run at once and a third SHALL get 429; a `session_id` that already has a running turn SHALL get 409. If the child cannot start the answer is 500.
+
+Each child SHALL lead its own process group. `POST /chat/stop` for a running turn's session id (the one resumed, or the one the CLI reported) SHALL answer 200 and end the whole group: SIGTERM, a 2 s grace, then SIGKILL; any other session id is 404. On SIGINT or SIGTERM team-watch SHALL end every live group and exit with 128 plus the signal; on Linux a child SHALL also get SIGKILL if team-watch dies outright.
+
+#### Scenario: Argv, stdin and working directory
+- **WHEN** a valid start names a directory inside the root
+- **THEN** the fake `claude` sees exactly the arguments above, the prompt on stdin and that directory as its working directory, and no bypass flag
+
+#### Scenario: Resume
+- **WHEN** the request has `session_id` `sess-abc`
+- **THEN** `claude` gets `--resume sess-abc` as two arguments
+
+#### Scenario: Third turn
+- **WHEN** two turns run and a third valid start arrives
+- **THEN** the answer is 429 and no process starts; when a turn ends a new start is accepted
+
+#### Scenario: Stop
+- **WHEN** a turn's child has started a process of its own and `POST /chat/stop` names its session
+- **THEN** both are gone, and a child that ignores SIGTERM is killed after 2 s
+
+#### Scenario: Signal
+- **WHEN** team-watch gets SIGTERM or SIGINT with a turn running
+- **THEN** the turn's group is gone and team-watch exits 143 or 130
+
+### Requirement: Chat events
+Every line of the child's output SHALL become zero or more chat events: `session` (the CLI's init session id), `text`, `tool_use`, `tool_result`, `result`, `error` and, once the child has ended, `exit` with its code or signal and the tail of its standard error. A line that is not JSON or has the wrong shape SHALL be one `error` event, never a panic or a dropped turn. They SHALL go out on `/events` as `event: chat` with the `id:` field set to their own sequence number, starting at 1, and SHALL NOT change the board generation or cause the board model to be serialised. The server SHALL keep the last 2000 events or 4 MiB, whichever is hit first and never fewer than the newest event, in memory, and a client that connects with `Last-Event-ID` or `?since=` (the header wins) SHALL be sent the events after it first; with neither, or one past the newest, every event kept. Nothing SHALL be written to disk.
+
+#### Scenario: Recorded stream
+- **WHEN** a turn's child prints a recorded `stream-json` session
+- **THEN** `/events` carries `session`, `text`, `tool_use`, `tool_result`, `text`, `result` and `exit` in order with ids 1 to 7
+
+#### Scenario: Malformed output
+- **WHEN** the child prints text that is not JSON between valid lines
+- **THEN** each bad line is an `error` event and the valid lines still arrive
+
+#### Scenario: Board untouched
+- **WHEN** a turn runs with an `/events` stream open
+- **THEN** the board generation does not move and no `model` event follows the first
+
+#### Scenario: Reconnect
+- **WHEN** a client reconnects with `Last-Event-ID: 5` after 7 events
+- **THEN** it is sent events 6 and 7
+
+#### Scenario: Token not in the stream
+- **WHEN** a turn has run and `/events` is read
+- **THEN** the launch token is not in it

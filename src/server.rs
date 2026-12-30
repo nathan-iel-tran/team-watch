@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 use jiff::tz::TimeZone;
 
 use crate::chat::{self, Chat};
-use crate::live::{panic_reason, Now, Shared, Wake};
+use crate::live::{panic_reason, Now, Shared, Signal, Wake};
 use crate::model::{self, Clock};
+use crate::runner::Runner;
+use crate::turns::Turns;
 
 pub const DEFAULT_PORT: u16 = 7341;
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -53,6 +55,8 @@ pub struct Config {
     pub max_streams: usize,
     /// Set only for a server started with `--chat`; with `None` the server answers GET only.
     pub chat: Option<Chat>,
+    /// Starts the `claude` child of a chat turn.
+    pub runner: Runner,
 }
 
 impl Config {
@@ -66,6 +70,7 @@ impl Config {
             max_connections: MAX_CONNECTIONS,
             max_streams: MAX_STREAMS,
             chat: None,
+            runner: Runner::new(),
         }
     }
 }
@@ -135,9 +140,11 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         _ => "Service Unavailable",
@@ -317,6 +324,8 @@ fn discard_input(stream: &mut TcpStream) {
 struct Request {
     method: String,
     path: String,
+    since: Option<String>,
+    last_event_ids: Vec<String>,
     hosts: Vec<String>,
     origins: Vec<String>,
     tokens: Vec<String>,
@@ -357,15 +366,14 @@ fn bad_reply(why: &str) -> Reply {
 /// Reads a request head, up to and without its blank line, within `within` in total.
 /// A socket that refuses its timeout because the peer already reset it reports the reset.
 pub fn read_head<W: Wire + Read>(stream: &mut W, within: Duration) -> Result<Vec<u8>, Early> {
-    read_request(stream, within).map(|(head, _)| head)
+    read_request(stream, Instant::now() + within).map(|(head, _)| head)
 }
 
-/// `read_head`, and the bytes of the body that arrived in the same reads.
+/// `read_head` by an instant, and the bytes of the body that arrived in the same reads.
 fn read_request<W: Wire + Read>(
     stream: &mut W,
-    within: Duration,
+    deadline: Instant,
 ) -> Result<(Vec<u8>, Vec<u8>), Early> {
-    let deadline = Instant::now() + within;
     let mut head: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -412,15 +420,14 @@ fn read_request<W: Wire + Read>(
     }
 }
 
-/// Reads a body of `length` bytes, of which `body` has arrived, within `within` in total.
+/// Reads a body of `length` bytes, of which `body` has arrived, by `deadline`.
 fn read_body<W: Wire + Read>(
     stream: &mut W,
     mut body: Vec<u8>,
     length: usize,
-    within: Duration,
+    deadline: Instant,
 ) -> Result<Vec<u8>, Early> {
     body.truncate(length);
-    let deadline = Instant::now() + within;
     let mut chunk = [0u8; 4096];
     while body.len() < length {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -459,6 +466,14 @@ fn is_token(text: &str) -> bool {
 fn is_text(text: &str) -> bool {
     text.bytes()
         .all(|b| (0x20..=0x7e).contains(&b) || b == b'\t')
+}
+
+fn since_of(target: &str) -> Option<String> {
+    let (_, query) = target.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("since="))
+        .map(str::to_string)
 }
 
 fn parse_target(target: &str) -> Result<String, &'static str> {
@@ -501,6 +516,7 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
         return Err("bad request line");
     }
     let path = parse_target(target)?;
+    let mut last_event_ids = Vec::new();
     let (mut hosts, mut lengths) = (Vec::new(), Vec::new());
     let (mut origins, mut tokens, mut content_types) = (Vec::new(), Vec::new(), Vec::new());
     for (n, header) in lines.enumerate() {
@@ -518,6 +534,7 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
             "host" => hosts.push(value.to_string()),
             "content-length" => lengths.push(value.to_string()),
             "origin" => origins.push(value.to_string()),
+            "last-event-id" => last_event_ids.push(value.to_string()),
             "content-type" => content_types.push(value.to_string()),
             name if name == chat::TOKEN_HEADER.to_ascii_lowercase() => {
                 tokens.push(value.to_string());
@@ -536,6 +553,8 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
     Ok(Request {
         method: method.to_string(),
         path,
+        since: since_of(target),
+        last_event_ids,
         hosts,
         origins,
         tokens,
@@ -560,6 +579,7 @@ struct Context {
     refusals: Arc<Gate>,
     failure: Mutex<Option<String>>,
     accept_ended: AtomicBool,
+    turns: Arc<Turns>,
 }
 
 impl Context {
@@ -658,6 +678,7 @@ impl Context {
         (chat, route): (&Chat, Route),
         request: &Request,
         arrived: Vec<u8>,
+        deadline: Instant,
     ) -> Result<Reply, Early> {
         let refusal = |r: chat::Refusal| Reply::text(r.status, &r.why);
         let headers = chat::Headers {
@@ -670,19 +691,26 @@ impl Context {
             return Ok(refusal(r));
         }
         let length = usize::try_from(request.content_length.unwrap_or(0)).unwrap_or(usize::MAX);
-        let body = read_body(stream, arrived, length, self.config.head_deadline)?;
-        let checked = match route {
-            Route::Start => chat.start(&body).map(|_| ()),
-            Route::Stop => chat.stop(&body).map(|_| ()),
+        let body = read_body(stream, arrived, length, deadline)?;
+        let answered = match route {
+            Route::Start => chat.start(&body).and_then(|start| {
+                let started = self.turns.start(&self.shared, &self.config.runner, start)?;
+                Ok(serde_json::json!({"turn": started.turn, "session_id": started.session_id}))
+            }),
+            Route::Stop => chat.stop(&body).and_then(|stop| {
+                let turn = self.turns.stop(&stop.session_id)?;
+                Ok(serde_json::json!({"turn": turn}))
+            }),
         };
-        Ok(match checked {
-            Ok(()) => Reply::text(501, "chat runner is not built yet"),
+        Ok(match answered {
+            Ok(json) => Reply::new(200, "application/json; charset=utf-8", json.to_string()),
             Err(r) => refusal(r),
         })
     }
 
     fn serve(&self, mut stream: TcpStream) {
-        let (head, arrived) = match read_request(&mut stream, self.config.head_deadline) {
+        let deadline = Instant::now() + self.config.head_deadline;
+        let (head, arrived) = match read_request(&mut stream, deadline) {
             Ok(read) => read,
             Err(early) => return self.give_up(&mut stream, early),
         };
@@ -691,23 +719,45 @@ impl Context {
             Err(why) => return send(&mut stream, &bad_reply(why), self.config.stall, true),
         };
         if let Some(target) = self.chat_route(&request) {
-            return match self.chat_reply(&mut stream, target, &request, arrived) {
+            return match self.chat_reply(&mut stream, target, &request, arrived, deadline) {
                 Ok(reply) => send(&mut stream, &reply, self.config.stall, true),
                 Err(early) => self.give_up(&mut stream, early),
             };
         }
         match self.answer(&request) {
             Some(reply) => send(&mut stream, &reply, self.config.stall, true),
-            None => self.events(stream),
+            None => self.events(stream, &request),
         }
     }
 
-    fn events(&self, mut stream: TcpStream) {
+    fn resume_point(&self, request: &Request) -> Result<Option<u64>, &'static str> {
+        if self.config.chat.is_none() {
+            return Ok(None);
+        }
+        let header = match &request.last_event_ids[..] {
+            [] => None,
+            [one] => Some(one.as_str()),
+            _ => return Err("repeated Last-Event-ID"),
+        };
+        header
+            .or(request.since.as_deref())
+            .map(|text| {
+                text.parse::<u64>()
+                    .map_err(|_| "Last-Event-ID and since must be whole numbers")
+            })
+            .transpose()
+    }
+
+    fn events(&self, mut stream: TcpStream, request: &Request) {
+        let resume = match self.resume_point(request) {
+            Ok(resume) => resume,
+            Err(why) => return send(&mut stream, &bad_reply(why), self.config.stall, true),
+        };
         let Some(_slot) = self.streams.acquire() else {
             let refusal = Reply::text(503, "too many event streams");
             return send(&mut stream, &refusal, self.config.stall, true);
         };
-        match self.stream_events(&mut stream) {
+        match self.stream_events(&mut stream, resume) {
             Ok(()) => {}
             Err(Gone::Client(e)) if client_left(&e) => {}
             Err(Gone::Client(e)) => eprintln!("team-watch: event stream ended: {e}"),
@@ -716,7 +766,7 @@ impl Context {
         close(&stream);
     }
 
-    fn stream_events(&self, stream: &mut TcpStream) -> Result<(), Gone> {
+    fn stream_events(&self, stream: &mut TcpStream, resume: Option<u64>) -> Result<(), Gone> {
         let (shared, config) = (&self.shared, &self.config);
         let event = || {
             model_json(shared, config)
@@ -729,16 +779,27 @@ impl Context {
         put(stream, &event_head())?;
         let mut seen = shared.generation();
         put(stream, &event()?)?;
+        let mut sent = self.send_chat(stream, resume)?;
         loop {
-            match shared.wait_change(seen, config.heartbeat) {
-                Wake::Stopped => return Ok(()),
-                Wake::Timeout => put(stream, b": keep-alive\n\n")?,
-                Wake::Changed(generation) => {
+            match shared.wait_signal(seen, sent, config.heartbeat) {
+                Signal::Stopped => return Ok(()),
+                Signal::Timeout => put(stream, b": keep-alive\n\n")?,
+                Signal::Board(generation) => {
                     seen = generation;
                     put(stream, &event()?)?;
                 }
+                Signal::Chat => sent = self.send_chat(stream, Some(sent))?,
             }
         }
+    }
+
+    fn send_chat(&self, stream: &mut TcpStream, after: Option<u64>) -> Result<u64, Gone> {
+        let (events, newest) = self.shared.chat_since(after);
+        for (seq, data) in events {
+            let frame = format!("id: {seq}\nevent: chat\ndata: {data}\n\n");
+            write_within(stream, frame.as_bytes(), self.config.stall).map_err(Gone::Client)?;
+        }
+        Ok(newest)
     }
 }
 
@@ -866,6 +927,7 @@ impl Server {
             port,
             failure: Mutex::new(None),
             accept_ended: AtomicBool::new(false),
+            turns: Turns::new(),
         });
         let accept = {
             let context = Arc::clone(&context);
@@ -880,6 +942,11 @@ impl Server {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The chat turns this server runs.
+    pub fn turns(&self) -> Arc<Turns> {
+        Arc::clone(&self.context.turns)
     }
 
     pub fn open_connections(&self) -> usize {

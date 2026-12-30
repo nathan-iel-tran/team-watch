@@ -6,11 +6,12 @@
 - [x] 1.5 Identity text in README.md, CLAUDE.md and `openspec/config.yaml`; README flag, routes and root; the feat-39 changelog fragment
 
 ## 2. Session runner, hygiene, events (PR 2)
-- [ ] 2.1 Tests first with a fake `claude`: argv, stdin, cwd, resume, no bypass flag, 429 on a third turn
-- [ ] 2.2 Runner: spawn without a shell, own process group, TERM then KILL, stop kills the group
-- [ ] 2.3 SIGINT/SIGTERM handler and `PR_SET_PDEATHSIG`
-- [ ] 2.4 `event: chat` on `/events` with its own sequence, the ring, replay by `Last-Event-ID` or `since`, no board generation bump
-- [ ] 2.5 Replace the 501
+- [x] 2.1 Tests first with a fake `claude`: argv, stdin, cwd, resume, no bypass flag, 429 on a third turn
+- [x] 2.2 Runner: spawn without a shell, own process group, TERM then KILL, stop kills the group
+- [x] 2.3 SIGINT/SIGTERM handler and `PR_SET_PDEATHSIG`
+- [x] 2.4 `event: chat` on `/events` with its own sequence, the ring, replay by `Last-Event-ID` or `since`, no board generation bump
+- [x] 2.5 Replace the 501
+- [x] 2.6 Review items from group 1: one status for a path outside the root, `--chat` without HOME when the root variable is set, the token never in `/events`, a real over-cap body, the body read on the head deadline
 
 ## 3. Page panel (PR 3)
 - [ ] 3.1 Page tests first: Claude text, tool names and results render as text, never markup
@@ -18,4 +19,4 @@
 - [ ] 3.3 Screenshots at 390 px and desktop width
 
 ## 4. Gates
-- [x] 4.1 `openspec validate --all --strict`, `cargo test`, clippy, fmt (group 1)
+- [x] 4.1 `openspec validate --all --strict`, `cargo test`, clippy, fmt (groups 1 and 2)
