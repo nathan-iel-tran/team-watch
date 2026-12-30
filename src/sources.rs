@@ -307,7 +307,7 @@ const SEARCH_LIMIT: usize = 100;
 
 const QUERY: &str = "query($issues:String!,$open_prs:String!,$merged:String!,$closed:String!){\
 issues:search(query:$issues,type:ISSUE,first:100){nodes{... on Issue{number title url createdAt repository{nameWithOwner} labels(first:20){nodes{name}}}}}\
-open_prs:search(query:$open_prs,type:ISSUE,first:100){nodes{... on PullRequest{number url isDraft repository{nameWithOwner} labels(first:20){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}\
+open_prs:search(query:$open_prs,type:ISSUE,first:100){nodes{... on PullRequest{number title createdAt url isDraft repository{nameWithOwner} labels(first:20){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}\
 merged:search(query:$merged,type:ISSUE,first:100){nodes{... on PullRequest{number url mergedAt repository{nameWithOwner}}}}\
 closed:search(query:$closed,type:ISSUE,first:100){nodes{... on Issue{number repository{nameWithOwner}}}}}";
 
@@ -377,6 +377,8 @@ pub struct BoardIssue {
 #[serde(rename_all = "camelCase")]
 pub struct BoardPr {
     pub number: u64,
+    pub title: String,
+    pub created_at: String,
     pub url: String,
     pub is_draft: bool,
     #[serde(rename = "repository", deserialize_with = "repository")]

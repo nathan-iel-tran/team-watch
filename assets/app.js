@@ -329,7 +329,7 @@
   function placeNeeds() {
     const section = station("needs_you");
     const first = PHONE.matches && section.dataset.hot === "true";
-    const target = first ? $("#captains") : station("review");
+    const target = first ? $("#open-prs") : station("review");
     if (section.nextElementSibling === target) return;
     target.before(section);
   }
@@ -782,6 +782,61 @@
     return el("span", "unknown-mark", `? ${next.reason ?? CAUSE_TEXT[next.cause] ?? "unknown"}`);
   }
 
+  const WAIT_TEXT = {
+    ready: "Ready to merge",
+    review: "Green, not reviewed",
+    red: "CI failed",
+    running: "CI running",
+    none: "No checks",
+  };
+
+  function prRow(pr) {
+    const url = safeUrl(pr.url);
+    const row = el(url ? "a" : "div", "pr-row");
+    row.dataset.wait = pr.wait;
+    if (url) {
+      row.href = url;
+      row.target = "_blank";
+      row.rel = "noopener noreferrer";
+      row.dataset.pr = url;
+    }
+    const title = el("span", "pr-title", pr.title);
+    title.title = pr.title;
+    const wait = pr.stale_since ? staleNote(pr) : el("span", "", WAIT_TEXT[pr.wait] ?? String(pr.wait));
+    wait.classList.add("pr-wait");
+    const meta = el("span", "pr-meta");
+    meta.append(wait);
+    if (pr.created) {
+      const age = agoSpan(pr.created);
+      age.className = "pr-age";
+      meta.append(age);
+    }
+    row.append(dot(pr.repo), el("span", "pr-ref", `#${pr.number} ${shortName(pr.repo)}`), meta, title);
+    return row;
+  }
+
+  function openPrsBlock(prs) {
+    const unknown = prs.state !== "ok";
+    const live = prs.jobs.filter((pr) => !pr.stale_since);
+    const ready = live.filter((pr) => pr.wait === "ready").length;
+    const count = unknown ? (live.length > 0 ? `≥${live.length} ?` : "?") : String(prs.jobs.length);
+    const head = el("h2", "prs-title", `Open PRs ${count}`);
+    if (ready > 0) head.append(` · ${ready} ready`);
+    const out = [head];
+    if (unknown) out.push(el("p", "prs-reason", "Unknown, reason at the top"));
+    if (!unknown && prs.jobs.length === 0) out.push(el("p", "prs-empty", "No open PRs"));
+    if (prs.jobs.length > 0) {
+      const list = el("div", "prs-list");
+      list.append(...prs.jobs.map(prRow));
+      out.push(list);
+    }
+    return out;
+  }
+
+  function paintOpenPrs(prs) {
+    $("#open-prs").replaceChildren(...(PHONE.matches ? openPrsBlock(prs) : []));
+  }
+
   function panelOverview(model) {
     const { header, up_next: next } = model;
     const slots = header.engineers.slots;
@@ -789,7 +844,8 @@
     const slotText = free === null || slots === null ? "slots unknown" : `${free} of ${slots} slots free`;
     const tickText = header.next_tick_reason ?? CAUSE_TEXT[header.next_tick_cause] ?? "tick time unknown";
     const caption = header.next_tick ? slotText : `${tickText} · ${slotText}`;
-    const out = [el("h2", "panel-title", "Up next"), el("p", "caption", caption), ...queueBlock(model)];
+    const prs = PHONE.matches ? [] : openPrsBlock(model.prs);
+    const out = [...prs, el("h2", "panel-title", "Up next"), el("p", "caption", caption), ...queueBlock(model)];
     if (next.skipped.length) {
       out.push(el("p", "caption", `Skipped: ${next.skipped.map((s) => `#${s.issue} ${s.reason}`).join(" · ")}`));
     }
@@ -843,6 +899,7 @@
     if (a.dataset.job) return jobSelector(a.dataset.job);
     if (a.dataset.listJob) return `[data-list-job="${quote(a.dataset.listJob)}"]`;
     if (a.dataset.more) return `[data-more="${quote(a.dataset.more)}"]`;
+    if (a.dataset.pr) return `[data-pr="${quote(a.dataset.pr)}"]`;
     if (a.classList.contains("close")) return "#panel .close";
     if (a.classList.contains("btn")) return "#panel a.btn";
     if (a.tagName === "A" && a.closest("#panel dd")) return "#panel dd a";
@@ -960,6 +1017,7 @@
     paintFooter(model);
     paintStrip(model);
     paintCaptains(model);
+    paintOpenPrs(model.prs);
     paintPanel(model);
     paintFooterButtons();
     const chosen = entries(model).find((e) => e.key === state.sel);
