@@ -16,4 +16,4 @@ PUBLIC repo. Live local web view of the do-no-work team (flow line, direction B)
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo fmt --check`
 - `openspec validate --all --strict`
-- `npm ci` once, then `npm test` (page tests; needs local Chrome or `TEAM_WATCH_CHROME=/path/to/chrome`)
+- `npm ci` once, then `npm test` (page tests; needs `npx playwright-core install --only-shell chromium` once, or `TEAM_WATCH_CHROME=/path/to/chrome`)

@@ -84,6 +84,8 @@ function healthyRecords() {
 function openPr() {
   return {
     number: 40,
+    title: "Retry the intake poll",
+    createdAt: "2026-12-15T00:00:00Z",
     url: "https://github.com/example-owner/web/pull/40",
     isDraft: false,
     repository: { nameWithOwner: "example-owner/web" },
@@ -96,6 +98,7 @@ function checkedPr(number, state, names) {
   return {
     ...openPr(),
     number,
+    title: `pr ${number}`,
     url: `https://github.com/example-owner/web/pull/${number}`,
     labels: labels(names),
     commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] },
@@ -109,6 +112,36 @@ function mergedPr() {
     mergedAt: "2026-12-16T20:30:00Z",
     repository: { nameWithOwner: "example-owner/web" },
   };
+}
+
+function listedPr(repo, number, extra) {
+  const { state, names = [], ...rest } = extra;
+  return {
+    number,
+    title: `pr ${number}`,
+    createdAt: "2026-12-10T00:00:00Z",
+    url: `https://github.com/example-owner/${repo}/pull/${number}`,
+    isDraft: false,
+    repository: { nameWithOwner: `example-owner/${repo}` },
+    labels: labels(names),
+    commits: { nodes: state ? [{ commit: { statusCheckRollup: { state } } }] : [] },
+    ...rest,
+  };
+}
+
+export const HOSTILE_PR_TITLE = "<b>bold</b> <img src=x onerror=alert(1)> and a title long enough to overflow the row at any width of the page";
+
+function listedPrs() {
+  return [
+    listedPr("app", 61, { state: "SUCCESS", names: ["REVIEWED"], createdAt: "2026-12-15T00:00:00Z", title: "Add retry to the intake poller" }),
+    listedPr("web", 62, { state: "SUCCESS", createdAt: "2026-12-14T00:00:00Z" }),
+    listedPr("app", 63, { state: "FAILURE", createdAt: "2026-12-13T00:00:00Z" }),
+    listedPr("web", 64, { state: "PENDING", createdAt: "2026-12-16T20:00:00Z" }),
+    listedPr("worker", 65, { createdAt: "2026-12-09T00:00:00Z" }),
+    listedPr("app", 66, { state: "SUCCESS", isDraft: true }),
+    listedPr("web", 67, { state: "SUCCESS", names: ["REVIEWED", "needs-human"], createdAt: "2026-12-12T00:00:00Z", title: HOSTILE_PR_TITLE }),
+    listedPr("app", 68, { createdAt: "2026-12-10T00:00:00Z", url: "https://github.com.evil.example/x/y/pull/68" }),
+  ];
 }
 
 function crowded(kind, count, base) {
@@ -185,6 +218,8 @@ function scenario(name) {
         openPrs: [],
         merged: [],
       };
+    case "open-prs":
+      return { ...base, openPrs: listedPrs() };
     case "github-down":
       return { ...base, ghFails: true };
     case "github-down-quiet":
