@@ -1,10 +1,9 @@
 (() => {
   "use strict";
 
-  const TOKEN = document.querySelector('meta[name="team-watch-chat"]')?.content;
+  const TOKEN = document.querySelector('meta[name="team-watch-chat"]').content;
   const foot = document.querySelector(".foot");
   const actions = document.querySelector(".foot-actions");
-  if (!TOKEN || !foot || !actions) return;
 
   const RESULT_LIMIT = 2000;
   const SUMMARY_LIMIT = 80;
@@ -363,7 +362,6 @@
   }
 
   async function stopTurn() {
-    if (!state.session || state.turn === null || state.stopping) return;
     state.stopping = true;
     paint();
     try {

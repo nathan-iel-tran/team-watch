@@ -286,8 +286,14 @@ describe("chat panel", () => {
       assert.equal(await p.isDisabled("#chat-dir"), true);
       const stops = [];
       p.on("request", (r) => r.url().endsWith("/chat/stop") && stops.push(r.postData()));
+      const shownWhenSent = [];
+      await context.route("**/chat/stop", async (route) => {
+        shownWhenSent.push(await p.textContent(".chat-status"));
+        await route.continue();
+      });
       await p.click(".chat-stop");
       await exits(p, 1);
+      assert.deepEqual(shownWhenSent, ["stopping"]);
       assert.deepEqual(stops, ['{"session_id":"sess-hang"}']);
       assert.match(await p.textContent(".chat-line.exit"), /killed by signal 15/);
       await idle(p);
@@ -447,6 +453,9 @@ describe("chat panel", () => {
     ["result content a string", { type: "tool_result", id: "a", content: "one\ntwo" }, ["T result", "one", "one\ntwo"]],
     ["result content an array of text blocks", { type: "tool_result", id: "a", content: [{ type: "text", text: "p" }, { type: "text", text: "q" }] }, ["T result", "p", "p\nq"]],
     ["result content an array with a block that has no text", { type: "tool_result", id: "a", content: [{ type: "image" }] }, ["T result", "{",'{\n  "type": "image"\n}']],
+    ["tool input of exactly 80 characters is not cut", { type: "tool_use", id: "a", name: "T", input: "b".repeat(80) }, ["T", "b".repeat(80), JSON.stringify("b".repeat(80))]],
+    ["tool input of 81 characters is cut to 79 and an ellipsis", { type: "tool_use", id: "a", name: "T", input: "c".repeat(81) }, ["T", `${"c".repeat(79)}…`, JSON.stringify("c".repeat(81))]],
+    ["result content an array with a null block", { type: "tool_result", id: "a", content: [null] }, ["T result", "(empty)", ""]],
     ["result content an object", { type: "tool_result", id: "a", content: { k: 1 } }, ["T result", "{", '{\n  "k": 1\n}']],
     ["result content null", { type: "tool_result", id: "a", content: null }, ["T result", "(empty)", ""]],
     ["result content absent and failed", { type: "tool_result", id: "a", is_error: true }, ["T failed", "(empty)", ""]],
@@ -493,6 +502,12 @@ describe("chat panel", () => {
         if (expected instanceof RegExp) assert.match(shown, expected, what);
         else assert.deepEqual(shown, expected, what);
       }
+      await p.evaluate((id) => {
+        const frame = Object.assign(new Event("chat"), { data: JSON.stringify({ type: "text", turn: id, text: "twice" }) });
+        window.__fake.dispatchEvent(frame);
+        window.__fake.dispatchEvent(frame);
+      }, turn);
+      assert.equal((await texts(p, ".chat-line.claude")).filter((t) => t === "twice").length, 2);
       await send({ turn, type: "exit", code: null, signal: null, stderr: "" });
       assert.match(await last(), /Turn .* ended: exit \?/);
       assert.equal(await p.textContent(".chat-status"), "");
@@ -524,6 +539,94 @@ describe("chat panel", () => {
       assert.equal(await p.textContent(".chat-status"), "");
       assert.equal(await p.isEnabled(".chat-send"), true);
       assert.equal(await p.isEnabled("#chat-dir"), true);
+      await context.unroute("**/chat");
+      await say(p, "and again");
+      await exits(p, 2);
+      assert.deepEqual(server.argv().slice(1), [
+        "-p --output-format stream-json --verbose --permission-prompts none --resume sess-abc",
+      ]);
+      await context.close();
+    }));
+
+  it("keeps the session of a turn whose session event arrives before the reply to its start, so Stop works", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      const known = p.evaluate(
+        () =>
+          new Promise((done) => {
+            const source = new EventSource("/events");
+            source.addEventListener("chat", (m) => JSON.parse(m.data).type === "session" && (source.close(), done()));
+          }),
+      );
+      await context.route("**/chat", async (route) => {
+        const reply = await route.fetch();
+        await known;
+        await p.waitForTimeout(200);
+        await route.fulfill({ response: reply });
+      });
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      await context.unroute("**/chat");
+      await p.click(".chat-stop");
+      await exits(p, 1);
+      assert.match(await p.textContent(".chat-line.exit"), /killed by signal 15/);
+      await context.close();
+    }));
+
+  it("sends nothing for an empty prompt, a blank one, a composing Enter or Enter during a turn", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      const starts = [];
+      p.on("request", (r) => r.method() === "POST" && r.url().endsWith("/chat") && starts.push(r.url()));
+      await p.press("#chat-prompt", "Enter");
+      await p.fill("#chat-prompt", "   \n ");
+      await p.press("#chat-prompt", "Enter");
+      await p.fill("#chat-prompt", "composing");
+      await p.dispatchEvent("#chat-prompt", "keydown", { key: "Enter", isComposing: true });
+      await p.waitForTimeout(200);
+      assert.equal(starts.length, 0);
+      assert.deepEqual(server.argv(), []);
+      await say(p, "hang on");
+      await p.waitForFunction(() => document.querySelector(".chat-stop:not(:disabled)"));
+      await p.fill("#chat-prompt", "second");
+      await p.press("#chat-prompt", "Enter");
+      await p.waitForTimeout(200);
+      assert.equal(starts.length, 1);
+      assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "second");
+      assert.equal(server.argv().length, 1);
+      await p.click(".chat-stop");
+      await exits(p, 1);
+      await context.close();
+    }));
+
+  it("closes on Escape except from the picker, and ignores a key aimed at the document", () =>
+    withServer({}, async (server) => {
+      const { page: p, context, problems } = await page(server);
+      await openChat(p);
+      await p.focus("#chat-dir");
+      await p.press("#chat-dir", "Escape");
+      assert.equal(await p.isVisible("#chat"), true);
+      await p.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "j" })));
+      await p.press("#chat-prompt", "Escape");
+      assert.equal(await p.isHidden("#chat"), true);
+      assert.deepEqual(problems, []);
+      await context.close();
+    }));
+
+  it("keeps what the reader typed while a start failed, and puts the prompt back only into an empty box", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await openChat(p);
+      await context.route("**/chat", async (route) => {
+        await p.fill("#chat-prompt", "typed meanwhile");
+        await route.fulfill({ status: 500, body: "boom" });
+      });
+      await say(p, "first try");
+      await p.waitForSelector(".chat-line.error");
+      assert.match(await p.textContent(".chat-line.error"), /^Not sent: 500 boom$/);
+      assert.equal(await p.$eval("#chat-prompt", (e) => e.value), "typed meanwhile");
       await context.close();
     }));
 

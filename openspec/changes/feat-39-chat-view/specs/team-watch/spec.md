@@ -196,7 +196,7 @@ Every line of the child's output SHALL become zero or more chat events: `session
 - **THEN** the launch token is not in it
 
 ### Requirement: Chat directory list
-With `--chat`, `GET /chat/dirs` SHALL answer, after the Host check (421) and a single `X-Team-Watch-Token` equal to the launch token (else 403), 200 with `{"root": "<canonical chat root>", "dirs": [<names>], "truncated": <bool>}`: the names of the root's immediate subdirectories (symlinks to directories included), without names that start with `.` or that are not UTF-8, sorted, at most 500. It SHALL list nothing below the root and take no path. Without `--chat` the path SHALL be 404.
+With `--chat`, `GET /chat/dirs` SHALL answer, after the Host check (421) and a single `X-Team-Watch-Token` equal to the launch token (else 403), 200 with `{"root": "<canonical chat root>", "dirs": [<names>], "truncated": <bool>}`: the names of the root's immediate subdirectories (symlinks to directories included), without names that start with `.` or that are not UTF-8, sorted, at most 500. When the root cannot be read it SHALL answer 500 with a message that names the root. It SHALL list nothing below the root and take no path. Without `--chat` the path SHALL be 404.
 
 #### Scenario: Listing
 - **WHEN** the root holds the directories `app` and `web`, a file `notes.txt` and a directory `.cache`
