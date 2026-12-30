@@ -172,7 +172,20 @@ fn serve(cli: &Cli, chat: Option<(Chat, Duration)>) -> Result<bool, String> {
             .map_err(|e| format!("installing the signal handler: {e}"))?;
     }
     let mut plan = launch::plan(|name| std::env::var(name).ok(), port, cli.no_open);
-    let link_line = link.map(|link| plan.chat_link(&link));
+    let link_line = link.map(|link| {
+        let chat = plan.chat_link(&link);
+        if let Some(failure) = &chat.failure {
+            eprintln!(
+                "team-watch: no browser opened, the chat link stays on the terminal: {failure}"
+            );
+        }
+        chat.line
+    });
+    #[cfg(unix)]
+    if let Some(dir) = plan.page_dir() {
+        launch::remove_at_exit(dir)
+            .map_err(|e| format!("removing the opener page at exit: {e}"))?;
+    }
     let mut stdout = std::io::stdout().lock();
     for line in plan
         .lines

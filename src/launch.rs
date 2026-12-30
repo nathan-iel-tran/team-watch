@@ -1,5 +1,6 @@
 use std::io;
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 /// A browser command: the program and its arguments, run directly and never through a shell.
@@ -15,17 +16,127 @@ pub struct Plan {
     pub lines: Vec<String>,
     pub open: Option<Opener>,
     url: String,
+    scratch: PathBuf,
+    page_dir: Option<PathBuf>,
+}
+
+/// The line that prints the one-use chat link, and why the opener was dropped, if it was.
+#[derive(Debug)]
+pub struct ChatLink {
+    pub line: String,
+    pub failure: Option<io::Error>,
 }
 
 impl Plan {
-    /// Makes the opener, if any, open the one-use chat link and returns the line that prints it.
-    pub fn chat_link(&mut self, link: &str) -> String {
+    /// Returns the line that prints the one-use chat link. The opener, if any, is pointed at a
+    /// private HTML page that redirects to the link, so the link is in no process's arguments;
+    /// when the page cannot be written the opener is dropped and the reason is in `failure`.
+    pub fn chat_link(&mut self, link: &str) -> ChatLink {
         let linked = format!("{}/?chat={link}", self.url);
-        if let Some(arg) = self.open.as_mut().and_then(|opener| opener.args.last_mut()) {
-            arg.clone_from(&linked);
+        let line = format!("chat link (works once): {linked}");
+        let mut failure = None;
+        if let Some(opener) = self.open.as_mut() {
+            match write_page(&self.scratch, &linked) {
+                Ok((dir, file)) => {
+                    if let Some(arg) = opener.args.last_mut() {
+                        *arg = file.to_string_lossy().into_owned();
+                    }
+                    self.page_dir = Some(dir);
+                }
+                Err(e) => {
+                    self.open = None;
+                    failure = Some(e);
+                }
+            }
         }
-        format!("chat link (works once): {linked}")
+        ChatLink { line, failure }
     }
+
+    /// The directory that holds the redirect page, once `chat_link` has written it.
+    pub fn page_dir(&self) -> Option<&Path> {
+        self.page_dir.as_deref()
+    }
+}
+
+#[cfg(unix)]
+fn write_page(scratch: &Path, linked: &str) -> io::Result<(PathBuf, PathBuf)> {
+    use std::fs::{self, DirBuilder, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    let token = crate::chat::random_token().map_err(io::Error::other)?;
+    let dir = std::path::absolute(scratch.join(format!("team-watch-{token}")))?;
+    let made = |what: &str, e: io::Error| {
+        io::Error::new(e.kind(), format!("{what} {}: {e}", dir.display()))
+    };
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| made("cannot create", e))?;
+    let file = dir.join("open.html");
+    let page = format!(
+        "<!doctype html>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"0;url={linked}\">\n<title>team-watch</title>\n"
+    );
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut handle| handle.write_all(page.as_bytes()));
+    if let Err(e) = written {
+        return Err(match fs::remove_dir_all(&dir) {
+            Ok(()) => made("cannot write into", e),
+            Err(cleanup) => made(
+                &format!("cannot write into (and could not remove it: {cleanup})"),
+                e,
+            ),
+        });
+    }
+    Ok((dir, file))
+}
+
+#[cfg(not(unix))]
+fn write_page(_scratch: &Path, _linked: &str) -> io::Result<(PathBuf, PathBuf)> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the chat opener page is not supported on this platform",
+    ))
+}
+
+/// Removes `dir` and what is in it when the process ends, by a normal return from `main` or by
+/// `std::process::exit`, which the signal exits use. Call it once.
+#[cfg(unix)]
+pub fn remove_at_exit(dir: &Path) -> io::Result<()> {
+    use std::sync::OnceLock;
+
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+
+    extern "C" fn remove() {
+        let Some(dir) = DIR.get() else { return };
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                eprintln!("team-watch: cannot remove {}: {e}", dir.display());
+            }
+            _ => {}
+        }
+    }
+
+    DIR.set(dir.to_path_buf())
+        .map_err(|_| io::Error::other("an exit removal is already registered"))?;
+    if unsafe { libc::atexit(remove) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn scratch_dir(var: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    var("XDG_RUNTIME_DIR")
+        .into_iter()
+        .chain(var("TMPDIR"))
+        .map(PathBuf::from)
+        .find(|path| path.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 fn platform_opener(url: &str) -> Opener {
@@ -73,7 +184,13 @@ pub fn plan(env: impl Fn(&str) -> Option<String>, port: u16, no_open: bool) -> P
         },
         None => platform_opener(&url),
     });
-    Plan { lines, open, url }
+    Plan {
+        lines,
+        open,
+        url,
+        scratch: scratch_dir(&var),
+        page_dir: None,
+    }
 }
 
 /// Starts the opener without waiting for it; the caller reaps the child with `finish`. On unix
