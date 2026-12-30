@@ -304,6 +304,8 @@ fn signal_group(leader: u32, signal: i32) -> io::Result<()> {
     let error = io::Error::last_os_error();
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(()),
+        // XNU answers EPERM, not ESRCH, for a group whose members are all zombies: https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sig.c (killpg1)
+        Some(libc::EPERM) if cfg!(target_vendor = "apple") => Ok(()),
         _ => Err(error),
     }
 }

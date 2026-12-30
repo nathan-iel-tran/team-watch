@@ -4,7 +4,9 @@ use std::os::unix::ffi::OsStrExt;
 
 #[cfg(target_os = "linux")]
 use crate::chat::chatty_with;
-use crate::chat::{chatty, cookie, refused, Chatty, LINK, TOKEN};
+#[cfg(target_os = "linux")]
+use crate::chat::LINK;
+use crate::chat::{chatty, cookie, refused, Chatty, TOKEN};
 use crate::chat_runner::{start, Events};
 use crate::server::{config, get, raw, start_with, Reply};
 
