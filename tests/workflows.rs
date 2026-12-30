@@ -402,7 +402,7 @@ fn the_merged_report_joins_the_rust_and_the_page_script_reports() {
     for expected in [
         "needs: [coverage, page-tests]",
         "pattern: coverage-*",
-        "- run: cat parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info",
+        "- run: awk 1 parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info",
         "name: coverage-report",
         "path: merged/lcov.info",
         "runs-on: ubuntu-latest",

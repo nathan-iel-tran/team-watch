@@ -79,7 +79,7 @@ jobs:
           pattern: coverage-*
           path: parts
       - run: mkdir merged
-      - run: cat parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info
+      - run: awk 1 parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
