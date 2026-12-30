@@ -1,5 +1,7 @@
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -572,6 +574,7 @@ fn a_closed_client_frees_its_slot_without_any_write() {
     assert_eq!(run.server.open_streams(), 4);
     drop(streams);
     eventually("every slot is free", || run.server.open_streams() == 0);
+    eventually("every watcher is gone", || run.server.open_watchers() == 0);
 }
 
 #[test]
@@ -1459,6 +1462,223 @@ fn a_pending_error_that_cannot_be_read_is_reported_with_the_refusal() {
     let text = error.to_string();
     assert!(text.contains("Invalid argument"), "{text}");
     assert!(text.contains("getsockopt failed"), "{text}");
+}
+
+impl server::Watched for Refusing {
+    fn second_handle(&self) -> io::Result<Self> {
+        Ok(Self {
+            pending: self.pending,
+        })
+    }
+}
+
+fn never_spawned(_: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    panic!("started a watcher on a socket that was not ready")
+}
+
+fn watch_refusing(pending: fn() -> io::Result<Option<io::Error>>) -> io::Error {
+    server::watch_for_hangup(&Refusing { pending }, never_spawned, || {}).unwrap_err()
+}
+
+#[test]
+fn a_watch_on_a_socket_that_refuses_its_timeout_after_a_reset_reports_a_client_gone() {
+    let error = watch_refusing(|| Ok(Some(io::ErrorKind::ConnectionReset.into())));
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    assert!(server::client_left(&error), "{error}");
+}
+
+#[test]
+fn a_watch_on_a_socket_that_refuses_its_timeout_with_nothing_pending_reports_the_refusal() {
+    let error = watch_refusing(|| Ok(None));
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!server::client_left(&error), "{error}");
+    assert!(error.to_string().contains("Invalid argument"), "{error}");
+}
+
+struct Single;
+
+impl server::Wire for Single {
+    fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        panic!("set a timeout on a socket with no second handle")
+    }
+
+    fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        panic!("set a timeout on a socket with no second handle")
+    }
+
+    fn take_error(&self) -> io::Result<Option<io::Error>> {
+        panic!("asked a socket with no second handle for its error")
+    }
+}
+
+impl Read for Single {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("read from a socket with no second handle")
+    }
+}
+
+impl server::Watched for Single {
+    fn second_handle(&self) -> io::Result<Self> {
+        Err(io::Error::other("no descriptors left"))
+    }
+}
+
+#[test]
+fn a_watch_with_no_second_handle_reports_why() {
+    let error = server::watch_for_hangup(&Single, never_spawned, || {}).unwrap_err();
+    assert_eq!(error.to_string(), "no descriptors left");
+    assert!(!server::client_left(&error), "{error}");
+}
+
+#[derive(Clone)]
+struct Scripted(Arc<Mutex<VecDeque<io::Result<usize>>>>);
+
+impl server::Wire for Scripted {
+    fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn take_error(&self) -> io::Result<Option<io::Error>> {
+        Ok(None)
+    }
+}
+
+impl Read for Scripted {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("read after the watch should have ended")
+    }
+}
+
+impl server::Watched for Scripted {
+    fn second_handle(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+}
+
+struct Watch {
+    started: io::Result<()>,
+    hung_up: bool,
+    reads_left: usize,
+}
+
+fn watch_scripted(
+    reads: Vec<io::Result<usize>>,
+    spawn: fn(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+) -> Watch {
+    let script = Scripted(Arc::new(Mutex::new(reads.into())));
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let started = {
+        let hung_up = hung_up.clone();
+        server::watch_for_hangup(&script, spawn, move || {
+            hung_up.store(true, Ordering::SeqCst)
+        })
+    };
+    let reads_left = script.0.lock().unwrap().len();
+    Watch {
+        started,
+        hung_up: hung_up.load(Ordering::SeqCst),
+        reads_left,
+    }
+}
+
+fn at_once(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    work();
+    Ok(())
+}
+
+#[test]
+fn a_watch_with_no_thread_reports_why_and_never_says_the_client_hung_up() {
+    let watch = watch_scripted(vec![Ok(0)], |_| Err(io::Error::other("no threads left")));
+    assert_eq!(watch.started.unwrap_err().to_string(), "no threads left");
+    assert!(!watch.hung_up);
+    assert_eq!(watch.reads_left, 1);
+}
+
+#[test]
+fn a_watch_reads_through_bytes_and_interruptions_until_the_client_closes() {
+    let interrupted = io::ErrorKind::Interrupted.into();
+    let watch = watch_scripted(vec![Ok(5), Err(interrupted), Ok(7), Ok(0)], at_once);
+    watch.started.unwrap();
+    assert!(watch.hung_up);
+    assert_eq!(watch.reads_left, 0);
+}
+
+#[test]
+fn a_watch_ends_on_a_read_that_fails() {
+    let broke = io::Error::new(io::ErrorKind::InvalidInput, "watch broke");
+    let watch = watch_scripted(vec![Ok(3), Err(broke)], at_once);
+    watch.started.unwrap();
+    assert!(watch.hung_up);
+    assert_eq!(watch.reads_left, 0);
+}
+
+#[test]
+fn a_watch_ends_on_a_read_that_says_the_client_left() {
+    let reset = io::ErrorKind::ConnectionReset.into();
+    let watch = watch_scripted(vec![Ok(3), Err(reset)], at_once);
+    watch.started.unwrap();
+    assert!(watch.hung_up);
+    assert_eq!(watch.reads_left, 0);
+}
+
+fn stderr_of(test: &str) -> String {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("server::{test}"),
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    stderr.into_owned()
+}
+
+#[test]
+fn a_watch_read_that_fails_is_reported() {
+    let stderr = stderr_of("a_watch_ends_on_a_read_that_fails");
+    assert!(
+        stderr.contains("team-watch: event stream ended: watch broke"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_client_that_left_under_the_watch_is_not_reported() {
+    let stderr = stderr_of("a_watch_ends_on_a_read_that_says_the_client_left");
+    assert!(!stderr.contains("event stream ended"), "{stderr}");
+}
+
+#[test]
+fn a_stream_the_server_ends_leaves_no_watcher_behind() {
+    let run = start_with(quiet_config());
+    let streams = open_streams(run.port, 2);
+    assert_eq!(run.server.open_watchers(), 2);
+    run.shared.stop();
+    eventually("every watcher is gone", || run.server.open_watchers() == 0);
+    eventually("every slot is free", || run.server.open_streams() == 0);
+    run.server.stop();
+    drop(streams);
+}
+
+#[test]
+fn ending_a_stream_whose_client_stays_reports_nothing() {
+    let stderr = stderr_of("a_stream_the_server_ends_leaves_no_watcher_behind");
+    assert!(!stderr.contains("team-watch:"), "{stderr}");
 }
 
 #[test]

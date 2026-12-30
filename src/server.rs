@@ -296,6 +296,52 @@ pub fn client_left(error: &io::Error) -> bool {
         )
 }
 
+/// A client socket a watcher can read through a handle of its own; a `TcpStream`, or a stand-in in tests.
+pub trait Watched: Wire + Read + Send + Sized + 'static {
+    fn second_handle(&self) -> io::Result<Self>;
+}
+
+impl Watched for TcpStream {
+    fn second_handle(&self) -> io::Result<Self> {
+        self.try_clone()
+    }
+}
+
+fn read_until_hangup<R: Read>(watched: &mut R) {
+    let mut sink = [0u8; 512];
+    loop {
+        match watched.read(&mut sink) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if client_left(&e) => return,
+            Err(e) => return eprintln!("team-watch: event stream ended: {e}"),
+        }
+    }
+}
+
+/// Has `spawn` run a watcher that reads and discards what `stream`'s client sends until it hangs
+/// up, reports a read that fails for any other reason, and then calls `hung_up`.
+/// A socket that refuses its timeout because the peer already reset it reports the reset.
+pub fn watch_for_hangup<W: Watched>(
+    stream: &W,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    hung_up: impl FnOnce() + Send + 'static,
+) -> io::Result<()> {
+    let mut watched = stream.second_handle()?;
+    watched
+        .set_read_timeout(None)
+        .map_err(|refused| pending_or(&watched, refused))?;
+    spawn(Box::new(move || {
+        read_until_hangup(&mut watched);
+        hung_up();
+    }))
+}
+
+fn on_a_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    thread::Builder::new().spawn(work).map(drop)
+}
+
 fn close(stream: &TcpStream) {
     if let Err(e) = stream.shutdown(Shutdown::Both) {
         if !client_left(&e) {
@@ -603,6 +649,7 @@ struct Context {
     port: u16,
     connections: Arc<Gate>,
     streams: Arc<Gate>,
+    watchers: Arc<Gate>,
     refusals: Arc<Gate>,
     failure: Mutex<Option<String>>,
     accept_ended: AtomicBool,
@@ -831,10 +878,18 @@ impl Context {
             .as_ref()
             .is_some_and(|chat| chat.has_cookie(&request.cookies));
         let gone = Arc::new(AtomicBool::new(false));
-        let outcome = match self.watch_for_hangup(&stream, &gone) {
-            Ok(()) => self.stream_events(&mut stream, resume, chat_ok, &gone),
-            Err(e) => Err(Gone::Client(e)),
+        let hung_up = {
+            let (shared, gone) = (Arc::clone(&self.shared), Arc::clone(&gone));
+            let watching = self.watchers.acquire();
+            move || {
+                gone.store(true, Ordering::SeqCst);
+                shared.wake_streams();
+                drop(watching);
+            }
         };
+        let outcome = watch_for_hangup(&stream, on_a_thread, hung_up)
+            .map_err(Gone::Client)
+            .and_then(|()| self.stream_events(&mut stream, resume, chat_ok, &gone));
         match outcome {
             Ok(()) => {}
             Err(Gone::Client(e)) if client_left(&e) => {}
@@ -842,31 +897,6 @@ impl Context {
             Err(Gone::Model(e)) => eprintln!("team-watch: event stream ended: {e}"),
         }
         close(&stream);
-    }
-
-    fn watch_for_hangup(&self, stream: &TcpStream, gone: &Arc<AtomicBool>) -> io::Result<()> {
-        let mut watched = stream.try_clone()?;
-        watched.set_read_timeout(None)?;
-        let (shared, gone) = (Arc::clone(&self.shared), Arc::clone(gone));
-        thread::Builder::new().spawn(move || {
-            let mut sink = [0u8; 512];
-            loop {
-                match watched.read(&mut sink) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) => {
-                        if !client_left(&e) {
-                            eprintln!("team-watch: event stream ended: {e}");
-                        }
-                        break;
-                    }
-                }
-            }
-            gone.store(true, Ordering::SeqCst);
-            shared.wake_streams();
-        })?;
-        Ok(())
     }
 
     fn stream_events(
@@ -1038,6 +1068,7 @@ impl Server {
             shared: Arc::clone(shared),
             connections: Gate::new(config.max_connections),
             streams: Gate::new(config.max_streams),
+            watchers: Gate::new(usize::MAX),
             refusals: Gate::new(MAX_REFUSALS),
             config,
             port,
@@ -1071,6 +1102,11 @@ impl Server {
 
     pub fn open_streams(&self) -> usize {
         self.context.streams.count()
+    }
+
+    /// The watchers still reading an event stream's socket for its client hanging up.
+    pub fn open_watchers(&self) -> usize {
+        self.context.watchers.count()
     }
 
     /// Blocks until the program stops; an error means the listener failed or the accept thread panicked.
