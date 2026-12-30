@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { launch, open } from "./browser.mjs";
-import { serve } from "./chat-harness.mjs";
+import { serve } from "./chatrig.mjs";
 
 let browser;
 before(async () => {
@@ -120,15 +120,55 @@ describe("chat panel", () => {
       const b = await page(server);
       await openChat(a.page, "web");
       await openChat(b.page);
-      await say(b.page, "list the files");
+      await say(b.page, "hostile please");
       await exits(b.page, 1);
-      await exits(a.page, 1);
+      await a.page.waitForFunction(() => document.querySelector("#chat-log").children.length === 0);
       await say(a.page, "mine");
-      await exits(a.page, 2);
+      await exits(a.page, 1);
       const last = server.argv().at(-1);
       assert.ok(!last.includes("--resume"), last);
+      const log = await a.page.textContent("#chat-log");
+      assert.ok(!log.includes(server.MARKUP), log);
+      assert.ok(log.includes("Listing the files."), log);
+      assert.equal(await a.page.$$eval(".chat-line.exit", (n) => n.length), 1);
+      assert.equal(await b.page.$$eval(".chat-line.claude", (n) => n.length), 1);
       await a.context.close();
       await b.context.close();
+    }));
+
+  it("shows nothing from turns this pane did not start, even after a reload", () =>
+    withServer({}, async (server) => {
+      const a = await page(server);
+      await openChat(a.page);
+      await say(a.page, "list the files");
+      await exits(a.page, 1);
+      const b = await page(server);
+      await openChat(b.page);
+      await say(b.page, "slow stream");
+      await exits(b.page, 1);
+      assert.equal(await b.page.$$eval(".chat-line.exit", (n) => n.length), 1);
+      assert.equal(await b.page.$$eval("#chat-log .chat-tool", (n) => n.length), 0);
+      await a.context.close();
+      await b.context.close();
+    }));
+
+  it("leaves the board's keys alone while focus is in the pane", () =>
+    withServer({}, async (server) => {
+      const { page: p, context } = await page(server);
+      await p.click('[data-station="engineers"] [data-job]');
+      const selected = () => p.$$eval('[data-selected="true"]', (n) => n.map((e) => e.textContent));
+      const before = await selected();
+      assert.equal(before.length, 1);
+      await openChat(p);
+      await p.focus("#chat-log");
+      for (const key of ["ArrowDown", "ArrowUp", "ArrowRight", "?", "o", "/"]) await p.keyboard.press(key);
+      assert.deepEqual(await selected(), before);
+      assert.equal(await p.isHidden("#filter"), true);
+      await p.focus(".chat-send");
+      await p.keyboard.press("Escape");
+      assert.equal(await p.isHidden("#chat"), true);
+      assert.deepEqual(await selected(), before);
+      await context.close();
     }));
 
   it("shows tool input and a result on demand", () =>

@@ -213,7 +213,7 @@ With `--chat`, `GET /chat/dirs` SHALL answer, after the Host check (421) and a s
 ### Requirement: Chat panel
 On a server started with `--chat` the page SHALL load `/chat.css` and `/chat.js` and show a `Chat` button in the footer that opens one chat pane between the board and the footer; without `--chat` the page SHALL be unchanged and load neither file. The pane SHALL hold a directory picker filled from `GET /chat/dirs` the first time the pane opens, a prompt box where Enter sends and Shift+Enter adds a line, a Send button and a Stop button, and a log. Each send SHALL be one `POST /chat` with the chosen directory and the token from the page's `<meta name="team-watch-chat">`; the pane SHALL remember the `session_id` from the `session` event of its turns and send it with the next message, and Stop SHALL send it to `POST /chat/stop`. While a turn runs Send SHALL be off, the pane SHALL say a turn is running, and an `exit` event SHALL end that state.
 
-The pane SHALL render `text` as the assistant's message, a `tool_use` as its name and a one-line summary of its input that expands to the whole input, a `tool_result` collapsed and cut to 2000 characters with the cut said, `error` and `result` errors as errors, and `exit` with its code or signal and the standard error tail. Every string from Claude, and every error text of a failed request, SHALL be put in the page with `textContent`, never `innerHTML` or any other parser. The log SHALL stay at the bottom as events arrive unless the user has scrolled up, and SHALL jump to the bottom when the user sends. The pane SHALL take chat events from the page's one `/events` stream, SHALL show an event once however often the stream replays it, and SHALL NOT make the board, its keys or its selection behave differently. At 390 px the open pane SHALL fit the width with no sideways scroll and leave the board and footer reachable.
+The pane SHALL render `text` as the assistant's message, a `tool_use` as its name and a one-line summary of its input that expands to the whole input, a `tool_result` collapsed and cut to 2000 characters with the cut said, `error` and `result` errors as errors, and `exit` with its code or signal and the standard error tail. Every string from Claude, and every error text of a failed request, SHALL be put in the page with `textContent`, never `innerHTML` or any other parser. The log SHALL stay at the bottom as events arrive unless the user has scrolled up, and SHALL jump to the bottom when the user sends. The pane SHALL take chat events from the page's one `/events` stream, SHALL show only the events of turns it started (never another tab's turns or the replayed ring of earlier turns), SHALL show an event once however often the stream replays it, and SHALL NOT make the board, its keys or its selection behave differently: keys pressed with focus inside the pane SHALL not reach the board's shortcuts. At 390 px the open pane SHALL fit the width with no sideways scroll and leave the board and footer reachable.
 
 #### Scenario: Flag off
 - **WHEN** the page is served without `--chat`
@@ -242,6 +242,14 @@ The pane SHALL render `text` as the assistant's message, a `tool_use` as its nam
 #### Scenario: Reconnect without duplicates
 - **WHEN** the event stream drops and reconnects and the server replays events the pane has shown
 - **THEN** each event is in the log once
+
+#### Scenario: Another pane's turn
+- **WHEN** a turn is started from another tab, or already ran before this page loaded
+- **THEN** this pane's log shows none of its events and its next send does not resume its session
+
+#### Scenario: Keys stay in the pane
+- **WHEN** focus is on the chat log or a chat button and an arrow key, `?`, `o`, `/` or Esc is pressed with a board job selected
+- **THEN** the board selection, filter and help are unchanged, and Esc closes only the pane
 
 #### Scenario: Phone width
 - **WHEN** the pane is open at 390 px

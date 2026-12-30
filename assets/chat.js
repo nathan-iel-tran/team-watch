@@ -74,6 +74,8 @@
     sending: false,
     lastSeq: 0,
     stopping: false,
+    mine: new Set(),
+    held: [],
     sessions: new Map(),
     exits: new Set(),
     tools: new Map(),
@@ -176,6 +178,8 @@
   }
 
   function endTurn() {
+    state.mine.delete(state.turn);
+    state.tools.clear();
     state.turn = null;
     state.stopping = false;
     paint();
@@ -183,10 +187,10 @@
 
   function note(event) {
     if (event.type === "session") {
-      state.sessions.set(event.turn, event.session_id);
+      if (state.sending) state.sessions.set(event.turn, event.session_id);
       if (event.turn === state.turn) state.session = event.session_id;
     } else if (event.type === "exit") {
-      state.exits.add(event.turn);
+      if (state.sending) state.exits.add(event.turn);
       if (event.turn === state.turn) endTurn();
     }
     paint();
@@ -226,8 +230,10 @@
       line("error", `A chat event could not be read: ${error.message}`);
       return;
     }
+    const own = state.mine.has(event.turn);
     note(event);
-    show(event);
+    if (own) show(event);
+    else if (state.sending) state.held.push(event);
   }
 
   document.addEventListener("team-watch:stream", (message) => {
@@ -285,10 +291,21 @@
   function adopt(turn) {
     state.sending = false;
     state.turn = turn;
+    state.mine.add(turn);
     const session = state.sessions.get(turn);
     if (session) state.session = session;
-    if (state.exits.has(turn)) endTurn();
+    const exited = state.exits.has(turn);
+    const own = state.held.filter((event) => event.turn === turn);
+    forget();
+    own.forEach(show);
+    if (exited) endTurn();
     else paint();
+  }
+
+  function forget() {
+    state.held = [];
+    state.sessions.clear();
+    state.exits.clear();
   }
 
   async function submit() {
@@ -307,6 +324,7 @@
       adopt(answer.turn);
     } catch (error) {
       state.sending = false;
+      forget();
       line("error", `Not sent: ${error.message}`);
       if (!prompt.value) prompt.value = text;
       paint();

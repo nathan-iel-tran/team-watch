@@ -1201,6 +1201,7 @@
 
   function onKey(event) {
     if (event.metaKey || event.ctrlKey || event.altKey || !state.model) return;
+    if (event.target.closest?.("#chat")) return;
     if (event.target === filterBox) return onFilterKey(event);
     if (typing(event.target)) return;
     const keys = {
