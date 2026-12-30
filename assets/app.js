@@ -301,6 +301,20 @@
     return job.title ? el("span", "need-title", job.title) : el("span", "need-title missing", missingTitle(job));
   }
 
+  const NEED_KIND = { failed: "Failed", blocked: "Blocked", question: "Needs your answer" };
+
+  function waitingSince(job) {
+    return [job.ended, job.started].find((t) => typeof t === "string" && !Number.isNaN(Date.parse(t))) ?? null;
+  }
+
+  function metaLine(job) {
+    const meta = el("span", "need-meta", NEED_KIND[job.status] ?? "Needs a human");
+    const since = waitingSince(job);
+    if (since) meta.append(" · waiting ", agoSpan(since));
+    if (job.pr_url) meta.append(` · PR ${CI_TEXT[job.ci] ?? CI_TEXT.unknown}`);
+    return meta;
+  }
+
   function paintNeeds(st) {
     const section = station("needs_you");
     const head = resetHead(section, st);
@@ -311,7 +325,7 @@
       const item = el("div", "need");
       item.append(pill(job));
       if (job.stale_since) item.append(staleNote(job));
-      item.append(titleLine(job));
+      item.append(titleLine(job), metaLine(job));
       const why = job.question ?? job.reason;
       if (why) item.append(el("span", "reason", why));
       return item;
@@ -658,6 +672,8 @@
       since.append(agoSpan(job.stale_since));
       fact(list, "Stale", since);
     }
+    const waiting = where === "needs_you" ? waitingSince(job) : null;
+    if (waiting) fact(list, "Waiting", agoSpan(waiting));
     if (job.stuck) fact(list, "Stuck", stuckFact(job.stuck));
     if (slot) {
       const step = el("span");
