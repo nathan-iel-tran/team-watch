@@ -83,7 +83,7 @@ describe("the meta line of a Needs you row", () => {
       async (page) => {
         assert.equal(await metaOf(page, "example-owner/web#6"), "Blocked · waiting 3d");
         await page.click(`${NEEDS} [data-job="example-owner/web#6"]`);
-        assert.match(await page.textContent("#panel .facts"), /Waiting3d/);
+        assert.equal(await page.textContent("#panel .facts [data-since]"), "3d");
       },
       { fakeClock: true },
     );
@@ -101,7 +101,7 @@ describe("the meta line of a Needs you row", () => {
       async (page) => {
         assert.equal(await metaOf(page, "example-owner/app#7"), "Needs your answer · waiting 28m");
         assert.equal(await metaOf(page, "example-owner/web#6"), "Failed");
-        assert.equal(await page.$(`${NEEDS} .need:has([data-job="example-owner/web#6"]) [data-ago]`), null);
+        assert.equal(await page.$(`${NEEDS} .need:has([data-job="example-owner/web#6"]) [data-since], ${NEEDS} .need:has([data-job="example-owner/web#6"]) [data-ago]`), null);
       },
       { fakeClock: true },
     );
@@ -196,7 +196,8 @@ describe("the Waiting fact in the panel", () => {
       model,
       async (page) => {
         await page.click(`${NEEDS} [data-job="example-owner/web#6"]`);
-        assert.match(await page.textContent("#panel .facts"), /Waiting28m/);
+        assert.equal(await page.textContent("#panel .facts [data-since]"), "28m");
+        assert.equal(await page.$("#panel .facts [data-ago]"), null);
         await page.click('[data-station="handoff"] [data-job]');
         assert.ok(!/Waiting/.test(await page.textContent("#panel .facts")));
       },
@@ -260,6 +261,79 @@ describe("long ages in days", () => {
     model.header.github_at = hoursBefore(model, 23);
     await served(model, async (page) => {
       assert.equal(await page.textContent('[data-meta="github"]'), "GitHub 23h ago");
+    });
+  });
+
+  it("switches to days at exactly 24 hours and not a second before", async () => {
+    const model = modelWith((jobs, m) => {
+      jobs["web#6"].status = "blocked";
+      jobs["web#6"].ended = hoursBefore(m, 24);
+      jobs["app#7"].ended = new Date(Date.parse(m.now) - (86400 - 1) * 1000).toISOString();
+    });
+    model.header.github_at = hoursBefore(model, 24);
+    await served(model, async (page) => {
+      assert.equal(await metaOf(page, "example-owner/web#6"), "Blocked · waiting 1d");
+      assert.match(await metaOf(page, "example-owner/app#7"), /^Needs your answer · waiting 23h$/);
+      assert.equal(await page.textContent('[data-meta="github"]'), "GitHub 1d ago");
+    });
+  });
+
+  it("switches an engineer's run to days at exactly 24 hours", async () => {
+    const model = once("stuck");
+    model.stations.engineers.slots[0].elapsed_s = 86400;
+    model.stations.engineers.slots[2].elapsed_s = 86399;
+    await served(
+      model,
+      async (page) => {
+        const elapsed = await page.$$eval(".card .elapsed", (els) => els.map((e) => e.textContent));
+        assert.ok(elapsed.includes("1d 0h") && elapsed.includes("23h 59m"), `${elapsed}`);
+      },
+      { fakeClock: true },
+    );
+  });
+
+  it("writes a stale age past a day in days", async () => {
+    const model = once("healthy");
+    model.stations.intake.state = "unknown";
+    model.stations.intake.error = "example-owner: gh exited 1";
+    model.stations.intake.jobs = model.stations.intake.jobs.map((j) => ({ ...j, stale_since: hoursBefore(model, 30) }));
+    await served(model, async (page) => {
+      assert.equal(await page.textContent('[data-station="intake"] .stale-note'), "stale 1d ago");
+    });
+  });
+
+  it("writes a stuck age past a day in days", async () => {
+    const model = once("stuck");
+    const gone = model.stations.engineers.slots.find((s) => s.job.issue === 51);
+    gone.job.stuck.since = hoursBefore(model, 52);
+    await served(model, async (page) => {
+      assert.equal(await page.textContent('.card[data-job="example-owner/app#51"] [data-ago]'), "2d ago");
+    });
+  });
+
+  it("reads zero for an age whose time is ahead of the page clock", async () => {
+    const model = modelWith((jobs, m) => {
+      jobs["web#6"].ended = new Date(Date.parse(m.now) + 5 * 60 * 1000).toISOString();
+    });
+    model.header.github_at = new Date(Date.parse(model.now) + 5 * 60 * 1000).toISOString();
+    await served(
+      model,
+      async (page) => {
+        assert.equal(await metaOf(page, "example-owner/web#6"), "Failed · waiting 0s");
+        assert.equal(await page.textContent('[data-meta="github"]'), "GitHub 0s ago");
+      },
+      { fakeClock: true },
+    );
+  });
+
+  it("reads ? for an age with no parseable time", async () => {
+    const model = once("open-prs");
+    model.header.github_at = "not a time";
+    model.prs.jobs[0].created = "not a time";
+    await served(model, async (page) => {
+      assert.equal(await page.textContent('[data-meta="github"]'), "GitHub ?");
+      assert.ok((await page.$$eval("#panel .pr-age", (els) => els.map((e) => e.textContent))).includes("?"));
+      assert.equal(await page.$$eval("[data-ago]", (els) => els.filter((e) => /NaN/.test(e.textContent)).length), 0);
     });
   });
 });

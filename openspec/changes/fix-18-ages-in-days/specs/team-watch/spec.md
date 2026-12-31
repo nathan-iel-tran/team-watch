@@ -33,7 +33,7 @@ The detail panel of a Needs you job SHALL show a `Waiting` fact with the same te
 ## ADDED Requirements
 
 ### Requirement: Ages in days
-Every `ago` age on the page (Open PRs, stuck since, stale since, the `GitHub` age in the top bar) SHALL read `<n>d ago` when it is 24 hours or more, `n` rounded down, and stay `<n>s ago`, `<n>m ago` or `<n>h ago` under 24 hours. An engineer's run elapsed time SHALL read `<n>d <n>h` when it is 24 hours or more and stay as it is under 24 hours. An age with no parseable time SHALL be left out as before.
+Every `ago` age on the page (Open PRs, stuck since, stale since, the `GitHub` age in the top bar) SHALL read `<n>d ago` when it is 24 hours or more, `n` rounded down, and stay `<n>s ago`, `<n>m ago` or `<n>h ago` under 24 hours. An engineer's run elapsed time SHALL read `<n>d <n>h` when it is 24 hours or more and stay as it is under 24 hours. An age whose time does not parse SHALL read `?`, never `NaN`. An age whose time is ahead of the page clock SHALL read `0s`.
 
 #### Scenario: An old PR
 - **WHEN** an Open PRs row's PR was created 98 hours ago, and another 5 hours ago

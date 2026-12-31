@@ -6,5 +6,5 @@
 
 ## 3. Docs and gates
 - [x] 3.1 README line, changelog fragment
-- [x] 3.2 After screenshots at 390 px and 1280 px (`docs/screenshots/fix-16/after/`)
+- [x] 3.2 After screenshots at 390 px and 1280 px (`docs/screenshots/fix-18/after/`)
 - [x] 3.3 `openspec validate --all --strict`; cargo test, clippy, fmt; `npm test`

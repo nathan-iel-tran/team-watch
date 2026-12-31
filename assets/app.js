@@ -107,6 +107,7 @@
   }
 
   function formatSpan(seconds) {
+    if (!Number.isFinite(seconds)) return "?";
     const s = Math.max(0, Math.floor(seconds));
     if (s < 60) return `${s}s`;
     if (s < 3600) return `${Math.floor(s / 60)}m`;
@@ -114,7 +115,7 @@
     return `${Math.floor(s / 86400)}d`;
   }
 
-  const formatAgo = (seconds) => `${formatSpan(seconds)} ago`;
+  const formatAgo = (seconds) => (Number.isFinite(seconds) ? `${formatSpan(seconds)} ago` : "?");
 
   function formatDay(iso) {
     const match = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
