@@ -55,6 +55,10 @@ describe("a run that finished normally", () => {
     assert.ok(facts.some((f) => f.includes("finished, waiting for the next tick")), facts.join("|"));
     assert.ok(!facts.some((f) => f.includes("process gone")), facts.join("|"));
     assert.ok(!facts.some((f) => f.startsWith("Stuck")), facts.join("|"));
+    assert.ok(facts.includes("1 · finished"), facts.join("|"));
+    await page.click(card("web#72"));
+    const crashed = await page.$$eval(".facts > *", (els) => els.map((e) => e.textContent));
+    assert.ok(crashed.includes("1 · gone"), crashed.join("|"));
     await context.close();
   });
 });
