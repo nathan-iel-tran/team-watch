@@ -102,15 +102,20 @@
     const s = Math.max(0, Math.floor(seconds));
     if (s < 60) return `${s}s`;
     if (s < 3600) return `${Math.floor(s / 60)}m`;
-    return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+    return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
   }
 
-  function formatAgo(seconds) {
+  function formatSpan(seconds) {
+    if (!Number.isFinite(seconds)) return "?";
     const s = Math.max(0, Math.floor(seconds));
-    if (s < 60) return `${s}s ago`;
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-    return `${Math.floor(s / 3600)}h ago`;
+    if (s < 60) return `${s}s`;
+    if (s < 3600) return `${Math.floor(s / 60)}m`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h`;
+    return `${Math.floor(s / 86400)}d`;
   }
+
+  const formatAgo = (seconds) => (Number.isFinite(seconds) ? `${formatSpan(seconds)} ago` : "?");
 
   function formatDay(iso) {
     const match = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
@@ -163,6 +168,12 @@
     const age = el("span");
     age.dataset.ago = since;
     return age;
+  }
+
+  function waitSpan(since) {
+    const wait = el("span");
+    wait.dataset.since = since;
+    return wait;
   }
 
   function staleNote(job) {
@@ -315,7 +326,7 @@
   function metaLine(job) {
     const meta = el("span", "need-meta", NEED_KIND[job.status] ?? "Needs a human");
     const since = waitingSince(job);
-    if (since) meta.append(" · waiting ", agoSpan(since));
+    if (since) meta.append(" · waiting ", waitSpan(since));
     if (job.pr_url) meta.append(` · PR ${CI_TEXT[job.ci] ?? CI_TEXT.unknown}`);
     return meta;
   }
@@ -678,7 +689,7 @@
       fact(list, "Stale", since);
     }
     const waiting = where === "needs_you" ? waitingSince(job) : null;
-    if (waiting) fact(list, "Waiting", agoSpan(waiting));
+    if (waiting) fact(list, "Waiting", waitSpan(waiting));
     if (job.stuck) fact(list, "Stuck", stuckFact(job.stuck));
     if (slot) {
       const step = el("span");
@@ -1062,6 +1073,9 @@
     });
     document.querySelectorAll("[data-ago]").forEach((n) => {
       n.textContent = formatAgo((nowMs() - Date.parse(n.dataset.ago)) / 1000);
+    });
+    document.querySelectorAll("[data-since]").forEach((n) => {
+      n.textContent = formatSpan((nowMs() - Date.parse(n.dataset.since)) / 1000);
     });
     document.querySelectorAll(".card:is([data-stuck], [data-finished]) .run").forEach((n) => {
       n.title = n.textContent;
