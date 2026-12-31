@@ -1740,6 +1740,57 @@ fn ending_a_stream_whose_client_stays_reports_nothing() {
     assert!(!stderr.contains("team-watch:"), "{stderr}");
 }
 
+fn asked_for_events_with(watch: server::Spawn) {
+    let mut config = quiet_config();
+    config.watch = watch;
+    let run = start_with(config);
+    let mut stream = connect(run.port);
+    stream
+        .write_all(
+            format!(
+                "GET /events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+                run.port
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    assert_eq!(answer, b"", "a stream that is not watched is not served");
+    eventually("the slot is free", || run.server.open_streams() == 0);
+    assert_eq!(run.server.open_watchers(), 0);
+}
+
+#[test]
+fn a_stream_whose_watcher_cannot_start_is_closed_unserved() {
+    asked_for_events_with(|_| Err(io::Error::other("no threads left")));
+}
+
+#[test]
+fn a_stream_reset_before_its_watcher_starts_is_closed_unserved() {
+    asked_for_events_with(|_| Err(io::ErrorKind::ConnectionReset.into()));
+}
+
+#[test]
+fn a_watcher_that_cannot_start_is_reported_once_with_its_reason() {
+    let stderr = stderr_of("a_stream_whose_watcher_cannot_start_is_closed_unserved");
+    let reported: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("team-watch:"))
+        .collect();
+    assert_eq!(
+        reported,
+        ["team-watch: event stream ended: no threads left"],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_reset_before_the_watcher_starts_is_not_reported() {
+    let stderr = stderr_of("a_stream_reset_before_its_watcher_starts_is_closed_unserved");
+    assert!(!stderr.contains("team-watch:"), "{stderr}");
+}
+
 #[test]
 fn a_stalled_stream_leaves_no_watcher_behind() {
     let run = start_with(quiet_config());

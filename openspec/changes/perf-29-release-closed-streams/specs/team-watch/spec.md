@@ -57,7 +57,7 @@
 
 #### Scenario: Watch cannot start
 - **WHEN** a second handle on the socket cannot be made, the socket refuses its timeout with no error pending, or no thread can be started
-- **THEN** the stream ends with that reason, and a socket that refuses its timeout because the client already reset it counts as a client that left
+- **THEN** the connection is closed with nothing sent, its slot is freed and one line on standard error names that reason, and a socket that refuses its timeout because the client already reset it counts as a client that left, which is not reported
 
 #### Scenario: Watch fails
 - **WHEN** the read that watches for the hang-up fails for a reason other than the client leaving

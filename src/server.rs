@@ -59,7 +59,12 @@ pub struct Config {
     pub runner: Runner,
     /// A chat turn that runs longer than this is ended.
     pub turn_timeout: Duration,
+    /// Starts the thread that watches an open `/events` stream for its client hanging up.
+    pub watch: Spawn,
 }
+
+/// Runs the work it is given on a thread of its own, or says why it cannot.
+pub type Spawn = fn(Box<dyn FnOnce() + Send>) -> io::Result<()>;
 
 impl Config {
     pub fn new(now: Now, zone: TimeZone) -> Self {
@@ -74,6 +79,7 @@ impl Config {
             chat: None,
             runner: Runner::new(),
             turn_timeout: chat::DEFAULT_TURN_TIMEOUT,
+            watch: on_a_thread,
         }
     }
 }
@@ -899,7 +905,8 @@ impl Context {
                 drop(watching);
             }
         };
-        let outcome = serve_watched(&mut stream, on_a_thread, hung_up, Gone::Client, |stream| {
+        let watch = self.config.watch;
+        let outcome = serve_watched(&mut stream, watch, hung_up, Gone::Client, |stream| {
             self.stream_events(stream, resume, chat_ok, &gone)
         });
         match outcome {
