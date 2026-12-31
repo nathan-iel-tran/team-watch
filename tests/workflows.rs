@@ -378,41 +378,145 @@ fn the_coverage_job_uploads_one_pinned_lcov_report() {
     );
 }
 
+const PAGE_TEST_PATTERN: &str = "\"tests/page/*.test.mjs\"";
+
+fn bracketed_list(lines: &[String], key: &str) -> Vec<String> {
+    let line = lines
+        .iter()
+        .find_map(|line| line.strip_prefix(key))
+        .unwrap_or_else(|| panic!("no {key:?} line"));
+    line.trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or_else(|| panic!("{key:?} is not a flow list: {line:?}"))
+        .split(',')
+        .map(|item| item.trim().to_string())
+        .collect()
+}
+
+fn shard_count_in_test_command(lines: &[String]) -> usize {
+    let command = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("run: node --test "))
+        .expect("no node --test step");
+    let rest = command
+        .strip_prefix("--test-shard=${{ matrix.shard }}/")
+        .unwrap_or_else(|| {
+            panic!("the shard flag must come first, before the pattern: {command:?}")
+        });
+    let (count, pattern) = rest
+        .split_once(' ')
+        .unwrap_or_else(|| panic!("no file pattern after the flag: {command:?}"));
+    assert_eq!(pattern, PAGE_TEST_PATTERN);
+    count
+        .parse()
+        .unwrap_or_else(|_| panic!("shard count is not a number: {command:?}"))
+}
+
 #[test]
-fn the_page_tests_record_app_js_coverage_and_upload_it() {
+fn the_page_tests_run_three_shards_that_cover_every_file() {
+    let job = ci_job("page-tests");
+    assert!(
+        job.lines.contains(&"fail-fast: false".to_string()),
+        "one failing shard must not hide the others"
+    );
+    let shards = bracketed_list(&job.lines, "shard:");
+    let count = shard_count_in_test_command(&job.lines);
+    let expected: Vec<String> = (1..=count).map(|n| n.to_string()).collect();
+    assert_eq!(
+        shards, expected,
+        "the matrix must list exactly 1..={count}, the shard count in the test command"
+    );
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn a_matrix_that_drops_a_shard_or_a_flag_after_the_pattern_is_found() {
+    let job = |matrix: &str, command: &str| {
+        vec![
+            format!("shard: {matrix}"),
+            format!("run: node --test {command}"),
+        ]
+    };
+    let good = job(
+        "[1, 2, 3]",
+        "--test-shard=${{ matrix.shard }}/3 \"tests/page/*.test.mjs\"",
+    );
+    assert_eq!(shard_count_in_test_command(&good), 3);
+    assert_eq!(bracketed_list(&good, "shard:"), ["1", "2", "3"]);
+    assert_ne!(
+        bracketed_list(&job("[1, 3]", ""), "shard:"),
+        ["1", "2", "3"]
+    );
+    let after = job(
+        "[1, 2, 3]",
+        "\"tests/page/*.test.mjs\" --test-shard=${{ matrix.shard }}/3",
+    );
+    assert!(std::panic::catch_unwind(|| shard_count_in_test_command(&after)).is_err());
+}
+
+#[test]
+fn the_page_tests_record_app_js_coverage_and_upload_each_shards_raw_files() {
     let job = ci_job("page-tests");
     let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
     let order = in_order(
         &lines,
         &[
-            "run: npm test",
+            "run: node --test --test-shard=${{ matrix.shard }}/3 \"tests/page/*.test.mjs\"",
             "TEAM_WATCH_JS_COVERAGE: coverage-v8",
-            "- run: node tests/page/jslcov.mjs coverage-v8 coverage-js/lcov.info",
-            "name: coverage-js",
-            "path: coverage-js/lcov.info",
+            "name: coverage-v8-${{ matrix.shard }}",
+            "path: coverage-v8",
         ],
     );
     assert_eq!(order, Ok(()));
+    assert!(
+        !job.lines.iter().any(|line| line.contains("jslcov")),
+        "jslcov fails on a shard without coverage for an asset: run it once in merge-coverage"
+    );
+    assert!(job.lines.contains(&"if-no-files-found: error".to_string()));
 }
 
 #[test]
-fn the_merged_report_joins_the_rust_and_the_page_script_reports() {
+fn the_merged_report_reads_every_shard_then_runs_jslcov_once_and_joins_the_rust_report() {
+    let page = ci_job("page-tests");
     let job = ci_job("merge-coverage");
-    let lines = job.lines;
+    let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
     for expected in [
         "needs: [coverage, page-tests]",
         "pattern: coverage-*",
-        "- run: awk 1 parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info",
         "name: coverage-report",
         "path: merged/lcov.info",
         "runs-on: ubuntu-latest",
     ] {
-        assert!(
-            lines.contains(&expected.to_string()),
-            "missing {expected:?}"
-        );
+        assert!(lines.contains(&expected), "missing {expected:?}");
     }
     assert!(job.timeout.is_some(), "the merge job has no timeout");
+    let shards = bracketed_list(&page.lines, "shard:").join(" ");
+    let loop_line = format!("for shard in {shards}; do");
+    let order = in_order(
+        &lines,
+        &[
+            "- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "pattern: coverage-*",
+            loop_line.as_str(),
+            "- run: node tests/page/jslcov.mjs v8 coverage-js/lcov.info",
+            "- run: awk 1 parts/coverage-rust/lcov.info coverage-js/lcov.info > merged/lcov.info",
+            "path: merged/lcov.info",
+        ],
+    );
+    assert_eq!(order, Ok(()));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("- uses: actions/setup-node@")),
+        "jslcov needs node"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("parts/coverage-v8-$shard/")),
+        "each shard's artifact directory is read"
+    );
 }
 
 #[test]
@@ -495,7 +599,7 @@ fn the_page_tests_run_the_headless_shell_cached_by_the_lockfile() {
             "path: ~/.cache/ms-playwright",
             "- run: npx playwright-core install --only-shell chromium",
             r#"echo "TEAM_WATCH_CHROME=$shell" >> "$GITHUB_ENV""#,
-            "run: npm test",
+            "run: node --test --test-shard=${{ matrix.shard }}/3 \"tests/page/*.test.mjs\"",
         ],
     );
     assert_eq!(order, Ok(()));

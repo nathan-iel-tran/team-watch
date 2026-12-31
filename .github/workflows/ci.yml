@@ -72,14 +72,27 @@ jobs:
   merge-coverage:
     needs: [coverage, page-tests]
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*
           path: parts
+      - name: Gather every shard's raw coverage
+        run: |
+          mkdir v8
+          for shard in 1 2 3; do
+            for file in parts/coverage-v8-$shard/*.json; do
+              cp "$file" "v8/$(basename "$file" .json)-s$shard.json"
+            done
+          done
+      - run: node tests/page/jslcov.mjs v8 coverage-js/lcov.info
       - run: mkdir merged
-      - run: awk 1 parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info
+      - run: awk 1 parts/coverage-rust/lcov.info coverage-js/lcov.info > merged/lcov.info
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
@@ -134,6 +147,10 @@ jobs:
         run: /tmp/gitleaks git --redact --verbose .
 
   page-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -155,14 +172,14 @@ jobs:
           echo "TEAM_WATCH_CHROME=$shell" >> "$GITHUB_ENV"
           "$shell" --version
       - name: Page tests
-        run: npm test
+        run: node --test --test-shard=${{ matrix.shard }}/3 "tests/page/*.test.mjs"
         env:
           TEAM_WATCH_JS_COVERAGE: coverage-v8
-      - run: node tests/page/jslcov.mjs coverage-v8 coverage-js/lcov.info
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-js
-          path: coverage-js/lcov.info
+          name: coverage-v8-${{ matrix.shard }}
+          path: coverage-v8
+          if-no-files-found: error
 
   public-safety:
     runs-on: ubuntu-latest

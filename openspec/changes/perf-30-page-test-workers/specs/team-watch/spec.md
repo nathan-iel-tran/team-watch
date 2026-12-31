@@ -1,12 +1,23 @@
 ## ADDED Requirements
 
-### Requirement: Page tests run several files at once
-`npm test` SHALL run the page-test files with a fixed `--test-concurrency` and no page test SHALL depend on running alone: each file SHALL use its own ephemeral ports, its own temporary directories and its own coverage file names.
+### Requirement: Page tests run in three CI shards
+The CI `page-tests` job SHALL be a matrix of shards numbered exactly `1..=N`, where N is the denominator of the `--test-shard` flag in its test command, placed before the file pattern, so every `tests/page/*.test.mjs` file runs in exactly one shard. A failing shard SHALL NOT cancel the others.
 
-#### Scenario: Parallel run
-- **WHEN** `npm test` runs on a runner with fewer cores than the configured concurrency
-- **THEN** the same tests pass as with the default concurrency and none is skipped, retried or given a longer timeout
+#### Scenario: Every file runs once
+- **WHEN** the three shards finish
+- **THEN** their test counts add up to the count of one unsharded run and each page-test file ran in exactly one shard
 
-#### Scenario: Coverage
-- **WHEN** `TEAM_WATCH_JS_COVERAGE` is set during a parallel run
-- **THEN** `tests/page/jslcov.mjs` finds coverage for both `assets/app.js` and `assets/chat.js`
+#### Scenario: A shard is dropped
+- **WHEN** the matrix lists a different set of shards than `1..=N`
+- **THEN** `tests/workflows.rs` fails
+
+### Requirement: JS coverage is merged once from every shard's raw files
+Each shard SHALL upload its raw V8 coverage under its own artifact name. `merge-coverage` SHALL read every shard's artifact, run `tests/page/jslcov.mjs` once over all of them, and join the result with the Rust lcov. `diff-coverage` SHALL keep running in enforce mode and SHALL fail when `page-tests` or `merge-coverage` failed.
+
+#### Scenario: Coverage matches an unsharded run
+- **WHEN** the merged lcov is compared with the lcov of one unsharded run
+- **THEN** the files and lines match, and a line is covered in one exactly when it is covered in the other
+
+#### Scenario: A shard fails
+- **WHEN** a shard fails
+- **THEN** `merge-coverage` does not run and `diff-coverage` fails rather than being skipped
