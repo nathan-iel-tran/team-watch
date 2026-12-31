@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   pr-template:
-    uses: nathan-iel-tran/.github/.github/workflows/pr-template-check.yml@b4799f9f5ed49bcbb91c136cb5c5df328645625e
+    uses: nathan-iel-tran/.github/.github/workflows/pr-template-check.yml@ea17fa0d5e6a2a6738395cf52c0f1083e19a017c
     with:
-      ref: b4799f9f5ed49bcbb91c136cb5c5df328645625e
+      ref: ea17fa0d5e6a2a6738395cf52c0f1083e19a017c
       runs_on: '"ubuntu-latest"'

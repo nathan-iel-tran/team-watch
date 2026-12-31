@@ -68,19 +68,28 @@ fn existing_git_path(dir: &Path, git_path: &str) -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
+fn nearest_existing_ref_path(dir: &Path, reference: &str) -> Option<PathBuf> {
+    Path::new(reference)
+        .ancestors()
+        .take_while(|ancestor| ancestor.components().count() >= 2)
+        .find_map(|ancestor| existing_git_path(dir, ancestor.to_str()?))
+}
+
 pub fn git_paths_to_watch(dir: &Path) -> Vec<PathBuf> {
-    let mut names = vec![
-        "HEAD".to_owned(),
-        "index".to_owned(),
-        "packed-refs".to_owned(),
-    ];
-    if let Ok(reference) = git(dir, &["symbolic-ref", "-q", "HEAD"]) {
-        names.push(reference);
-    }
-    names
+    let mut paths: Vec<PathBuf> = ["HEAD", "packed-refs", "reftable"]
         .iter()
         .filter_map(|name| existing_git_path(dir, name))
-        .collect()
+        .collect();
+    if let Ok(common) = git(dir, &["rev-parse", "--git-common-dir"]) {
+        let common = dir.join(common).join("reftable");
+        if common.exists() && !paths.contains(&common) {
+            paths.push(common);
+        }
+    }
+    if let Ok(reference) = git(dir, &["symbolic-ref", "-q", "HEAD"]) {
+        paths.extend(nearest_existing_ref_path(dir, &reference));
+    }
+    paths
 }
 
 fn main() {

@@ -5,7 +5,7 @@ The page SHALL show, above the flow line and without changing its layout, one ca
 
 #### Scenario: Idle sprites animate
 - **WHEN** no job is in a role's hands
-- **THEN** its sprite is idle and a `steps()` animation is running on it
+- **THEN** its sprite is idle and a `steps()` animation is running under it
 
 #### Scenario: A stuck or Needs you job blocks its role
 - **WHEN** a job in a role's hands is stuck or at Needs you

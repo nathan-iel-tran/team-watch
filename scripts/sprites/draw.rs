@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use team_watch::sprites::{crc32, CELL, ROLES, STATES};
 
 const COUNTS: [u32; 4] = [2, 4, 2, 2];
@@ -182,6 +184,131 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend(crc32(&body).to_be_bytes());
 }
 
+const LEN_BASE: [usize; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
+const LEN_EXTRA: [u32; 29] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DIST_BASE: [usize; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DIST_EXTRA: [u32; 30] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
+];
+const MAX_MATCH: usize = 258;
+
+struct BitWriter {
+    bytes: Vec<u8>,
+    used: u32,
+}
+
+impl BitWriter {
+    fn bits(&mut self, value: usize, count: u32) {
+        for shift in 0..count {
+            if self.used == 0 {
+                self.bytes.push(0);
+            }
+            let last = self.bytes.len() - 1;
+            self.bytes[last] |= (((value >> shift) & 1) as u8) << self.used;
+            self.used = (self.used + 1) % 8;
+        }
+    }
+
+    fn code(&mut self, code: usize, count: u32) {
+        for shift in (0..count).rev() {
+            self.bits((code >> shift) & 1, 1);
+        }
+    }
+
+    fn literal_or_length(&mut self, symbol: usize) {
+        match symbol {
+            0..=143 => self.code(0x30 + symbol, 8),
+            144..=255 => self.code(0x190 + symbol - 144, 9),
+            256..=279 => self.code(symbol - 256, 7),
+            _ => self.code(0xc0 + symbol - 280, 8),
+        }
+    }
+
+    fn pair(&mut self, len: usize, dist: usize) {
+        let slot = LEN_BASE.iter().rposition(|base| *base <= len).unwrap();
+        self.literal_or_length(257 + slot);
+        self.bits(len - LEN_BASE[slot], LEN_EXTRA[slot]);
+        assert!(
+            dist <= WINDOW,
+            "match {dist} bytes back is outside the window"
+        );
+        let slot = DIST_BASE.iter().rposition(|base| *base <= dist).unwrap();
+        self.code(slot, 5);
+        self.bits(dist - DIST_BASE[slot], DIST_EXTRA[slot]);
+    }
+}
+
+const WINDOW: usize = 32768;
+
+fn run_at(bytes: &[u8], at: usize, from: usize) -> usize {
+    let limit = (bytes.len() - at).min(MAX_MATCH);
+    (0..limit)
+        .take_while(|k| bytes[at + k] == bytes[from + k])
+        .count()
+}
+
+fn longest_match(bytes: &[u8], at: usize, seen: &HashMap<[u8; 3], Vec<usize>>) -> (usize, usize) {
+    let Some(key) = bytes.get(at..at + 3) else {
+        return (0, 0);
+    };
+    let Some(earlier) = seen.get(key) else {
+        return (0, 0);
+    };
+    let mut best = (0, 0);
+    for from in earlier
+        .iter()
+        .rev()
+        .take_while(|from| at - **from <= WINDOW)
+    {
+        let len = run_at(bytes, at, *from);
+        if len > best.0 {
+            best = (len, at - from);
+        }
+    }
+    best
+}
+
+/// A zlib stream holding `rows` as one fixed-Huffman deflate block with greedy longest matches.
+pub fn zlib(rows: &[u8]) -> Vec<u8> {
+    let mut writer = BitWriter {
+        bytes: vec![0x78, 0xda],
+        used: 0,
+    };
+    writer.bits(1, 1);
+    writer.bits(1, 2);
+    let mut seen: HashMap<[u8; 3], Vec<usize>> = HashMap::new();
+    let mut at = 0;
+    while at < rows.len() {
+        let (len, dist) = longest_match(rows, at, &seen);
+        let step = if len >= 3 {
+            writer.pair(len, dist);
+            len
+        } else {
+            writer.literal_or_length(usize::from(rows[at]));
+            1
+        };
+        for pos in at..at + step {
+            if let Some(key) = rows.get(pos..pos + 3) {
+                seen.entry([key[0], key[1], key[2]]).or_default().push(pos);
+            }
+        }
+        at += step;
+    }
+    writer.literal_or_length(256);
+    let mut out = writer.bytes;
+    out.extend(adler32(rows).to_be_bytes());
+    out
+}
+
 fn png(width: u32, height: u32, rows: &[u8]) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     let mut header = Vec::new();
@@ -195,19 +322,13 @@ fn png(width: u32, height: u32, rows: &[u8]) -> Vec<u8> {
     }
     chunk(&mut out, b"PLTE", &palette);
     chunk(&mut out, b"tRNS", &[0]);
-    assert!(rows.len() < 65535, "stored deflate block holds 65535 bytes");
-    let mut zlib = vec![0x78, 0x01, 1];
-    zlib.extend((rows.len() as u16).to_le_bytes());
-    zlib.extend((!(rows.len() as u16)).to_le_bytes());
-    zlib.extend(rows);
-    zlib.extend(adler32(rows).to_be_bytes());
-    chunk(&mut out, b"IDAT", &zlib);
+    chunk(&mut out, b"IDAT", &zlib(rows));
     chunk(&mut out, b"IEND", &[]);
     out
 }
 
-/// The default sheet's PNG bytes and its `frames.json`.
-pub fn sheet() -> (Vec<u8>, String) {
+/// The default sheet's width, height and filtered scanlines (filter byte 0, one index per pixel).
+pub fn scanlines() -> (u32, u32, Vec<u8>) {
     let cols: u32 = COUNTS.iter().sum();
     let (width, height) = (cols * CELL, ROLES.len() as u32 * CELL);
     let mut pixels = vec![vec![0u8; width as usize]; height as usize];
@@ -230,6 +351,12 @@ pub fn sheet() -> (Vec<u8>, String) {
         rows.push(0);
         rows.extend(line);
     }
+    (width, height, rows)
+}
+
+/// The default sheet's PNG bytes and its `frames.json`.
+pub fn sheet() -> (Vec<u8>, String) {
+    let (width, height, rows) = scanlines();
     let roles: Vec<String> = ROLES
         .iter()
         .map(|role| {

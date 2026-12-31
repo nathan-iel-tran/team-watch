@@ -10,6 +10,7 @@ expression: model(&output)
     },
     "github_at": null,
     "next_tick": "2026-12-16T21:06:00Z",
+    "next_tick_cause": null,
     "next_tick_reason": null,
     "stuck": 0,
     "truncated": false
@@ -20,6 +21,12 @@ expression: model(&output)
     "title": null
   },
   "now": "2026-12-16T21:00:00Z",
+  "prs": {
+    "drafts": 0,
+    "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+    "jobs": [],
+    "state": "unknown"
+  },
   "repos": [
     {
       "colour": 0,
@@ -118,7 +125,7 @@ expression: model(&output)
         "working": 4
       }
     },
-    "sheet": "/sprites/38b2d6b827f7d14c.png",
+    "sheet": "/sprites/8343366ad04b079d.png",
     "source": "default"
   },
   "stations": {
@@ -258,18 +265,24 @@ expression: model(&output)
   },
   "today": {
     "answered": 1,
+    "by_hand": null,
     "failed": null,
     "shipped": null
   },
   "up_next": {
     "claims": null,
+    "claims_unknown_because": [
+      "github"
+    ],
     "free_slots": 1,
     "librarian": {
       "at": "2026-12-17T14:00:00Z",
+      "cause": null,
       "reason": null
     },
     "miner": {
       "at": null,
+      "cause": null,
       "reason": "not scheduled"
     },
     "skipped": []

@@ -6,6 +6,8 @@ pub const INDEX: &str = include_str!("../assets/index.html");
 pub const APP_JS: &str = include_str!("../assets/app.js");
 pub const APP_CSS: &str = include_str!("../assets/app.css");
 pub const ICON: &str = include_str!("../assets/icon.svg");
+pub const CHAT_JS: &str = include_str!("../assets/chat.js");
+pub const CHAT_CSS: &str = include_str!("../assets/chat.css");
 pub const BUILD: &str = env!("TEAM_WATCH_BUILD");
 
 const BUILD_SLOT: &str = r#"<span data-foot="build"></span>"#;
@@ -71,6 +73,22 @@ fn inline_fonts(css: &str) -> String {
 /// The index page with the build string in its footer.
 pub fn index() -> String {
     with_build(INDEX)
+}
+
+/// The index page for a server started with `--chat`: the chat stylesheet and script, the script before
+/// `app.js` so it hears the first event stream. It holds no secret; the chat cookie comes from the launch link.
+pub fn index_with_chat() -> String {
+    index()
+        .replacen(
+            STYLE_LINK,
+            &format!("{STYLE_LINK}\n<link rel=\"stylesheet\" href=\"/chat.css\">"),
+            1,
+        )
+        .replacen(
+            SCRIPT_TAG,
+            &format!("<script src=\"/chat.js\"></script>\n{SCRIPT_TAG}"),
+            1,
+        )
 }
 
 fn with_build(index: &str) -> String {

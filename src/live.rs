@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
@@ -14,7 +15,30 @@ pub type Now = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 struct Pulse {
     generation: u64,
+    chat: u64,
+    probe: u64,
     stopped: bool,
+}
+
+/// How many chat events the ring keeps at most.
+pub const RING_EVENTS: usize = 2000;
+/// How many bytes of chat events the ring keeps at most; the newest event always stays.
+pub const RING_BYTES: usize = 4 * 1024 * 1024;
+
+struct Ring {
+    events: VecDeque<(u64, String)>,
+    bytes: usize,
+    last: u64,
+}
+
+/// What a stream waiter learned when it woke.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Signal {
+    Board(u64),
+    Chat,
+    Timeout,
+    Stopped,
+    Probe(u64),
 }
 
 /// What a waiter learned when it woke.
@@ -32,6 +56,7 @@ pub struct Shared {
     sources: RwLock<Sources>,
     pulse: Mutex<Pulse>,
     changed: Condvar,
+    ring: Mutex<Ring>,
 }
 
 impl Shared {
@@ -44,9 +69,16 @@ impl Shared {
             sources: RwLock::new(sources),
             pulse: Mutex::new(Pulse {
                 generation: 0,
+                chat: 0,
+                probe: 0,
                 stopped: false,
             }),
             changed: Condvar::new(),
+            ring: Mutex::new(Ring {
+                events: VecDeque::new(),
+                bytes: 0,
+                last: 0,
+            }),
         })
     }
 
@@ -59,6 +91,78 @@ impl Shared {
         change(&mut self.sources.write().unwrap_or_else(PoisonError::into_inner));
         self.pulse().generation += 1;
         self.changed.notify_all();
+    }
+
+    /// Appends a chat event to the in-memory ring and wakes stream waiters; the board generation does not move.
+    /// Returns the event's sequence number, which starts at 1 and only grows.
+    pub fn publish_chat(&self, data: String) -> u64 {
+        let mut ring = self.ring.lock().unwrap_or_else(PoisonError::into_inner);
+        ring.last += 1;
+        let seq = ring.last;
+        ring.bytes += data.len();
+        ring.events.push_back((seq, data));
+        while ring.events.len() > 1 && (ring.events.len() > RING_EVENTS || ring.bytes > RING_BYTES)
+        {
+            if let Some((_, old)) = ring.events.pop_front() {
+                ring.bytes -= old.len();
+            }
+        }
+        let mut pulse = self.pulse();
+        pulse.chat = pulse.chat.max(seq);
+        drop(pulse);
+        drop(ring);
+        self.changed.notify_all();
+        seq
+    }
+
+    /// The chat events after `after`, oldest first, and the newest sequence number.
+    /// With no `after`, or one past the newest (a client of an earlier run), every event the ring holds.
+    pub fn chat_since(&self, after: Option<u64>) -> (Vec<(u64, String)>, u64) {
+        let ring = self.ring.lock().unwrap_or_else(PoisonError::into_inner);
+        let from = after.filter(|n| *n <= ring.last).unwrap_or(0);
+        let events = ring
+            .events
+            .iter()
+            .filter(|(seq, _)| *seq > from)
+            .cloned()
+            .collect();
+        (events, ring.last)
+    }
+
+    /// Asks every stream waiter to check that its client is still there.
+    pub fn probe_streams(&self) {
+        self.pulse().probe += 1;
+        self.changed.notify_all();
+    }
+
+    /// Blocks until the program is stopping, a probe is past `probed`, the board generation is past `seen`,
+    /// a chat event is past `seen_chat`, or `timeout` passes.
+    pub fn wait_signal(&self, seen: u64, seen_chat: u64, probed: u64, timeout: Duration) -> Signal {
+        let deadline = Instant::now() + timeout;
+        let mut pulse = self.pulse();
+        loop {
+            if pulse.stopped {
+                return Signal::Stopped;
+            }
+            if pulse.probe > probed {
+                return Signal::Probe(pulse.probe);
+            }
+            if pulse.generation > seen {
+                return Signal::Board(pulse.generation);
+            }
+            if pulse.chat > seen_chat {
+                return Signal::Chat;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Signal::Timeout;
+            }
+            pulse = self
+                .changed
+                .wait_timeout(pulse, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     pub fn generation(&self) -> u64 {

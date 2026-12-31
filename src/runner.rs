@@ -17,6 +17,9 @@ pub const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 /// Why a command produced no output.
 #[derive(Debug)]
 pub enum RunError {
+    NotFound {
+        program: String,
+    },
     Spawn {
         program: String,
         error: String,
@@ -45,6 +48,11 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotFound { program } if program.starts_with("team-") => write!(
+                f,
+                "{program} is not on PATH, so the do-no-work team is not installed on this machine"
+            ),
+            Self::NotFound { program } => write!(f, "{program} is not on PATH"),
             Self::Spawn { program, error } => write!(f, "{program} could not start: {error}"),
             Self::Timeout { program, secs } => write!(f, "{program} timed out after {secs}s"),
             Self::Exit {
@@ -104,6 +112,12 @@ impl Runner {
         Ok(self)
     }
 
+    /// Looks commands up in `dir` only.
+    pub fn with_only_path(mut self, dir: &Path) -> Result<Self, std::env::JoinPathsError> {
+        self.path = Some(std::env::join_paths([dir])?);
+        Ok(self)
+    }
+
     pub fn with_timeouts(mut self, local: Duration, github: Duration) -> Self {
         self.local = local;
         self.github = github;
@@ -133,6 +147,43 @@ impl Runner {
         }
     }
 
+    /// Starts `program` directly, never through a shell, in `cwd` and its own process group, with a
+    /// piped stdin, stdout and stderr. On Linux it gets SIGKILL when the thread that called this ends,
+    /// so call it from a thread that lives as long as the child.
+    pub fn spawn_session(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: &Path,
+    ) -> Result<Child, RunError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            let parent = libc::getpid();
+            std::os::unix::process::CommandExt::pre_exec(&mut command, move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        command.spawn().map_err(|e| spawn_error(program, &e))
+    }
+
     fn spawn(&self, program: &str, args: &[&str]) -> Result<Child, RunError> {
         let mut command = Command::new(program);
         command
@@ -145,10 +196,18 @@ impl Runner {
         }
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        command.spawn().map_err(|e| RunError::Spawn {
-            program: program.to_string(),
-            error: e.to_string(),
-        })
+        command.spawn().map_err(|e| spawn_error(program, &e))
+    }
+}
+
+fn spawn_error(program: &str, error: &io::Error) -> RunError {
+    let program = program.to_string();
+    match error.kind() {
+        io::ErrorKind::NotFound => RunError::NotFound { program },
+        _ => RunError::Spawn {
+            program,
+            error: error.to_string(),
+        },
     }
 }
 
@@ -258,12 +317,16 @@ fn signal_group(leader: u32, signal: i32) -> io::Result<()> {
     let error = io::Error::last_os_error();
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(()),
+        // XNU answers EPERM, not ESRCH, for a group whose members are all zombies: https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sig.c (killpg1)
+        Some(libc::EPERM) if cfg!(target_vendor = "apple") => Ok(()),
         _ => Err(error),
     }
 }
 
+/// Ends `child` and everything in its process group: SIGTERM, a 2 s grace, then SIGKILL. With
+/// `exited` set the child is already reaped and only its group's stragglers get SIGKILL.
 #[cfg(unix)]
-fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
+pub fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
     let mut reaped = exited;
     if !exited {
         signal_group(child.id(), libc::SIGTERM)?;
@@ -276,8 +339,9 @@ fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Ends `child`; this platform has no process groups.
 #[cfg(not(unix))]
-fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
+pub fn terminate(child: &mut Child, exited: bool) -> io::Result<()> {
     if exited {
         return Ok(());
     }

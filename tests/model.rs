@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jiff::{Timestamp, Zoned};
 use serde_json::{json, Value};
 use team_watch::collect::{Source, Sources};
-use team_watch::model::{self, Clock, Model, State, Station};
+use team_watch::model::{self, Cause, Clock, Model, State, Station};
 use team_watch::sources::{
     Board, BoardIssue, BoardPr, ClosedIssue, Config, MergedPr, NextTick, Record, Tick,
 };
@@ -48,7 +48,8 @@ fn open_pr(repo: &str, number: u64, labels: &[&str], ci: Option<&str>) -> BoardP
         |s| json!([{"commit": {"statusCheckRollup": {"state": s}}}]),
     );
     serde_json::from_value(json!({
-        "number": number, "url": pr_url(repo, number), "isDraft": false,
+        "number": number, "title": format!("pr {number}"), "createdAt": "2026-12-10T00:00:00Z",
+        "url": pr_url(repo, number), "isDraft": false,
         "repository": {"nameWithOwner": format!("{OWNER}/{repo}")},
         "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
         "commits": {"nodes": commits},
@@ -1285,6 +1286,179 @@ fn the_last_good_github_time_survives_a_newer_error() {
     assert_eq!(m.stations.intake.state, State::Unknown);
 }
 
+fn stale_board(good: Board) -> Source<Board> {
+    Source {
+        value: Some(good),
+        at: Some(at("2026-12-16T20:58:00Z")),
+        error: Some("gh exited 1".into()),
+    }
+}
+
+fn two_job_board() -> Board {
+    board(
+        vec![
+            issue("app", 1, &["ready"], "2026-12-10T00:00:00Z"),
+            issue("web", 2, &["needs-human"], "2026-12-11T00:00:00Z"),
+            issue("worker", 3, &["claimed:eng"], "2026-12-12T00:00:00Z"),
+        ],
+        vec![],
+        vec![],
+    )
+}
+
+fn stale_since(station: &Station) -> Vec<Option<&str>> {
+    station
+        .jobs
+        .iter()
+        .map(|j| j.stale_since.as_deref())
+        .collect()
+}
+
+#[test]
+fn last_good_intake_and_needs_you_jobs_survive_a_failed_refresh_marked_stale() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources
+        .boards
+        .insert(OWNER.into(), stale_board(two_job_board()));
+    let m = build(&sources);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert_eq!(m.stations.needs_you.state, State::Unknown);
+    assert_eq!(refs(&m.stations.intake), ["app#1"]);
+    assert_eq!(refs(&m.stations.needs_you), ["web#2"]);
+    assert_eq!(
+        stale_since(&m.stations.intake),
+        [Some("2026-12-16T20:58:00Z")]
+    );
+    assert_eq!(
+        stale_since(&m.stations.needs_you),
+        [Some("2026-12-16T20:58:00Z")]
+    );
+    assert!(m.stations.dispatch.jobs.is_empty());
+    assert_eq!(m.stations.dispatch.state, State::Unknown);
+}
+
+#[test]
+fn a_job_the_live_data_places_is_not_marked_stale() {
+    let mut sources = world(
+        vec![record("web", 2, "question", json!({"question": "which?"}))],
+        board(vec![], vec![], vec![]),
+    );
+    sources
+        .boards
+        .insert(OWNER.into(), stale_board(two_job_board()));
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.needs_you), ["web#2"]);
+    assert_eq!(stale_since(&m.stations.needs_you), [None]);
+}
+
+#[test]
+fn a_github_that_never_answered_has_no_stale_jobs() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    failed_github(&mut sources, "HTTP 502");
+    let m = build(&sources);
+    assert!(m.stations.intake.jobs.is_empty());
+    assert!(m.stations.needs_you.jobs.is_empty());
+}
+
+fn org_issue(number: u64, labels: &[&str]) -> BoardIssue {
+    serde_json::from_value(json!({
+        "number": number, "title": format!("title {number}"),
+        "url": format!("https://github.com/example-org/svc/issues/{number}"),
+        "createdAt": "2026-12-12T00:00:00Z",
+        "repository": {"nameWithOwner": "example-org/svc"},
+        "labels": {"nodes": labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
+    }))
+    .unwrap()
+}
+
+fn two_owner_world(org: Source<Board>) -> Sources {
+    let mut sources = world(
+        vec![],
+        board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        ),
+    );
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER, "example-org"],
+            "repos": [format!("{OWNER}/app"), "example-org/svc"],
+            "truncated": false, "truncated_owners": [],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources.boards.insert("example-org".into(), org);
+    sources
+}
+
+#[test]
+fn with_one_owner_down_the_live_owners_job_is_shown_once_and_not_stale() {
+    let mut org = stale_board(board(vec![org_issue(9, &["ready"])], vec![], vec![]));
+    org.error = Some("gh exited 1".into());
+    let m = build(&two_owner_world(org));
+    assert_eq!(refs(&m.stations.intake), ["app#5", "svc#9"]);
+    assert_eq!(
+        stale_since(&m.stations.intake),
+        [None, Some("2026-12-16T20:58:00Z")]
+    );
+}
+
+#[test]
+fn each_stale_job_carries_its_own_owners_fetch_time() {
+    let mut old = stale_board(board(vec![org_issue(9, &["ready"])], vec![], vec![]));
+    old.at = Some(at("2026-12-16T20:00:00Z"));
+    let mut sources = two_owner_world(old);
+    sources.boards.insert(
+        OWNER.into(),
+        stale_board(board(
+            vec![issue("app", 5, &["ready"], "2026-12-10T00:00:00Z")],
+            vec![],
+            vec![],
+        )),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.intake), ["app#5", "svc#9"]);
+    assert_eq!(
+        stale_since(&m.stations.intake),
+        [Some("2026-12-16T20:58:00Z"), Some("2026-12-16T20:00:00Z")]
+    );
+}
+
+#[test]
+fn a_stale_job_never_claims_a_ci_or_review_state() {
+    let mut sources = world(
+        vec![record("web", 2, "pr", json!({"pr": pr_url("web", 20)}))],
+        board(vec![], vec![], vec![]),
+    );
+    sources.boards.insert(
+        OWNER.into(),
+        stale_board(board(
+            vec![issue("web", 2, &["needs-human"], "2026-12-11T00:00:00Z")],
+            vec![open_pr("web", 20, &["REVIEWED"], Some("SUCCESS"))],
+            vec![],
+        )),
+    );
+    let m = build(&sources);
+    let job = &m.stations.needs_you.jobs[0];
+    assert_eq!(job.stale_since.as_deref(), Some("2026-12-16T20:58:00Z"));
+    assert_eq!(job.ci, "unknown");
+    assert_eq!(job.reviewed, None);
+}
+
+#[test]
+fn stale_jobs_survive_a_failed_scope_too() {
+    let mut sources = world(vec![], two_job_board());
+    sources.scope.fail("scope exited 1");
+    let m = build(&sources);
+    assert_eq!(m.stations.intake.state, State::Unknown);
+    assert_eq!(refs(&m.stations.intake), ["app#1"]);
+    assert_eq!(refs(&m.stations.needs_you), ["web#2"]);
+    assert_eq!(stale_since(&m.stations.intake).len(), 1);
+    assert!(stale_since(&m.stations.intake)[0].is_some());
+}
+
 #[test]
 fn rules_eight_and_nine_need_record_status_pr() {
     let sources = world(
@@ -1693,12 +1867,181 @@ fn up_next_carries_the_librarian_and_miner_times_or_their_reasons() {
     sources.next_tick = Source::failed("no timer installed");
     let m = build(&sources);
     assert_eq!(m.up_next.librarian.at, None);
-    assert_eq!(
-        m.up_next.librarian.reason.as_deref(),
-        Some("no timer installed")
+    assert_eq!(m.up_next.librarian.reason, None);
+    assert_eq!(m.up_next.librarian.cause, Some(Cause::Schedule));
+    assert_eq!(m.up_next.miner.reason, None);
+    assert_eq!(m.up_next.miner.cause, Some(Cause::Schedule));
+}
+
+#[test]
+fn prs_merged_today_that_no_record_names_count_as_by_hand() {
+    let sources = world(
+        vec![record("web", 1, "pr", json!({"pr": pr_url("web", 10)}))],
+        board(
+            vec![],
+            vec![],
+            vec![
+                merged("web", 10, "2026-12-16T20:30:00Z"),
+                merged("web", 20, "2026-12-16T20:40:00Z"),
+                merged("app", 30, "2026-12-16T20:50:00Z"),
+                merged("app", 40, "2026-12-16T12:59:59Z"),
+            ],
+        ),
     );
+    let m = build(&sources);
+    assert_eq!(m.today.shipped, Some(1));
+    assert_eq!(m.today.by_hand, Some(2));
+}
+
+#[test]
+fn by_hand_is_unknown_not_zero_while_github_is_down() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    failed_github(&mut sources, "gh exited 1");
+    let m = build(&sources);
+    assert_eq!(m.today.by_hand, None);
     assert_eq!(
-        m.up_next.miner.reason.as_deref(),
-        Some("no timer installed")
+        serde_json::to_value(&m).unwrap()["today"]["by_hand"],
+        Value::Null
     );
+}
+
+#[test]
+fn a_needs_you_job_on_a_closed_issue_says_so() {
+    let mut open_board = board(vec![], vec![], vec![]);
+    open_board.closed = vec![closed("app", 7)];
+    let sources = world(
+        vec![
+            record("app", 7, "question", json!({})),
+            record("app", 8, "question", json!({})),
+        ],
+        open_board,
+    );
+    let m = build(&sources);
+    let flags: Vec<(u64, bool)> = m
+        .stations
+        .needs_you
+        .jobs
+        .iter()
+        .map(|j| (j.issue, j.closed))
+        .collect();
+    assert_eq!(flags, [(7, true), (8, false)]);
+    let json = serde_json::to_value(&m).unwrap();
+    assert!(json["stations"]["needs_you"]["jobs"][1]
+        .get("closed")
+        .is_none());
+}
+
+fn causes(sources: &Sources) -> Vec<Cause> {
+    build(sources).up_next.claims_unknown_because
+}
+
+#[test]
+fn a_known_queue_has_no_cause() {
+    let sources = world(vec![], board(vec![], vec![], vec![]));
+    let m = build(&sources);
+    assert!(m.up_next.claims.is_some());
+    assert!(m.up_next.claims_unknown_because.is_empty());
+    assert_eq!(m.header.next_tick_cause, None);
+}
+
+#[test]
+fn the_queue_cause_is_the_records_when_they_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.records = Source::failed("team-status exited 1");
+    assert_eq!(causes(&sources), [Cause::Records]);
+}
+
+#[test]
+fn the_queue_cause_is_github_when_an_owner_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    failed_github(&mut sources, "HTTP 502");
+    assert_eq!(causes(&sources), [Cause::Github]);
+}
+
+#[test]
+fn the_queue_cause_is_the_scope_when_it_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.scope = Source::failed("team-status exited 2");
+    let m = build(&sources);
+    assert!(m.up_next.claims_unknown_because.contains(&Cause::Scope));
+    assert!(!m.up_next.claims_unknown_because.contains(&Cause::Truncated));
+}
+
+#[test]
+fn the_queue_cause_is_the_config_when_it_failed() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.config = Source::failed("config.json: missing");
+    assert!(causes(&sources).contains(&Cause::Config));
+}
+
+#[test]
+fn the_queue_cause_is_truncation_alone_when_every_source_is_ok() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.scope = Source::fetched(
+        serde_json::from_value(json!({
+            "topic": "t", "owners": [OWNER], "repos": [format!("{OWNER}/app")],
+            "truncated": true, "truncated_owners": [OWNER],
+        }))
+        .unwrap(),
+        at("2026-12-16T21:00:00Z"),
+    );
+    sources.next_tick = Source::failed("no timer installed");
+    let m = build(&sources);
+    assert_eq!(m.up_next.claims_unknown_because, [Cause::Truncated]);
+    assert!(m.header.truncated);
+    assert!(m.sources.local.ok && m.sources.github.ok && m.sources.scope.ok);
+}
+
+#[test]
+fn a_schedule_failure_is_never_a_queue_cause() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.next_tick = Source::failed("no timer installed");
+    let m = build(&sources);
+    assert!(m.up_next.claims.is_some());
+    assert!(m.up_next.claims_unknown_because.is_empty());
+}
+
+#[test]
+fn the_next_tick_cause_is_the_schedule_when_it_failed_and_none_for_a_dispatcher_reason() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.next_tick = Source::failed("no timer installed");
+    assert_eq!(
+        build(&sources).header.next_tick_cause,
+        Some(Cause::Schedule)
+    );
+
+    sources.next_tick = Source::fetched(
+        NextTick {
+            scheduler: "launchd".into(),
+            dispatch: Tick::Unknown("launchd has no next time".into()),
+            librarian: Tick::Unknown("x".into()),
+            miner: Tick::Unknown("x".into()),
+        },
+        at("2026-12-16T21:00:00Z"),
+    );
+    let m = build(&sources);
+    assert_eq!(m.header.next_tick_cause, None);
+    assert!(m.header.next_tick_reason.is_some());
+}
+
+#[test]
+fn causes_serialize_as_snake_case_words() {
+    let mut sources = world(vec![], board(vec![], vec![], vec![]));
+    sources.records = Source::failed("x");
+    sources.next_tick = Source::failed("y");
+    let json = serde_json::to_value(build(&sources)).unwrap();
+    assert_eq!(
+        json["up_next"]["claims_unknown_because"],
+        json!(["records"])
+    );
+    assert_eq!(json["header"]["next_tick_cause"], json!("schedule"));
+}
+
+#[test]
+fn by_hand_is_unknown_when_a_search_hit_its_limit() {
+    let mut full = board(vec![], vec![], vec![]);
+    full.truncated = true;
+    let m = build(&world(vec![], full));
+    assert!(m.header.truncated);
+    assert_eq!(m.today.by_hand, None);
 }

@@ -42,7 +42,7 @@ fn gh_answer(issues: usize) -> String {
     let node = |n: usize| json!({"number": n, "title": "t", "url": format!("https://github.com/example-owner/app/issues/{n}"), "createdAt": "2026-12-20T00:00:00Z", "repository": {"nameWithOwner": "example-owner/app"}, "labels": {"nodes": [{"name": "ready"}]}});
     json!({"data": {
         "issues": {"nodes": (1..=issues).map(node).collect::<Vec<_>>()},
-        "open_prs": {"nodes": [{"number": 4, "url": "https://github.com/example-owner/web/pull/4", "isDraft": false, "repository": {"nameWithOwner": "example-owner/web"}, "labels": {"nodes": [{"name": "REVIEWED"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}]},
+        "open_prs": {"nodes": [{"number": 4, "title": "Add retry", "createdAt": "2026-12-21T00:00:00Z", "url": "https://github.com/example-owner/web/pull/4", "isDraft": false, "repository": {"nameWithOwner": "example-owner/web"}, "labels": {"nodes": [{"name": "REVIEWED"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}}]},
         "merged": {"nodes": [{"number": 3, "url": "https://github.com/example-owner/web/pull/3", "mergedAt": "2026-12-22T20:30:00Z", "repository": {"nameWithOwner": "example-owner/web"}}]},
         "closed": {"nodes": [{"number": 9, "repository": {"nameWithOwner": "example-owner/app"}}]},
     }})
@@ -146,6 +146,65 @@ fn board_answer_without_closed_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let answer = json!({"data": {"issues": {"nodes": []}, "open_prs": {"nodes": []}, "merged": {"nodes": []}}}).to_string();
     logging_gh(dir.path(), &answer);
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    assert!(sources::board(&runner(dir.path()), "example-owner", &repos(), now).is_err());
+}
+
+fn answer_with_pr(pr: serde_json::Value) -> String {
+    json!({"data": {"issues": {"nodes": []}, "open_prs": {"nodes": [pr]}, "merged": {"nodes": []},
+        "closed": {"nodes": []}}})
+    .to_string()
+}
+
+fn pr_node() -> serde_json::Value {
+    json!({"number": 4, "title": "Add retry", "createdAt": "2026-12-21T00:00:00Z",
+        "url": "https://github.com/example-owner/web/pull/4", "isDraft": false,
+        "repository": {"nameWithOwner": "example-owner/web"}, "labels": {"nodes": []},
+        "commits": {"nodes": []}})
+}
+
+#[test]
+fn board_reads_the_title_and_creation_time_of_an_open_pr() {
+    let dir = tempfile::tempdir().unwrap();
+    logging_gh(dir.path(), &answer_with_pr(pr_node()));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    let board = sources::board(&runner(dir.path()), "example-owner", &repos(), now).unwrap();
+    assert_eq!(board.open_prs[0].title, "Add retry");
+    assert_eq!(board.open_prs[0].created_at, "2026-12-21T00:00:00Z");
+}
+
+#[test]
+fn board_asks_for_the_title_and_creation_time_in_the_one_call() {
+    let dir = tempfile::tempdir().unwrap();
+    logging_gh(dir.path(), &answer_with_pr(pr_node()));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    sources::board(&runner(dir.path()), "example-owner", &repos(), now).unwrap();
+    let log = fs::read_to_string(dir.path().join("gh.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    let alias = log.split("open_prs:search").nth(1).unwrap();
+    let alias = alias.split("merged:search").next().unwrap();
+    assert!(
+        alias.contains("title") && alias.contains("createdAt"),
+        "{alias}"
+    );
+}
+
+#[test]
+fn board_answer_with_an_open_pr_missing_title_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pr = pr_node();
+    pr.as_object_mut().unwrap().remove("title");
+    logging_gh(dir.path(), &answer_with_pr(pr));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    assert!(sources::board(&runner(dir.path()), "example-owner", &repos(), now).is_err());
+}
+
+#[test]
+fn board_answer_with_an_open_pr_missing_created_at_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pr = pr_node();
+    pr.as_object_mut().unwrap().remove("createdAt");
+    logging_gh(dir.path(), &answer_with_pr(pr));
     let now = "2026-12-23T09:00:00Z".parse().unwrap();
     assert!(sources::board(&runner(dir.path()), "example-owner", &repos(), now).is_err());
 }

@@ -2,14 +2,17 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 
-use crate::live::{panic_reason, Now, Shared, Wake};
+use crate::chat::{self, Chat};
+use crate::live::{panic_reason, Now, Shared, Signal, Wake};
 use crate::model::{self, Clock};
+use crate::runner::Runner;
+use crate::turns::Turns;
 
 pub const DEFAULT_PORT: u16 = 7341;
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -17,11 +20,13 @@ pub const STALL: Duration = Duration::from_secs(10);
 pub const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 pub const MAX_CONNECTIONS: usize = 64;
 pub const MAX_STREAMS: usize = 4;
+pub const SLOT_WAIT: Duration = Duration::from_secs(1);
 pub const MAX_HEAD: usize = 8 * 1024;
 pub const MAX_TARGET: usize = 2 * 1024;
 pub const MAX_HEADERS: usize = 64;
 
 pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+const PROBE_EVERY: Duration = Duration::from_millis(50);
 const REFUSAL_DEADLINE: Duration = Duration::from_secs(1);
 const WRITE_CHUNK: usize = 64 * 1024;
 const MAX_REFUSALS: usize = 16;
@@ -35,7 +40,7 @@ const SECURITY: [(&str, &str); 3] = [
     ("Cache-Control", "no-store"),
 ];
 
-use crate::page::{self, APP_CSS, APP_JS, ICON};
+use crate::page::{self, APP_CSS, APP_JS, CHAT_CSS, CHAT_JS, ICON};
 
 /// How the server builds models and bounds its clients.
 #[derive(Clone)]
@@ -50,6 +55,14 @@ pub struct Config {
     pub head_deadline: Duration,
     pub max_connections: usize,
     pub max_streams: usize,
+    /// A stream request that finds every slot taken waits this long for a client that has closed to give one up.
+    pub slot_wait: Duration,
+    /// Set only for a server started with `--chat`; with `None` the server answers GET only.
+    pub chat: Option<Chat>,
+    /// Starts the `claude` child of a chat turn.
+    pub runner: Runner,
+    /// A chat turn that runs longer than this is ended.
+    pub turn_timeout: Duration,
 }
 
 impl Config {
@@ -62,6 +75,10 @@ impl Config {
             head_deadline: HEAD_DEADLINE,
             max_connections: MAX_CONNECTIONS,
             max_streams: MAX_STREAMS,
+            slot_wait: SLOT_WAIT,
+            chat: None,
+            runner: Runner::new(),
+            turn_timeout: chat::DEFAULT_TURN_TIMEOUT,
         }
     }
 }
@@ -91,6 +108,7 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 struct Gate {
     open: Mutex<usize>,
+    freed: Condvar,
     max: usize,
 }
 
@@ -100,16 +118,31 @@ impl Gate {
     fn new(max: usize) -> Arc<Self> {
         Arc::new(Self {
             open: Mutex::new(0),
+            freed: Condvar::new(),
             max,
         })
     }
 
     fn acquire(self: &Arc<Self>) -> Option<Permit> {
+        self.acquire_within(Duration::ZERO)
+    }
+
+    fn acquire_within(self: &Arc<Self>, wait: Duration) -> Option<Permit> {
+        let deadline = Instant::now() + wait;
         let mut open = locked(&self.open);
-        (*open < self.max).then(|| {
-            *open += 1;
-            Permit(Arc::clone(self))
-        })
+        while *open >= self.max {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            open = self
+                .freed
+                .wait_timeout(open, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *open += 1;
+        Some(Permit(Arc::clone(self)))
     }
 
     fn count(&self) -> usize {
@@ -120,18 +153,27 @@ impl Gate {
 impl Drop for Permit {
     fn drop(&mut self) {
         *locked(&self.0.open) -= 1;
+        self.0.freed.notify_all();
     }
 }
 
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        302 => "Found",
         400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
+        501 => "Not Implemented",
         _ => "Service Unavailable",
     }
 }
@@ -141,7 +183,8 @@ pub struct Reply {
     status: u16,
     kind: &'static str,
     body: Vec<u8>,
-    allow: bool,
+    allow: Option<&'static str>,
+    extra: Vec<(&'static str, String)>,
 }
 
 impl Reply {
@@ -150,8 +193,16 @@ impl Reply {
             status,
             kind,
             body: body.into(),
-            allow: false,
+            allow: None,
+            extra: Vec::new(),
         }
+    }
+
+    fn redirect(location: &'static str, cookie: String) -> Self {
+        let mut reply = Self::new(302, "text/plain; charset=utf-8", "");
+        reply.extra.push(("Location", location.to_string()));
+        reply.extra.push(("Set-Cookie", cookie));
+        reply
     }
 
     fn text(status: u16, text: &str) -> Self {
@@ -169,8 +220,11 @@ impl Reply {
         for (name, value) in SECURITY {
             out.push_str(&format!("{name}: {value}\r\n"));
         }
-        if self.allow {
-            out.push_str("Allow: GET\r\n");
+        if let Some(allow) = self.allow {
+            out.push_str(&format!("Allow: {allow}\r\n"));
+        }
+        for (name, value) in &self.extra {
+            out.push_str(&format!("{name}: {value}\r\n"));
         }
         out.push_str("\r\n");
         let mut bytes = out.into_bytes();
@@ -264,6 +318,16 @@ pub fn client_left(error: &io::Error) -> bool {
         )
 }
 
+fn client_gone(stream: &TcpStream) -> io::Result<bool> {
+    use io::ErrorKind::{Interrupted, WouldBlock};
+    stream.set_nonblocking(true)?;
+    match stream.peek(&mut [0u8; 1]) {
+        Ok(0) => Ok(true),
+        Err(e) if !matches!(e.kind(), WouldBlock | Interrupted) => Err(e),
+        Ok(_) | Err(_) => stream.set_nonblocking(false).map(|()| false),
+    }
+}
+
 fn close(stream: &TcpStream) {
     if let Err(e) = stream.shutdown(Shutdown::Both) {
         if !client_left(&e) {
@@ -309,7 +373,30 @@ fn discard_input(stream: &mut TcpStream) {
 struct Request {
     method: String,
     path: String,
+    since: Option<String>,
+    link: Option<String>,
+    last_event_ids: Vec<String>,
     hosts: Vec<String>,
+    origins: Vec<String>,
+    cookies: Vec<String>,
+    content_types: Vec<String>,
+    content_length: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    Start,
+    Stop,
+}
+
+impl Route {
+    fn of(path: &str) -> Option<Self> {
+        match path {
+            "/chat" => Some(Self::Start),
+            "/chat/stop" => Some(Self::Stop),
+            _ => None,
+        }
+    }
 }
 
 /// Why a request head was not read.
@@ -326,10 +413,27 @@ fn bad_reply(why: &str) -> Reply {
     Reply::text(400, &format!("bad request: {why}"))
 }
 
+fn dirs_reply(chat: &Chat, request: &Request) -> Reply {
+    match chat.dirs(&request.cookies) {
+        Ok(dirs) => match serde_json::to_string(&dirs) {
+            Ok(json) => Reply::new(200, "application/json; charset=utf-8", json),
+            Err(e) => Reply::text(500, &format!("listing the chat root: {e}")),
+        },
+        Err(refusal) => Reply::text(refusal.status, &refusal.why),
+    }
+}
+
 /// Reads a request head, up to and without its blank line, within `within` in total.
 /// A socket that refuses its timeout because the peer already reset it reports the reset.
 pub fn read_head<W: Wire + Read>(stream: &mut W, within: Duration) -> Result<Vec<u8>, Early> {
-    let deadline = Instant::now() + within;
+    read_request(stream, Instant::now() + within).map(|(head, _)| head)
+}
+
+/// `read_head` by an instant, and the bytes of the body that arrived in the same reads.
+fn read_request<W: Wire + Read>(
+    stream: &mut W,
+    deadline: Instant,
+) -> Result<(Vec<u8>, Vec<u8>), Early> {
     let mut head: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -337,8 +441,9 @@ pub fn read_head<W: Wire + Read>(stream: &mut W, within: Duration) -> Result<Vec
             if end + 4 > MAX_HEAD {
                 return Err(Early::Refuse(bad_reply("request head too large")));
             }
+            let rest = head.split_off(end + 4);
             head.truncate(end);
-            return Ok(head);
+            return Ok((head, rest));
         }
         if head.len() >= MAX_HEAD {
             return Err(Early::Refuse(bad_reply("request head too large")));
@@ -375,6 +480,42 @@ pub fn read_head<W: Wire + Read>(stream: &mut W, within: Duration) -> Result<Vec
     }
 }
 
+/// Reads a body of `length` bytes, of which `body` has arrived, by `deadline`.
+fn read_body<W: Wire + Read>(
+    stream: &mut W,
+    mut body: Vec<u8>,
+    length: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, Early> {
+    body.truncate(length);
+    let mut chunk = [0u8; 4096];
+    while body.len() < length {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Early::Refuse(Reply::text(408, "request timeout")));
+        }
+        stream
+            .set_read_timeout(Some(left))
+            .map_err(|refused| Early::Failed(pending_or(stream, refused)))?;
+        let want = (length - body.len()).min(chunk.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => return Err(Early::Refuse(bad_reply("incomplete request body"))),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(Early::Refuse(Reply::text(408, "request timeout")))
+            }
+            Err(e) => return Err(Early::Failed(e)),
+        }
+    }
+    Ok(body)
+}
+
 fn is_token(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -385,6 +526,14 @@ fn is_token(text: &str) -> bool {
 fn is_text(text: &str) -> bool {
     text.bytes()
         .all(|b| (0x20..=0x7e).contains(&b) || b == b'\t')
+}
+
+fn query_value(target: &str, name: &str) -> Option<String> {
+    let (_, query) = target.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+        .map(str::to_string)
 }
 
 fn parse_target(target: &str) -> Result<String, &'static str> {
@@ -427,7 +576,9 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
         return Err("bad request line");
     }
     let path = parse_target(target)?;
+    let mut last_event_ids = Vec::new();
     let (mut hosts, mut lengths) = (Vec::new(), Vec::new());
+    let (mut origins, mut cookies, mut content_types) = (Vec::new(), Vec::new(), Vec::new());
     for (n, header) in lines.enumerate() {
         if n >= MAX_HEADERS {
             return Err("too many headers");
@@ -442,6 +593,10 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
         match name.to_ascii_lowercase().as_str() {
             "host" => hosts.push(value.to_string()),
             "content-length" => lengths.push(value.to_string()),
+            "origin" => origins.push(value.to_string()),
+            "last-event-id" => last_event_ids.push(value.to_string()),
+            "content-type" => content_types.push(value.to_string()),
+            "cookie" => cookies.push(value.to_string()),
             "transfer-encoding" => return Err("Transfer-Encoding is not accepted"),
             _ => {}
         }
@@ -449,14 +604,21 @@ fn parse(head: &[u8]) -> Result<Request, &'static str> {
     if lengths.len() > 1 {
         return Err("repeated Content-Length");
     }
-    let content_length = lengths.first().map_or(Ok(0), |v| parse_length(v))?;
-    if method == "GET" && content_length > 0 {
+    let content_length = lengths.first().map(|v| parse_length(v)).transpose()?;
+    if method == "GET" && content_length.unwrap_or(0) > 0 {
         return Err("a GET must not have a body");
     }
     Ok(Request {
         method: method.to_string(),
         path,
+        since: query_value(target, "since"),
+        link: query_value(target, "chat"),
+        last_event_ids,
         hosts,
+        origins,
+        cookies,
+        content_types,
+        content_length,
     })
 }
 
@@ -476,6 +638,7 @@ struct Context {
     refusals: Arc<Gate>,
     failure: Mutex<Option<String>>,
     accept_ended: AtomicBool,
+    turns: Arc<Turns>,
 }
 
 impl Context {
@@ -517,13 +680,16 @@ impl Context {
         if !self.host_is_ours(request) {
             return Some(Reply::text(421, "misdirected request"));
         }
-        if request.method != "GET" {
+        let chat_route = self.config.chat.is_some() && Route::of(&request.path).is_some();
+        if request.method != "GET" || chat_route {
             let mut refusal = Reply::text(405, "method not allowed");
-            refusal.allow = true;
+            refusal.allow = Some(if chat_route { "POST" } else { "GET" });
             return Some(refusal);
         }
         Some(match request.path.as_str() {
-            "/" => Reply::new(200, "text/html; charset=utf-8", page::index()),
+            "/" => self
+                .exchange(request)
+                .unwrap_or_else(|| Reply::new(200, "text/html; charset=utf-8", self.index())),
             "/app.js" => Reply::new(200, "text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Reply::new(200, "text/css; charset=utf-8", APP_CSS),
             "/icon.svg" => Reply::new(200, "image/svg+xml", ICON),
@@ -535,38 +701,182 @@ impl Context {
             path if path.starts_with("/sprites/") => self.sprite_reply(path),
             "/model" => self.model_reply(),
             "/events" => return None,
+            "/chat.js" if self.config.chat.is_some() => {
+                Reply::new(200, "text/javascript; charset=utf-8", CHAT_JS)
+            }
+            "/chat.css" if self.config.chat.is_some() => {
+                Reply::new(200, "text/css; charset=utf-8", CHAT_CSS)
+            }
+            "/chat/dirs" => self.config.chat.as_ref().map_or_else(
+                || Reply::text(404, "not found"),
+                |chat| dirs_reply(chat, request),
+            ),
+            "/chat/turns" => self.config.chat.as_ref().map_or_else(
+                || Reply::text(404, "not found"),
+                |chat| self.turns_reply(chat, request),
+            ),
             _ => Reply::text(404, "not found"),
         })
     }
 
-    fn serve(&self, mut stream: TcpStream) {
-        let head = match read_head(&mut stream, self.config.head_deadline) {
-            Ok(head) => head,
-            Err(Early::Refuse(reply)) => return send(&mut stream, &reply, self.config.stall, true),
-            Err(Early::Nothing) => return close(&stream),
-            Err(Early::Failed(e)) => {
+    fn turns_reply(&self, chat: &Chat, request: &Request) -> Reply {
+        if let Err(refusal) = chat.require_cookie(&request.cookies) {
+            return Reply::text(refusal.status, &refusal.why);
+        }
+        match serde_json::to_string(&serde_json::json!({"turns": self.turns.list()})) {
+            Ok(json) => Reply::new(200, "application/json; charset=utf-8", json),
+            Err(e) => Reply::text(500, &format!("listing the turns: {e}")),
+        }
+    }
+
+    fn exchange(&self, request: &Request) -> Option<Reply> {
+        let chat = self.config.chat.as_ref()?;
+        let presented = request.link.as_deref()?;
+        if chat.redeem(presented) {
+            return Some(Reply::redirect("/", chat.set_cookie()));
+        }
+        Some(Reply::text(
+            403,
+            "forbidden: this link is wrong or was already used; restart team-watch for a new one",
+        ))
+    }
+
+    fn index(&self) -> String {
+        match &self.config.chat {
+            Some(_) => page::index_with_chat(),
+            None => page::index(),
+        }
+    }
+
+    fn give_up(&self, stream: &mut TcpStream, early: Early) {
+        match early {
+            Early::Refuse(reply) => send(stream, &reply, self.config.stall, true),
+            Early::Nothing => close(stream),
+            Early::Failed(e) => {
                 if !client_left(&e) {
                     eprintln!("team-watch: reading a request: {e}");
                 }
-                return close(&stream);
+                close(stream);
             }
+        }
+    }
+
+    fn chat_route(&self, request: &Request) -> Option<(&Chat, Route)> {
+        let chat = self.config.chat.as_ref()?;
+        if request.method != "POST" || !self.host_is_ours(request) {
+            return None;
+        }
+        Some((chat, Route::of(&request.path)?))
+    }
+
+    fn chat_reply(
+        &self,
+        stream: &mut TcpStream,
+        (chat, route): (&Chat, Route),
+        request: &Request,
+        arrived: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<Reply, Early> {
+        let refusal = |r: chat::Refusal| Reply::text(r.status, &r.why);
+        let headers = chat::Headers {
+            origins: &request.origins,
+            cookies: &request.cookies,
+            content_types: &request.content_types,
+            content_length: request.content_length,
+        };
+        if let Err(r) = chat.authorize(self.port, &headers) {
+            return Ok(refusal(r));
+        }
+        let length = usize::try_from(request.content_length.unwrap_or(0)).unwrap_or(usize::MAX);
+        let body = read_body(stream, arrived, length, deadline)?;
+        let answered = match route {
+            Route::Start => chat.start(&body).and_then(|start| {
+                let started = self.turns.start(&self.shared, &self.config.runner, start)?;
+                Ok(serde_json::json!({"turn": started.turn, "session_id": started.session_id}))
+            }),
+            Route::Stop => chat.stop(&body).and_then(|stop| {
+                let turn = match stop {
+                    chat::Stop::Turn(turn) => self.turns.stop_turn(&turn),
+                    chat::Stop::Session(session) => self.turns.stop(&session),
+                }?;
+                Ok(serde_json::json!({"turn": turn}))
+            }),
+        };
+        Ok(match answered {
+            Ok(json) => Reply::new(200, "application/json; charset=utf-8", json.to_string()),
+            Err(r) => refusal(r),
+        })
+    }
+
+    fn serve(&self, mut stream: TcpStream) {
+        let deadline = Instant::now() + self.config.head_deadline;
+        let (head, arrived) = match read_request(&mut stream, deadline) {
+            Ok(read) => read,
+            Err(early) => return self.give_up(&mut stream, early),
         };
         let request = match parse(&head) {
             Ok(request) => request,
             Err(why) => return send(&mut stream, &bad_reply(why), self.config.stall, true),
         };
+        if let Some(target) = self.chat_route(&request) {
+            return match self.chat_reply(&mut stream, target, &request, arrived, deadline) {
+                Ok(reply) => send(&mut stream, &reply, self.config.stall, true),
+                Err(early) => self.give_up(&mut stream, early),
+            };
+        }
         match self.answer(&request) {
             Some(reply) => send(&mut stream, &reply, self.config.stall, true),
-            None => self.events(stream),
+            None => self.events(stream, &request),
         }
     }
 
-    fn events(&self, mut stream: TcpStream) {
-        let Some(_slot) = self.streams.acquire() else {
+    fn resume_point(&self, request: &Request) -> Result<Option<u64>, &'static str> {
+        if self.config.chat.is_none() {
+            return Ok(None);
+        }
+        let header = match &request.last_event_ids[..] {
+            [] => None,
+            [one] => Some(one.as_str()),
+            _ => return Err("repeated Last-Event-ID"),
+        };
+        header
+            .or(request.since.as_deref())
+            .map(|text| {
+                text.parse::<u64>()
+                    .map_err(|_| "Last-Event-ID and since must be whole numbers")
+            })
+            .transpose()
+    }
+
+    fn stream_slot(&self) -> Option<Permit> {
+        let deadline = Instant::now() + self.config.slot_wait;
+        let mut slot = self.streams.acquire();
+        while slot.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            self.shared.probe_streams();
+            slot = self.streams.acquire_within(left.min(PROBE_EVERY));
+        }
+        slot
+    }
+
+    fn events(&self, mut stream: TcpStream, request: &Request) {
+        let resume = match self.resume_point(request) {
+            Ok(resume) => resume,
+            Err(why) => return send(&mut stream, &bad_reply(why), self.config.stall, true),
+        };
+        let Some(_slot) = self.stream_slot() else {
             let refusal = Reply::text(503, "too many event streams");
             return send(&mut stream, &refusal, self.config.stall, true);
         };
-        match self.stream_events(&mut stream) {
+        let chat_ok = self
+            .config
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.has_cookie(&request.cookies));
+        match self.stream_events(&mut stream, resume, chat_ok) {
             Ok(()) => {}
             Err(Gone::Client(e)) if client_left(&e) => {}
             Err(Gone::Client(e)) => eprintln!("team-watch: event stream ended: {e}"),
@@ -575,7 +885,12 @@ impl Context {
         close(&stream);
     }
 
-    fn stream_events(&self, stream: &mut TcpStream) -> Result<(), Gone> {
+    fn stream_events(
+        &self,
+        stream: &mut TcpStream,
+        resume: Option<u64>,
+        chat_ok: bool,
+    ) -> Result<(), Gone> {
         let (shared, config) = (&self.shared, &self.config);
         let event = || {
             model_json(shared, config)
@@ -588,16 +903,44 @@ impl Context {
         put(stream, &event_head())?;
         let mut seen = shared.generation();
         put(stream, &event()?)?;
+        let mut sent = self.send_chat(stream, resume, chat_ok)?;
+        let mut probed = 0;
+        let mut comment_due = Instant::now() + config.heartbeat;
         loop {
-            match shared.wait_change(seen, config.heartbeat) {
-                Wake::Stopped => return Ok(()),
-                Wake::Timeout => put(stream, b": keep-alive\n\n")?,
-                Wake::Changed(generation) => {
+            let quiet = comment_due.saturating_duration_since(Instant::now());
+            match shared.wait_signal(seen, sent, probed, quiet) {
+                Signal::Stopped => return Ok(()),
+                Signal::Probe(probe) => {
+                    probed = probe;
+                    if client_gone(stream).map_err(Gone::Client)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Signal::Timeout => put(stream, b": keep-alive\n\n")?,
+                Signal::Board(generation) => {
                     seen = generation;
                     put(stream, &event()?)?;
                 }
+                Signal::Chat => sent = self.send_chat(stream, Some(sent), chat_ok)?,
             }
+            comment_due = Instant::now() + config.heartbeat;
         }
+    }
+
+    fn send_chat(
+        &self,
+        stream: &mut TcpStream,
+        after: Option<u64>,
+        chat_ok: bool,
+    ) -> Result<u64, Gone> {
+        let (events, newest) = self.shared.chat_since(after);
+        let events = if chat_ok { events } else { Vec::new() };
+        for (seq, data) in events {
+            let frame = format!("id: {seq}\nevent: chat\ndata: {data}\n\n");
+            write_within(stream, frame.as_bytes(), self.config.stall).map_err(Gone::Client)?;
+        }
+        Ok(newest)
     }
 }
 
@@ -716,6 +1059,7 @@ impl Server {
         shared: &Arc<Shared>,
         config: Config,
     ) -> Self {
+        let turns = Turns::new(config.turn_timeout);
         let context = Arc::new(Context {
             shared: Arc::clone(shared),
             connections: Gate::new(config.max_connections),
@@ -725,6 +1069,7 @@ impl Server {
             port,
             failure: Mutex::new(None),
             accept_ended: AtomicBool::new(false),
+            turns,
         });
         let accept = {
             let context = Arc::clone(&context);
@@ -739,6 +1084,11 @@ impl Server {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The chat turns this server runs.
+    pub fn turns(&self) -> Arc<Turns> {
+        Arc::clone(&self.context.turns)
     }
 
     pub fn open_connections(&self) -> usize {
@@ -766,9 +1116,10 @@ impl Server {
         }
     }
 
-    /// Stops the program's threads and waits for the accept thread; open streams end on their own.
+    /// Stops the program's threads, ends every chat turn and waits for the accept thread; open streams end on their own.
     pub fn stop(self) {
         self.context.shared.stop();
+        self.context.turns.stop_all();
         if let Err(e) = TcpStream::connect(("127.0.0.1", self.port)) {
             if !self.context.accept_ended.load(Ordering::SeqCst) {
                 eprintln!("team-watch: waking the accept thread: {e}");

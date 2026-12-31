@@ -105,34 +105,118 @@ for (const size of SIZES) {
       assert.equal(idle, 8, "nothing is in hand and no report is dated the host's today");
       const info = await page.evaluate(() => {
         const sprite = document.querySelector('.captain[data-state="idle"][data-role="eng"] .sprite');
-        const animation = sprite.getAnimations().find((a) => a.animationName === "sprite-play");
+        const strip = sprite.querySelector(".cell");
+        const animation = strip.getAnimations({ subtree: true }).find((a) => a.animationName === "sprite-play");
         const timing = animation.effect.getTiming();
-        const playing = animation.playState;
-        const easing = animation.effect.getKeyframes()[0].easing;
-        const cell = parseFloat(getComputedStyle(sprite).width);
-        const at = (ms) => {
-          animation.pause();
-          animation.currentTime = ms;
-          return getComputedStyle(sprite).backgroundPositionX;
-        };
         return {
-          state: playing,
-          easing,
+          state: animation.playState,
+          easing: animation.effect.getKeyframes()[0].easing,
           iterations: timing.iterations,
           duration: timing.duration,
-          cell,
-          first: at(0),
-          second: at(timing.duration * 0.75),
-          image: getComputedStyle(sprite).backgroundImage.slice(0, 26),
+          pixelated: getComputedStyle(strip, "::before").imageRendering,
+          image: getComputedStyle(strip, "::before").backgroundImage.slice(0, 26),
         };
       });
       assert.equal(info.state, "running");
       assert.equal(info.easing, "steps(2)");
       assert.equal(info.iterations, Infinity);
       assert.ok(info.duration >= 2000, `idle breathes slowly: ${info.duration} ms`);
-      assert.equal(info.first, "0px");
-      assert.equal(info.second, `${-info.cell}px`);
+      assert.equal(info.pixelated, "pixelated");
       assert.match(info.image, /^url\("data:image\/png;base64/);
+      await context.close();
+    });
+
+    it("shows the right frame at the right time in every state, as before", async () => {
+      const { page, context } = await open(browser, snapshot("empty").url, size);
+      const frames = JSON.parse(readFileSync(join(assets, "frames.json"), "utf8")).eng;
+      const rows = await page.evaluate(
+        ({ states }) => {
+          const card = document.querySelector('.captain[data-role="eng"]');
+          const sprite = card.querySelector(".sprite");
+          const cell = parseFloat(getComputedStyle(sprite).width);
+          return Object.fromEntries(
+            states.map((state) => {
+              card.dataset.state = state;
+              const strip = sprite.querySelector(".cell");
+              const animation = strip.getAnimations({ subtree: true }).find((a) => a.animationName === "sprite-play");
+              animation.pause();
+              const timing = animation.effect.getTiming();
+              const n = Number(getComputedStyle(sprite).getPropertyValue("--n"));
+              const at = (ms) => {
+                animation.currentTime = ms;
+                return Math.round(-new DOMMatrix(getComputedStyle(strip, "::before").transform).m41 / cell) + 0;
+              };
+              const shown = Array.from({ length: n }, (_, k) => at(((k + 0.5) / n) * timing.duration));
+              return [
+                state,
+                {
+                  duration: timing.duration,
+                  easing: animation.effect.getKeyframes()[0].easing,
+                  n,
+                  shown,
+                  wraps: at(timing.duration * 1.01),
+                  rowY: getComputedStyle(strip, "::before").backgroundPositionY,
+                  cell,
+                },
+              ];
+            }),
+          );
+        },
+        { states: ["idle", "working", "blocked", "done"] },
+      );
+      const durations = { idle: 2400, working: 600, blocked: 500, done: 1200 };
+      let from = 0;
+      for (const state of ["idle", "working", "blocked", "done"]) {
+        const row = rows[state];
+        assert.equal(row.duration, durations[state], `${state} step timing`);
+        assert.equal(row.n, frames[state]);
+        assert.equal(row.easing, `steps(${frames[state]})`);
+        assert.deepEqual(
+          row.shown,
+          Array.from({ length: frames[state] }, (_, k) => from + k),
+          `${state} shows its own frames in order`,
+        );
+        assert.equal(row.wraps, from, `${state} loops back to its first frame`);
+        assert.equal(row.rowY, `${-1 * row.cell}px`, "eng is the second row of the sheet");
+        from += frames[state];
+      }
+      await context.close();
+    });
+
+    it("animates only compositor properties in the captains strip", async () => {
+      const { page, context } = await open(browser, snapshot("healthy").url, size);
+      const running = await page.evaluate(() =>
+        document
+          .getAnimations()
+          .filter((a) => a.effect.target?.closest?.(".captains"))
+          .map((a) => ({
+            name: a.animationName,
+            state: a.playState,
+            props: [
+              ...new Set(
+                a.effect.getKeyframes().flatMap((k) => Object.keys(k).filter((p) => !["offset", "easing", "composite", "computedOffset"].includes(p))),
+              ),
+            ],
+          })),
+      );
+      assert.ok(running.some((a) => a.name === "sprite-play" && a.state === "running"));
+      for (const a of running) {
+        assert.ok(a.props.every((p) => p === "transform" || p === "opacity"), `${a.name} animates ${a.props}`);
+      }
+      assert.equal(running.filter((a) => a.name === "sprite-play").length, 8);
+      await context.close();
+    });
+
+    it("pauses the sprites while disconnected", async () => {
+      const { page, context } = await open(browser, snapshot("empty").url, size);
+      const state = await page.evaluate(() => {
+        document.querySelector(".app").dataset.conn = "disconnected";
+        return document
+          .querySelector(".captain .cell")
+          .getAnimations({ subtree: true })
+          .find((a) => a.animationName === "sprite-play").playState;
+      });
+      assert.equal(state, "paused");
       await context.close();
     });
 
@@ -183,12 +267,13 @@ for (const size of SIZES) {
       await context.close();
     });
 
-    it("reads ? with the reason when a station is unknown", async () => {
+    it("reads ? and points to the reason when a station is unknown", async () => {
       const { page, context } = await open(browser, snapshot("github-down").url, size);
       const reviewer = await card(page, "reviewer");
       assert.equal(reviewer.badge, "?");
       const title = await page.$eval('.captain[data-role="reviewer"] .badge', (e) => e.title);
-      assert.match(title, /gh exited 1/);
+      assert.match(title, /^Review: reason at the top$/);
+      assert.doesNotMatch(title, /gh exited 1/);
       await context.close();
     });
 
@@ -198,7 +283,7 @@ for (const size of SIZES) {
       assert.equal(await page.$(".captains-note"), null);
       const easing = await page.evaluate(() => {
         const sprite = document.querySelector('.captain[data-role="chief"] .sprite');
-        return sprite.getAnimations().find((a) => a.animationName === "sprite-play").effect.getKeyframes()[0].easing;
+        return sprite.querySelector(".cell").getAnimations({ subtree: true }).find((a) => a.animationName === "sprite-play").effect.getKeyframes()[0].easing;
       });
       assert.equal(easing, "steps(1)");
       await context.close();
@@ -216,7 +301,7 @@ for (const size of SIZES) {
       assert.match(note, /sprites\.path "\/nonexistent\/sprites"/);
       assert.match(note, /sheet\.png/);
       assert.match(note, /default/i);
-      const image = await page.$eval(".captain .sprite", (e) => getComputedStyle(e).backgroundImage.slice(0, 22));
+      const image = await page.$eval(".captain .cell", (e) => getComputedStyle(e, "::before").backgroundImage.slice(0, 22));
       assert.match(image, /^url\("data:image\/png/);
       await context.close();
     });

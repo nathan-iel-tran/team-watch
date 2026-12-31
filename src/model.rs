@@ -36,6 +36,7 @@ pub struct Model {
     pub sources: SourceStates,
     pub repos: Vec<RepoInfo>,
     pub stations: Stations,
+    pub prs: OpenPrs,
     pub today: Today,
     pub needs_you_first: Option<NeedsFirst>,
     pub up_next: UpNext,
@@ -65,11 +66,24 @@ impl Model {
     }
 }
 
+/// Why a value is unknown. The reason text itself is shown once, in the top banner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Records,
+    Config,
+    Scope,
+    Github,
+    Truncated,
+    Schedule,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Header {
     pub engineers: EngineerCount,
     pub next_tick: Option<String>,
     pub next_tick_reason: Option<String>,
+    pub next_tick_cause: Option<Cause>,
     pub github_at: Option<String>,
     pub truncated: bool,
     pub stuck: Option<usize>,
@@ -159,9 +173,39 @@ pub struct Stations {
     pub miner: Report,
 }
 
+/// Every open, non-draft PR of an in-scope repo, ready to merge first.
+#[derive(Debug, Serialize)]
+pub struct OpenPrs {
+    pub state: State,
+    pub error: Option<String>,
+    /// In-scope draft PRs the live data left out of `jobs`.
+    pub drafts: usize,
+    pub jobs: Vec<OpenPr>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpenPr {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub created: Option<String>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
+    pub ci: &'static str,
+    pub reviewed: Option<bool>,
+    pub needs_human: bool,
+    /// What the PR waits on: `ready`, `review`, `red`, `running` or `none`.
+    pub wait: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_since: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Today {
     pub shipped: Option<usize>,
+    /// In-scope PRs merged today that no run record names; `None` while GitHub is unknown or a search hit its result limit.
+    pub by_hand: Option<usize>,
     pub failed: Option<usize>,
     pub answered: Option<usize>,
 }
@@ -171,6 +215,7 @@ pub struct Today {
 pub struct UpNext {
     pub free_slots: Option<usize>,
     pub claims: Option<Vec<Claim>>,
+    pub claims_unknown_because: Vec<Cause>,
     pub skipped: Vec<Skip>,
     pub librarian: Next,
     pub miner: Next,
@@ -196,6 +241,7 @@ pub struct Skip {
 pub struct Next {
     pub at: Option<String>,
     pub reason: Option<String>,
+    pub cause: Option<Cause>,
 }
 
 #[derive(Debug, Serialize)]
@@ -237,6 +283,12 @@ pub struct Job {
     pub flag: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
+    /// When the last good GitHub data that placed this job was fetched; absent for a job the live data places.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_since: Option<String>,
+    /// True when the GitHub board lists the issue as closed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,10 +354,18 @@ fn state_of(source: &Source<impl Sized>, warnings: Vec<String>) -> SourceState {
     }
 }
 
+fn read<T>(source: &Source<T>, last_good: bool) -> Result<&T, String> {
+    match (last_good, &source.value) {
+        (true, Some(value)) => Ok(value),
+        _ => source.good(),
+    }
+}
+
 fn github_view<'a>(
     src: &'a Sources,
     scope_repos: Option<&BTreeSet<String>>,
     owners: &BTreeSet<String>,
+    last_good: bool,
 ) -> View<'a> {
     let by_owner: BTreeMap<String, &Source<_>> = src
         .boards
@@ -333,7 +393,7 @@ fn github_view<'a>(
                 (a, b) => a.or(b),
             };
         }
-        let board = match source.good() {
+        let board = match read(source, last_good) {
             Ok(board) => board,
             Err(e) => {
                 view.unusable.push(format!("{owner}: {e}"));
@@ -375,6 +435,117 @@ fn ci_state(pr: &BoardPr) -> &'static str {
         Some("PENDING" | "EXPECTED") => "pending",
         Some(_) => "unknown",
     }
+}
+
+fn wait_of(ci: &str, reviewed: bool) -> &'static str {
+    match (ci, reviewed) {
+        ("success", true) => "ready",
+        ("success", false) => "review",
+        ("failure", _) => "red",
+        ("pending", _) => "running",
+        _ => "none",
+    }
+}
+
+type PrKey = (usize, bool, Option<Timestamp>, String, u64);
+
+fn wait_rank(wait: &str) -> usize {
+    match wait {
+        "ready" => 0,
+        "review" => 1,
+        "red" => 2,
+        "running" => 3,
+        _ => 4,
+    }
+}
+
+fn pr_key(pr: &OpenPr) -> PrKey {
+    (
+        wait_rank(pr.wait),
+        pr.created_at.is_none(),
+        pr.created_at,
+        pr.repo.to_lowercase(),
+        pr.number,
+    )
+}
+
+fn open_prs(
+    view: &View,
+    scope_repos: Option<&BTreeSet<String>>,
+    gap: &Option<String>,
+    warnings: &mut Vec<String>,
+) -> OpenPrs {
+    let mut drafts = 0;
+    let mut jobs = Vec::new();
+    let listed = scope_repos.into_iter().flat_map(|scope| {
+        view.open
+            .values()
+            .filter(|pr| scope.contains(&pr.repo.to_lowercase()))
+    });
+    for pr in listed {
+        if pr.is_draft {
+            drafts += 1;
+            continue;
+        }
+        let ci = ci_state(pr);
+        let has = |label: &str| pr.labels.iter().any(|l| l == label);
+        let reviewed = has("REVIEWED");
+        let created = stamp(
+            Some(&pr.created_at),
+            &format!("{}/pull/{} created", pr.repo, pr.number),
+            warnings,
+        );
+        jobs.push(OpenPr {
+            repo: pr.repo.clone(),
+            number: pr.number,
+            title: pr.title.clone(),
+            url: pr.url.clone(),
+            created: created.map(iso),
+            created_at: created,
+            ci,
+            reviewed: Some(reviewed),
+            needs_human: has("needs-human"),
+            wait: wait_of(ci, reviewed),
+            stale_since: None,
+        });
+    }
+    jobs.sort_by_cached_key(pr_key);
+    OpenPrs {
+        state: if gap.is_some() {
+            State::Unknown
+        } else {
+            State::Ok
+        },
+        error: gap.clone(),
+        drafts,
+        jobs,
+    }
+}
+
+fn keep_stale_prs(
+    prs: &mut OpenPrs,
+    last: Vec<OpenPr>,
+    fetched: &BTreeMap<String, Timestamp>,
+    github_at: Option<&str>,
+) {
+    if prs.state == State::Ok {
+        return;
+    }
+    let held: BTreeSet<String> = prs.jobs.iter().map(|p| p.url.to_lowercase()).collect();
+    for mut pr in last {
+        if held.contains(&pr.url.to_lowercase()) {
+            continue;
+        }
+        pr.stale_since = fetched
+            .get(&owner_of(&pr.repo))
+            .map(|at| iso(*at))
+            .or_else(|| github_at.map(String::from));
+        pr.ci = "unknown";
+        pr.reviewed = None;
+        pr.wait = "none";
+        prs.jobs.push(pr);
+    }
+    prs.jobs.sort_by_cached_key(pr_key);
 }
 
 fn ended_today(r: &Record, clock: &Clock, warnings: &mut Vec<String>) -> bool {
@@ -495,6 +666,8 @@ fn job(
         reviewed,
         flag,
         stuck: None,
+        stale_since: None,
+        closed: view.is_some_and(|v| v.is_closed(repo, number)),
     }
 }
 
@@ -610,14 +783,17 @@ fn next_of(source: &Source<NextTick>, pick: impl Fn(&NextTick) -> &Tick) -> Next
         Ok(Tick::At(at)) => Next {
             at: Some(iso(*at)),
             reason: None,
+            cause: None,
         },
         Ok(Tick::Unknown(reason)) => Next {
             at: None,
             reason: Some(reason.clone()),
+            cause: None,
         },
-        Err(e) => Next {
+        Err(_) => Next {
             at: None,
-            reason: Some(e),
+            reason: None,
+            cause: Some(Cause::Schedule),
         },
     }
 }
@@ -666,9 +842,86 @@ fn colours(scope: Option<&crate::sources::Scope>) -> Vec<RepoInfo> {
 }
 
 /// Joins everything collected into the model. Pure: the clock, and with it the time zone, is an argument.
+///
+/// When GitHub or the scope failed after a good fetch, intake and needs you also hold the jobs the
+/// last good data placed there, each marked with `stale_since`.
 pub fn build(src: &Sources, clock: &Clock) -> Model {
+    let mut model = build_pass(src, clock, false);
+    let stale = model.stations.intake.state == State::Unknown
+        || model.stations.needs_you.state == State::Unknown;
+    if !stale {
+        return model;
+    }
+    if model.header.github_at.is_none() {
+        return model;
+    }
+    let last = build_pass(src, clock, true);
+    let fetched: BTreeMap<String, Timestamp> = src
+        .boards
+        .iter()
+        .filter_map(|(owner, board)| Some((owner.to_lowercase(), board.at?)))
+        .collect();
+    let held: BTreeSet<(String, u64)> = held_jobs(&model.stations);
+    let github_at = model.header.github_at.clone();
+    keep_stale_prs(
+        &mut model.prs,
+        last.prs.jobs,
+        &fetched,
+        github_at.as_deref(),
+    );
+    let Stations {
+        intake, needs_you, ..
+    } = last.stations;
+    for (target, jobs) in [
+        (&mut model.stations.intake, intake.jobs),
+        (&mut model.stations.needs_you, needs_you.jobs),
+    ] {
+        if target.state == State::Ok {
+            continue;
+        }
+        for mut job in jobs {
+            if held.contains(&(job.repo.to_lowercase(), job.issue)) {
+                continue;
+            }
+            job.stale_since = fetched
+                .get(&owner_of(&job.repo))
+                .map(|at| iso(*at))
+                .or_else(|| model.header.github_at.clone());
+            if job.pr_url.is_some() {
+                job.ci = "unknown";
+                job.reviewed = None;
+            }
+            target.jobs.push(job);
+        }
+    }
+    model
+}
+
+fn held_jobs(stations: &Stations) -> BTreeSet<(String, u64)> {
+    let slots = stations
+        .engineers
+        .slots
+        .iter()
+        .filter_map(|s| s.job.as_ref());
+    [
+        &stations.intake,
+        &stations.dispatch,
+        &stations.review,
+        &stations.shipped,
+        &stations.handoff,
+        &stations.chief_answer,
+        &stations.needs_you,
+    ]
+    .into_iter()
+    .flat_map(|s| s.jobs.iter())
+    .chain(slots)
+    .map(|j| (j.repo.to_lowercase(), j.issue))
+    .collect()
+}
+
+fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
     let mut warnings = Vec::new();
-    let scope = src.scope.good();
+    let scope = read(&src.scope, last_good);
     let scope_repos: Option<BTreeSet<String>> = scope
         .as_ref()
         .ok()
@@ -700,7 +953,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
     if let Ok(c) = &config {
         owners.extend(c.owners.iter().map(|o| o.to_lowercase()));
     }
-    let mut view = github_view(src, scope_repos.as_ref(), &owners);
+    let mut view = github_view(src, scope_repos.as_ref(), &owners, last_good);
     if owners.is_empty() && config.is_ok() {
         view.unusable
             .push("no owners known: nothing was queried".into());
@@ -875,8 +1128,23 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         })
         .collect();
     let counted = record_station_gap.is_none();
+    let recorded_prs: BTreeSet<String> = latest
+        .values()
+        .filter_map(|r| r.pr.as_deref().filter(|p| !p.is_empty()))
+        .map(str::to_lowercase)
+        .collect();
     let today = Today {
         shipped: (counted && gap.is_none()).then_some(merged_today.len()),
+        by_hand: (counted && gap.is_none() && !view.truncated).then(|| {
+            view.merged
+                .iter()
+                .filter(|(url, _)| !recorded_prs.contains(*url))
+                .filter(|(url, m)| {
+                    stamp(Some(&m.merged_at), url, &mut warnings)
+                        .is_some_and(|at| at >= clock.midnight)
+                })
+                .count()
+        }),
         failed: (counted && gap.is_none()).then(|| {
             latest
                 .values()
@@ -898,11 +1166,14 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
         }),
     };
 
-    let (next_tick, next_tick_reason) = match src.next_tick.good().map(|t| &t.dispatch) {
-        Ok(Tick::At(at)) => (Some(iso(*at)), None),
-        Ok(Tick::Unknown(reason)) => (None, Some(reason.clone())),
-        Err(_) => (None, None),
-    };
+    let prs = open_prs(&view, scope_repos.as_ref(), &gap, &mut warnings);
+
+    let (next_tick, next_tick_reason, next_tick_cause) =
+        match src.next_tick.good().map(|t| &t.dispatch) {
+            Ok(Tick::At(at)) => (Some(iso(*at)), None, None),
+            Ok(Tick::Unknown(reason)) => (None, Some(reason.clone()), None),
+            Err(_) => (None, None, Some(Cause::Schedule)),
+        };
 
     let (claims, skipped_ready) = candidates.claims();
     let up_next = UpNext {
@@ -910,6 +1181,16 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             .filter(|_| record_station_gap.is_none())
             .map(|w| w.saturating_sub(busy_now)),
         claims: github_gap.is_none().then_some(claims),
+        claims_unknown_because: [
+            (records_gap.is_some(), Cause::Records),
+            (config.is_err(), Cause::Config),
+            (scope.is_err(), Cause::Scope),
+            (!view.unusable.is_empty(), Cause::Github),
+            (truncated_gap.is_some(), Cause::Truncated),
+        ]
+        .into_iter()
+        .filter_map(|(on, cause)| on.then_some(cause))
+        .collect(),
         skipped: if github_gap.is_none() {
             skipped_ready
         } else {
@@ -951,8 +1232,11 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             },
             next_tick,
             next_tick_reason,
+            next_tick_cause,
             github_at: view.at.map(iso),
-            truncated: view.truncated || scope.as_ref().is_ok_and(|s| s.truncated),
+            truncated: view.truncated
+                || truncated_gap.is_some()
+                || scope.as_ref().is_ok_and(|s| s.truncated),
             stuck,
         },
         sources: SourceStates {
@@ -988,6 +1272,7 @@ pub fn build(src: &Sources, clock: &Clock) -> Model {
             librarian: report(&src.librarian, clock),
             miner: report(&src.miner, clock),
         },
+        prs,
         today,
         needs_you_first,
         up_next,

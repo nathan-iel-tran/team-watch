@@ -8,6 +8,14 @@
   const RETRY_MS = 3000;
   const CHECK_MS = 5000;
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const CAUSE_TEXT = {
+    records: "Run records failed, reason at the top",
+    config: "config failed, reason at the top",
+    scope: "Scope failed, reason at the top",
+    github: "GitHub failed, reason at the top",
+    truncated: "the list was cut off, see the note at the top",
+    schedule: "Schedule failed, reason at the top",
+  };
   const SOURCE_NAMES = { local: "Run records", github: "GitHub", schedule: "Schedule", scope: "Scope" };
   const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
   const CI_TEXT = { pending: "CI running", success: "CI passed", failure: "CI failed", none: "no checks", unknown: "CI ?" };
@@ -110,10 +118,11 @@
     return month ? `${Number(match[2])} ${month}` : String(iso);
   }
 
-  function formatTime(ms) {
+  function formatTime(ms, alwaysDay = false) {
     const d = new Date(ms);
-    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    return d.toDateString() === new Date().toDateString() ? time : `${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`;
+    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const today = !alwaysDay && d.toDateString() === new Date(Date.parse(state.model.now)).toDateString();
+    return today ? time : `${d.getDate()} ${MONTHS[d.getMonth()]} ${time}`;
   }
 
   function repoOf(name) {
@@ -145,6 +154,7 @@
 
   function pill(job) {
     const button = jobButton("pill", job);
+    if (job.stale_since) button.dataset.stale = "true";
     button.append(dot(job.repo), el("span", "ref", `#${job.issue}`), el("span", "short", shortName(job.repo)));
     return button;
   }
@@ -154,6 +164,16 @@
     age.dataset.ago = since;
     return age;
   }
+
+  function staleNote(job) {
+    const note = el("span", "caption stale-note", "stale ");
+    note.append(agoSpan(job.stale_since));
+    return note;
+  }
+
+  const liveCount = (jobs) => jobs.filter((j) => !j.stale_since).length;
+
+  const stalePill = (job) => (job.stale_since ? unit(job, staleNote(job)) : pill(job));
 
   const stuckTag = () => el("span", "stuck-tag", "Stuck");
 
@@ -217,23 +237,24 @@
   function markUnknown(head, st, count) {
     if (st.state === "ok") return;
     const mark = el("span", "unknown-mark", "?");
-    mark.title = st.error ?? "unknown";
+    mark.title = "unknown, reason at the top";
     mark.setAttribute("role", "img");
-    mark.setAttribute("aria-label", `unknown: ${st.error ?? "no reason given"}`);
+    mark.setAttribute("aria-label", "unknown, reason at the top");
     head.append(mark);
     if (count > 0) head.append(el("span", "count", `≥${count}`));
   }
 
-  function paintStation(name, st, build) {
+  function paintStation(name, st, build, quietWhenEmpty = false) {
     const section = station(name);
     const head = resetHead(section, st);
     const jobs = $(".jobs", section);
     const list = st.jobs;
-    markUnknown(head, st, list.length);
+    markUnknown(head, st, liveCount(list));
     const shown = list.length > OVERFLOW_OVER ? list.slice(0, SHOWN) : list;
     const nodes = shown.map(build);
     if (list.length > OVERFLOW_OVER) nodes.push(moreButton(name, list.length - SHOWN));
     if (st.state !== "ok" && list.length === 0) nodes.push(el("span", "empty-mark", "?"));
+    if (st.state === "ok" && list.length === 0 && quietWhenEmpty) nodes.push(el("span", "empty", "none"));
     jobs.replaceChildren(...nodes);
     return { section, head, jobs, list };
   }
@@ -245,17 +266,8 @@
     return wrap;
   };
 
-  function paintDispatch(st, header, sources) {
-    const { jobs } = paintStation("dispatch", st, (job) =>
-      unit(job, job.flag ? el("span", "caption", job.flag) : null),
-    );
-    const tick = el("div", "tick");
-    const clock = el("span", "clock");
-    if (header.next_tick) clock.dataset.countdown = header.next_tick;
-    else clock.textContent = "?";
-    const reason = header.next_tick_reason ?? sources.schedule.error ?? "tick time unknown";
-    tick.append(clock, el("span", "caption", header.next_tick ? "to next claim" : reason));
-    jobs.append(tick);
+  function paintDispatch(st) {
+    paintStation("dispatch", st, (job) => unit(job, job.flag ? el("span", "caption", job.flag) : null), true);
   }
 
   function paintEngineers(st) {
@@ -283,16 +295,37 @@
     return list.length > 0;
   }
 
+  const missingTitle = (job) => (job.closed ? "closed" : "title unavailable");
+
+  function titleLine(job) {
+    return job.title ? el("span", "need-title", job.title) : el("span", "need-title missing", missingTitle(job));
+  }
+
+  const NEED_KIND = { failed: "Failed", blocked: "Blocked", question: "Needs your answer" };
+
+  function waitingSince(job) {
+    return [job.ended, job.started].find((t) => typeof t === "string" && !Number.isNaN(Date.parse(t))) ?? null;
+  }
+
+  function metaLine(job) {
+    const meta = el("span", "need-meta", NEED_KIND[job.status] ?? "Needs a human");
+    const since = waitingSince(job);
+    if (since) meta.append(" · waiting ", agoSpan(since));
+    if (job.pr_url) meta.append(` · PR ${CI_TEXT[job.ci] ?? CI_TEXT.unknown}`);
+    return meta;
+  }
+
   function paintNeeds(st) {
     const section = station("needs_you");
     const head = resetHead(section, st);
     const list = st.jobs;
-    markUnknown(head, st, list.length);
+    markUnknown(head, st, liveCount(list));
     if (st.state === "ok") head.append(el("span", "count", String(list.length)));
     const nodes = list.map((job) => {
       const item = el("div", "need");
       item.append(pill(job));
-      if (job.title) item.append(el("span", "need-title", job.title));
+      if (job.stale_since) item.append(staleNote(job));
+      item.append(titleLine(job), metaLine(job));
       const why = job.question ?? job.reason;
       if (why) item.append(el("span", "reason", why));
       return item;
@@ -302,7 +335,7 @@
     $(".jobs", section).replaceChildren(...nodes);
     section.dataset.hot = String(list.length > 0 || st.state !== "ok");
     placeNeeds();
-    return list.length > 0;
+    return liveCount(list) > 0;
   }
 
   const PHONE = window.matchMedia("(max-width: 599.98px)");
@@ -310,7 +343,7 @@
   function placeNeeds() {
     const section = station("needs_you");
     const first = PHONE.matches && section.dataset.hot === "true";
-    const target = first ? $("#captains") : station("review");
+    const target = first ? $("#open-prs") : station("review");
     if (section.nextElementSibling === target) return;
     target.before(section);
   }
@@ -332,11 +365,11 @@
 
   function needsCount(needs) {
     const unknown = needs.state !== "ok";
-    return `${unknown ? "≥" : ""}${needs.jobs.length}${unknown ? " ?" : ""}`;
+    return `${unknown ? "≥" : ""}${liveCount(needs.jobs)}${unknown ? " ?" : ""}`;
   }
 
   function paintNeedsCount(needs) {
-    const waiting = needs.jobs.length;
+    const waiting = liveCount(needs.jobs);
     const unknown = needs.state !== "ok";
     const bar = $('[data-meta="needs"]');
     bar.dataset.hot = String(unknown || waiting > 0);
@@ -368,14 +401,14 @@
       github.replaceChildren("GitHub ", el("span", "v", "?"));
     }
     const conn = $('[data-meta="conn"]');
-    const text = state.conn === "snapshot" ? `snapshot ${formatTime(Date.parse(model.now))}` : state.conn;
+    const text = state.conn === "snapshot" ? `snapshot ${formatTime(Date.parse(model.now), true)}` : state.conn;
     conn.replaceChildren(el("span", "pip"), text);
   }
 
   function paintNotes(model) {
     const notes = [];
     if (state.conn === "disconnected") {
-      notes.push(["conn", `Disconnected. ${state.why} Showing the model from ${formatTime(state.receivedAt)}. Retrying.`]);
+      notes.push(["conn", `Disconnected. ${state.why} Showing the model from ${formatTime(state.receivedAt, true)}. Retrying.`]);
     }
     if (state.fault) notes.push(["fault", `Unreadable update: ${state.fault}`]);
     for (const [key, name] of Object.entries(SOURCE_NAMES)) {
@@ -407,16 +440,17 @@
       const failed = job && (job.status === "failed" || job.status === "blocked");
       const [repo, issue] = first.ref.split("#");
       const what = failed ? ` ${job.status}` : "";
-      const detail = failed ? first.reason : (first.title ?? first.reason);
-      const why = detail ? `${failed ? ": " : " · "}${detail}` : "";
-      left.append(el("span", "why", ` · ${shortName(repo)} #${issue}${what}${why}`));
+      const title = failed ? "" : ` · ${first.title ?? (job ? missingTitle(job) : "title unavailable")}`;
+      left.append(el("span", "why", ` · ${shortName(repo)} #${issue}${what}${title}`));
     }
     const value = (v) => el("b", "", v === null ? "?" : String(v));
-    const { shipped, failed, answered } = model.today;
+    const { shipped, by_hand: byHand, failed, answered } = model.today;
     $('[data-foot="today"]').replaceChildren(
       "Today ",
       value(shipped),
       " shipped · ",
+      el("span", "by-hand", `${byHand === null ? "?" : byHand} merged by hand`),
+      " · ",
       value(failed),
       " failed · ",
       value(answered),
@@ -467,6 +501,7 @@
     const { stations, today } = model;
     const facts = new Map(ROLES.map((role) => [role, { jobs: 0, blocked: false, done: false, unknown: [] }]));
     const hold = (role, job, blocked) => {
+      if (job.stale_since) return;
       const fact = facts.get(role);
       fact.jobs += 1;
       if (blocked || job.stuck) fact.blocked = true;
@@ -474,7 +509,7 @@
     const feed = (roles, name) => {
       const st = stations[name];
       if (st.state === "ok") return;
-      for (const role of roles) facts.get(role).unknown.push(`${STATION_LABELS[name] ?? name}: ${st.error ?? "unknown"}`);
+      for (const role of roles) facts.get(role).unknown.push(`${STATION_LABELS[name] ?? name}: reason at the top`);
     };
     const makers = ["eng", "designer", "security", "mechanic"];
     for (const job of stations.intake.jobs) hold("chief", job, false);
@@ -495,7 +530,7 @@
     for (const name of ["librarian", "miner"]) {
       const report = stations[name];
       const fact = facts.get(name);
-      if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: ${report.error ?? "unknown"}`);
+      if (report.state !== "ok") fact.unknown.push(`${STATION_LABELS[name] ?? name}: reason at the top`);
       else if (report.today) fact.done = true;
     }
     return facts;
@@ -540,6 +575,7 @@
     card.dataset.role = role;
     const sprite = el("span", "sprite");
     sprite.setAttribute("role", "img");
+    sprite.append(el("span", "cell"));
     card.append(sprite, el("span", "mark"), el("span", "badge"), el("span", "name", ROLE_NAMES[role]));
     card.querySelector(".mark").setAttribute("aria-hidden", "true");
     return card;
@@ -631,6 +667,13 @@
     const { job, slot, station: where } = entry;
     const list = el("dl", "facts");
     fact(list, "Station", slot ? `Engineer ${slot.slot}` : STATION_LABELS[where]);
+    if (job.stale_since) {
+      const since = el("span", "stale-note", "stale, last seen ");
+      since.append(agoSpan(job.stale_since));
+      fact(list, "Stale", since);
+    }
+    const waiting = where === "needs_you" ? waitingSince(job) : null;
+    if (waiting) fact(list, "Waiting", agoSpan(waiting));
     if (job.stuck) fact(list, "Stuck", stuckFact(job.stuck));
     if (slot) {
       const step = el("span");
@@ -680,6 +723,7 @@
       row.type = "button";
       row.dataset.listJob = jobKey(job);
       row.append(dot(job.repo), el("span", "ref", `#${job.issue} ${shortName(job.repo)}`), el("span", "row-title", job.title ?? NO_TITLE));
+      if (job.stale_since) row.append(staleNote(job));
       return row;
     });
     const list = el("div", "rows");
@@ -730,8 +774,8 @@
   function queueBlock(model) {
     const { claims, free_slots: free } = model.up_next;
     if (claims === null) {
-      const why = model.sources.github.error ?? model.sources.local.error ?? "a source failed";
-      return [queueNote(`The queue is unknown: ${why}. The tick may still claim work.`, true)];
+      const cause = model.up_next.claims_unknown_because.map((c) => CAUSE_TEXT[c]).join("; ");
+      return [queueNote(`The queue is unknown because ${cause}. The tick may still claim work.`, true)];
     }
     if (claims.length === 0) return [queueNote("Nothing is waiting. The next tick will not claim anything.")];
     if (free === 0) {
@@ -751,7 +795,62 @@
 
   function nextRun(next) {
     if (next.at) return formatTime(Date.parse(next.at));
-    return el("span", "unknown-mark", `? ${next.reason ?? "unknown"}`);
+    return el("span", "unknown-mark", `? ${next.reason ?? CAUSE_TEXT[next.cause] ?? "unknown"}`);
+  }
+
+  const WAIT_TEXT = {
+    ready: "Ready to merge",
+    review: "Green, not reviewed",
+    red: "CI failed",
+    running: "CI running",
+    none: "No checks",
+  };
+
+  function prRow(pr) {
+    const url = safeUrl(pr.url);
+    const row = el(url ? "a" : "div", "pr-row");
+    row.dataset.wait = pr.wait;
+    if (url) {
+      row.href = url;
+      row.target = "_blank";
+      row.rel = "noopener noreferrer";
+      row.dataset.pr = url;
+    }
+    const title = el("span", "pr-title", pr.title);
+    title.title = pr.title;
+    const wait = pr.stale_since ? staleNote(pr) : el("span", "", WAIT_TEXT[pr.wait] ?? String(pr.wait));
+    wait.classList.add("pr-wait");
+    const meta = el("span", "pr-meta");
+    meta.append(wait);
+    if (pr.created) {
+      const age = agoSpan(pr.created);
+      age.className = "pr-age";
+      meta.append(age);
+    }
+    row.append(dot(pr.repo), el("span", "pr-ref", `#${pr.number} ${shortName(pr.repo)}`), meta, title);
+    return row;
+  }
+
+  function openPrsBlock(prs) {
+    const unknown = prs.state !== "ok";
+    const live = prs.jobs.filter((pr) => !pr.stale_since);
+    const ready = live.filter((pr) => pr.wait === "ready").length;
+    const count = unknown ? (live.length > 0 ? `≥${live.length} ?` : "?") : String(prs.jobs.length);
+    const head = el("h2", "prs-title", `Open PRs ${count}`);
+    if (ready > 0) head.append(` · ${ready} ready`);
+    const out = [head];
+    if (unknown) out.push(el("p", "prs-reason", "Unknown, reason at the top"));
+    if (!unknown && prs.jobs.length === 0) out.push(el("p", "prs-empty", "No open PRs"));
+    if (prs.jobs.length > 0) {
+      const list = el("div", "prs-list");
+      list.append(...prs.jobs.map(prRow));
+      out.push(list);
+    }
+    return out;
+  }
+
+  function paintOpenPrs(prs) {
+    $("#open-prs").replaceChildren(...(PHONE.matches ? openPrsBlock(prs) : []));
   }
 
   function panelOverview(model) {
@@ -759,17 +858,10 @@
     const slots = header.engineers.slots;
     const free = next.free_slots;
     const slotText = free === null || slots === null ? "slots unknown" : `${free} of ${slots} slots free`;
-    const clock = el("p", "big mono");
-    if (header.next_tick) {
-      clock.dataset.countdown = header.next_tick;
-      clock.textContent = formatClock((Date.parse(header.next_tick) - nowMs()) / 1000);
-    } else {
-      clock.textContent = "?";
-    }
-    const caption = header.next_tick
-      ? `to the next claim · ${slotText}`
-      : `${header.next_tick_reason ?? model.sources.schedule.error ?? "tick time unknown"} · ${slotText}`;
-    const out = [el("h2", "panel-title", "Up next"), clock, el("p", "caption", caption), ...queueBlock(model)];
+    const tickText = header.next_tick_reason ?? CAUSE_TEXT[header.next_tick_cause] ?? "tick time unknown";
+    const caption = header.next_tick ? slotText : `${tickText} · ${slotText}`;
+    const prs = PHONE.matches ? [] : openPrsBlock(model.prs);
+    const out = [...prs, el("h2", "panel-title", "Up next"), el("p", "caption", caption), ...queueBlock(model)];
     if (next.skipped.length) {
       out.push(el("p", "caption", `Skipped: ${next.skipped.map((s) => `#${s.issue} ${s.reason}`).join(" · ")}`));
     }
@@ -780,7 +872,7 @@
     const failed = Object.entries(SOURCE_NAMES).filter(([key]) => !model.sources[key].ok);
     if (failed.length) {
       const list = el("dl", "facts");
-      for (const [key, name] of failed) fact(list, name, model.sources[key].error);
+      for (const [key, name] of failed) fact(list, name, "failed, reason at the top");
       out.push(el("h3", "panel-sub", "Sources"), list);
     }
     const warnings = model.sources.local.warnings ?? [];
@@ -823,6 +915,7 @@
     if (a.dataset.job) return jobSelector(a.dataset.job);
     if (a.dataset.listJob) return `[data-list-job="${quote(a.dataset.listJob)}"]`;
     if (a.dataset.more) return `[data-more="${quote(a.dataset.more)}"]`;
+    if (a.dataset.pr) return `[data-pr="${quote(a.dataset.pr)}"]`;
     if (a.classList.contains("close")) return "#panel .close";
     if (a.classList.contains("btn")) return "#panel a.btn";
     if (a.tagName === "A" && a.closest("#panel dd")) return "#panel dd a";
@@ -925,11 +1018,11 @@
     const before = state.placed ? rectsOfJobs() : null;
     root.dataset.conn = state.conn;
     const { stations } = model;
-    paintStation("intake", stations.intake, pill);
-    paintDispatch(stations.dispatch, model.header, model.sources);
+    paintStation("intake", stations.intake, stalePill, true);
+    paintDispatch(stations.dispatch);
     paintEngineers(stations.engineers);
-    paintStation("review", stations.review, (job) => unit(job, reviewCaption(job)));
-    paintStation("shipped", stations.shipped, pill);
+    paintStation("review", stations.review, (job) => unit(job, reviewCaption(job)), true);
+    paintStation("shipped", stations.shipped, pill, true);
     setOccupied("handoff", paintHandoff(stations.handoff));
     const chief = paintChief(stations.chief_answer, model.today);
     setOccupied("question", chief);
@@ -940,6 +1033,7 @@
     paintFooter(model);
     paintStrip(model);
     paintCaptains(model);
+    paintOpenPrs(model.prs);
     paintPanel(model);
     paintFooterButtons();
     const chosen = entries(model).find((e) => e.key === state.sel);
@@ -963,6 +1057,9 @@
     });
     document.querySelectorAll("[data-ago]").forEach((n) => {
       n.textContent = formatAgo((nowMs() - Date.parse(n.dataset.ago)) / 1000);
+    });
+    document.querySelectorAll(".card[data-stuck] .run").forEach((n) => {
+      n.title = n.textContent;
     });
   }
 
@@ -1001,6 +1098,7 @@
     const events = new EventSource("/events");
     link.events = events;
     link.attemptedAt = Date.now();
+    document.dispatchEvent(new CustomEvent("team-watch:stream", { detail: events }));
     events.addEventListener("model", (event) => {
       try {
         const model = JSON.parse(event.data);
@@ -1178,6 +1276,7 @@
 
   function onKey(event) {
     if (event.metaKey || event.ctrlKey || event.altKey || !state.model) return;
+    if (event.target.closest?.("#chat")) return;
     if (event.target === filterBox) return onFilterKey(event);
     if (typing(event.target)) return;
     const keys = {

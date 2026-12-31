@@ -27,6 +27,11 @@ fn sandbox() -> Sandbox {
     for tool in ["gh", "team-status", "team-schedule"] {
         fake(sandbox.bin.path(), tool, "echo 'fixture only' >&2\nexit 1");
     }
+    fake(
+        sandbox.bin.path(),
+        "claude",
+        r#"echo '{"type":"result","is_error":false,"result":"ok"}'"#,
+    );
     sandbox
 }
 
@@ -540,4 +545,604 @@ fn http2_prefaces_do_not_leak_threads_or_descriptors() {
         );
         std::thread::yield_now();
     }
+}
+
+fn request(port: u16, raw: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(raw.as_bytes()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+struct Started {
+    child: Killed,
+    port: u16,
+    root_line: String,
+    link: String,
+}
+
+fn started_chat(sandbox: &Sandbox, args: &[&str], root: &Path) -> Started {
+    let mut command = team_watch(sandbox, args);
+    command.env("TEAM_WATCH_CHAT_ROOT", root);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let (mut first, mut second, mut third) = (String::new(), String::new(), String::new());
+    stdout.read_line(&mut first).unwrap();
+    if args.contains(&"--chat") {
+        stdout.read_line(&mut second).unwrap();
+        stdout.read_line(&mut third).unwrap();
+    }
+    Started {
+        child,
+        port: url_port(&first),
+        root_line: second,
+        link: third,
+    }
+}
+
+fn started(sandbox: &Sandbox, args: &[&str], root: &Path) -> (Killed, u16, String) {
+    let Started {
+        child,
+        port,
+        root_line,
+        ..
+    } = started_chat(sandbox, args, root);
+    (child, port, root_line)
+}
+
+fn link_token(line: &str) -> String {
+    let prefix = "chat link (works once): ";
+    let url = line
+        .trim()
+        .strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("{line:?}"));
+    url.split_once("/?chat=").unwrap().1.to_string()
+}
+
+fn cookie_for(port: u16, link: &str) -> String {
+    let reply = request(
+        port,
+        &format!(
+            "GET /?chat={link} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(reply.starts_with("HTTP/1.1 302"), "{reply}");
+    let line = reply
+        .lines()
+        .find_map(|line| line.strip_prefix("Set-Cookie: "))
+        .unwrap_or_else(|| panic!("{reply}"));
+    line.split(';').next().unwrap().to_string()
+}
+
+#[test]
+fn chat_hands_the_owner_a_one_use_link_and_guards_the_routes() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let started = started_chat(
+        &sandbox,
+        &["--port", "0", "--no-open", "--chat"],
+        root.path(),
+    );
+    let (_child, port) = (&started.child, started.port);
+    let canonical = root.path().canonicalize().unwrap();
+    assert_eq!(
+        started.root_line.trim(),
+        format!("chat on, root {}", canonical.display())
+    );
+    let link = link_token(&started.link);
+    assert_eq!(link.len(), 64, "{link}");
+    let page = request(
+        port,
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(!page.contains(&link) && !page.contains("team-watch-chat"));
+    let post = |extra: &str| {
+        let body = format!(
+            r#"{{"path":{:?},"prompt":"hi"}}"#,
+            canonical.to_str().unwrap()
+        );
+        request(
+            port,
+            &format!(
+                "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    };
+    assert!(post("").starts_with("HTTP/1.1 403"));
+    let origin = format!("Origin: http://127.0.0.1:{port}\r\n");
+    assert!(post(&origin).starts_with("HTTP/1.1 401"));
+    let wrong = post(&format!("{origin}Cookie: team_watch_chat={link}\r\n"));
+    assert!(wrong.starts_with("HTTP/1.1 401"), "{wrong}");
+    let cookie = cookie_for(port, &link);
+    let started = post(&format!("{origin}Cookie: {cookie}\r\n"));
+    assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+    assert!(started.contains(r#""turn":"t1""#), "{started}");
+    let again = request(
+        port,
+        &format!(
+            "GET /?chat={link} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(again.starts_with("HTTP/1.1 403"), "{again}");
+}
+
+#[test]
+fn chat_exits_two_when_claude_is_not_on_path() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let output = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"])
+        .env("PATH", empty.path())
+        .env("TEAM_WATCH_CHAT_ROOT", root.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("claude") && stderr.contains("PATH"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn a_turn_timeout_that_is_not_a_positive_whole_number_exits_two() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    for value in ["0", "-1", "soon", "1.5"] {
+        let output = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"])
+            .env("TEAM_WATCH_CHAT_ROOT", root.path())
+            .env("TEAM_WATCH_CHAT_TURN_TIMEOUT", value)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{value:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("TEAM_WATCH_CHAT_TURN_TIMEOUT"), "{stderr}");
+    }
+}
+
+const HANG: &str = r#"dir="$(dirname "$0")"
+sleep 300 &
+echo "$$ $!" > "$dir/pids"
+wait"#;
+
+fn start_request(port: u16, cookie: &str, root: &Path) -> String {
+    let body = format!(
+        r#"{{"path":{:?},"prompt":"hi"}}"#,
+        root.canonicalize().unwrap().to_str().unwrap()
+    );
+    request(
+        port,
+        &format!(
+            "POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
+
+fn within(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..300 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{what} did not happen within 15 s");
+}
+
+#[test]
+fn a_signal_ends_the_live_children_and_team_watch_exits_with_it() {
+    for (signal, code) in [
+        (libc::SIGTERM, 143),
+        (libc::SIGINT, 130),
+        (libc::SIGHUP, 129),
+        (libc::SIGQUIT, 131),
+    ] {
+        let sandbox = sandbox();
+        fake(sandbox.bin.path(), "claude", HANG);
+        let root = tempfile::tempdir().unwrap();
+        let live = started_chat(
+            &sandbox,
+            &["--port", "0", "--no-open", "--chat"],
+            root.path(),
+        );
+        let (mut child, port) = (live.child, live.port);
+        let cookie = cookie_for(port, &link_token(&live.link));
+        let reply = start_request(port, &cookie, root.path());
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let pids = sandbox.bin.path().join("pids");
+        within("the fake claude's pids", || {
+            fs::read_to_string(&pids).is_ok_and(|text| text.trim().contains(' '))
+        });
+        let text = fs::read_to_string(&pids).unwrap();
+        let pids: Vec<i32> = text
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert!(pids.iter().all(|pid| common::alive(*pid)));
+        assert_eq!(unsafe { libc::kill(child.0.id() as i32, signal) }, 0);
+        let mut status = None;
+        within("team-watch exiting", || {
+            status = child.0.try_wait().unwrap();
+            status.is_some()
+        });
+        assert_eq!(status.unwrap().code(), Some(code), "signal {signal}");
+        within("the children being gone", || {
+            pids.iter().all(|pid| !common::alive(*pid))
+        });
+    }
+}
+
+const DEAF: &str = r#"trap '' TERM
+dir="$(dirname "$0")"
+echo "$$ $$" > "$dir/pids"
+while :; do sleep 0.2; done"#;
+
+#[test]
+fn a_second_signal_while_the_turns_end_exits_at_once() {
+    let sandbox = sandbox();
+    fake(sandbox.bin.path(), "claude", DEAF);
+    let root = tempfile::tempdir().unwrap();
+    let live = started_chat(
+        &sandbox,
+        &["--port", "0", "--no-open", "--chat"],
+        root.path(),
+    );
+    let (mut child, port) = (live.child, live.port);
+    let cookie = cookie_for(port, &link_token(&live.link));
+    let reply = start_request(port, &cookie, root.path());
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let pids = sandbox.bin.path().join("pids");
+    within("the fake claude's pids", || {
+        fs::read_to_string(&pids).is_ok_and(|text| text.trim().contains(' '))
+    });
+    let pid: i32 = fs::read_to_string(&pids)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let id = child.0.id() as i32;
+    assert_eq!(unsafe { libc::kill(id, libc::SIGINT) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "ended before the grace"
+    );
+    let second = std::time::Instant::now();
+    assert_eq!(unsafe { libc::kill(id, libc::SIGINT) }, 0);
+    let mut status = None;
+    within("team-watch exiting", || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(second.elapsed() < std::time::Duration::from_millis(1500));
+    assert_eq!(status.unwrap().code(), Some(130));
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+#[test]
+fn a_sighup_that_was_inherited_ignored_stays_ignored() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"]);
+    command.env("TEAM_WATCH_CHAT_ROOT", root.path());
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    for _ in 0..3 {
+        stdout.read_line(&mut String::new()).unwrap();
+    }
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGHUP) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(child.0.try_wait().unwrap().is_none(), "SIGHUP ended it");
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGQUIT) }, 0);
+    let mut status = None;
+    within("team-watch exiting on SIGQUIT", || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    });
+    assert_eq!(status.unwrap().code(), Some(131));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_killed_team_watch_takes_the_child_with_it_on_linux() {
+    let sandbox = sandbox();
+    fake(sandbox.bin.path(), "claude", HANG);
+    let root = tempfile::tempdir().unwrap();
+    let live = started_chat(
+        &sandbox,
+        &["--port", "0", "--no-open", "--chat"],
+        root.path(),
+    );
+    let (mut child, port) = (live.child, live.port);
+    let cookie = cookie_for(port, &link_token(&live.link));
+    let reply = start_request(port, &cookie, root.path());
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let file = sandbox.bin.path().join("pids");
+    within("the fake claude's pids", || {
+        fs::read_to_string(&file).is_ok_and(|text| text.trim().contains(' '))
+    });
+    let text = fs::read_to_string(&file).unwrap();
+    let pids: Vec<i32> = text
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .collect();
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    within("the child being gone", || !common::alive(pids[0]));
+    unsafe { libc::kill(pids[1], libc::SIGKILL) };
+}
+
+#[test]
+fn chat_starts_with_a_root_variable_when_home_and_the_config_dirs_are_unset() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let mut command = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"]);
+    command
+        .env("TEAM_WATCH_CHAT_ROOT", root.path())
+        .env_remove("HOME")
+        .env_remove("TEAM_CONFIG_DIR")
+        .env_remove("TEAM_STATE_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_STATE_HOME");
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let (mut first, mut second) = (String::new(), String::new());
+    stdout.read_line(&mut first).unwrap();
+    stdout.read_line(&mut second).unwrap();
+    let canonical = root.path().canonicalize().unwrap();
+    assert_eq!(
+        second.trim(),
+        format!("chat on, root {}", canonical.display())
+    );
+    assert!(child.0.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn without_chat_the_page_has_no_token_and_a_post_is_405() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let (_child, port, _) = started(&sandbox, &["--port", "0", "--no-open"], root.path());
+    let page = request(
+        port,
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(!page.contains("team-watch-chat"));
+    let post = request(
+        port,
+        &format!("POST /chat HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(post.starts_with("HTTP/1.1 405"), "{post}");
+    assert!(post.contains("Allow: GET\r\n"));
+}
+
+#[test]
+fn chat_with_a_bad_root_exits_two_naming_it_and_serves_nothing() {
+    let sandbox = sandbox();
+    let output = team_watch(&sandbox, &["--port", "0", "--no-open", "--chat"])
+        .env("TEAM_WATCH_CHAT_ROOT", "relative/root")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("relative/root"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn chat_does_not_combine_with_the_one_shot_modes() {
+    let sandbox = sandbox();
+    let file = sandbox.state.path().join("out.html");
+    for args in [
+        vec!["--chat", "--once"],
+        vec!["--chat", "--snapshot", file.to_str().unwrap()],
+    ] {
+        let output = team_watch(&sandbox, &args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+fn chat_with_opener(
+    sandbox: &Sandbox,
+    runtime: &Path,
+    browser: &Path,
+    root: &Path,
+) -> (Killed, u16, String) {
+    let mut command = team_watch(sandbox, &["--port", "0", "--chat"]);
+    command
+        .env("TEAM_WATCH_CHAT_ROOT", root)
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env("DISPLAY", ":0")
+        .env("BROWSER", browser);
+    let mut child = Killed(command.spawn().unwrap());
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let (mut first, mut second, mut third) = (String::new(), String::new(), String::new());
+    stdout.read_line(&mut first).unwrap();
+    stdout.read_line(&mut second).unwrap();
+    stdout.read_line(&mut third).unwrap();
+    (child, url_port(&first), third)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_chat_opener_gets_a_private_redirect_page_and_never_the_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let fifo = sandbox.bin.path().join("opened");
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let browser = sandbox.bin.path().join("fake-browser");
+    fake(
+        sandbox.bin.path(),
+        "fake-browser",
+        &format!(
+            "echo \"$#:$1\" > '{}'\ncat /proc/$$/cmdline | tr '\\0' ' ' > '{}/cmdline'",
+            fifo.display(),
+            sandbox.bin.path().display()
+        ),
+    );
+    let (mut child, port, link_line) =
+        chat_with_opener(&sandbox, runtime.path(), &browser, root.path());
+    let link = link_token(&link_line);
+    let opened = within_30_s("the opener running", move || fs::read_to_string(&fifo)).unwrap();
+    let (count, page) = opened.trim().split_once(':').unwrap();
+    assert_eq!(count, "1");
+    assert!(!opened.contains(&link), "{opened}");
+    let page = Path::new(page);
+    assert!(page.starts_with(runtime.path()), "{page:?}");
+    assert_eq!(
+        fs::metadata(page).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let dir = page.parent().unwrap();
+    assert_eq!(
+        fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let body = fs::read_to_string(page).unwrap();
+    assert!(
+        body.contains(&format!(
+            "content=\"0;url=http://127.0.0.1:{port}/?chat={link}\""
+        )),
+        "{body}"
+    );
+    within("the opener's command line", || {
+        fs::read_to_string(sandbox.bin.path().join("cmdline")).is_ok_and(|text| !text.is_empty())
+    });
+    let cmdline = fs::read_to_string(sandbox.bin.path().join("cmdline")).unwrap();
+    assert!(!cmdline.contains(&link), "{cmdline}");
+    assert!(cookie_for(port, &link).starts_with("team_watch_chat_"));
+    assert_eq!(exit_code_after_sigterm(&mut child), Some(143));
+    assert!(!dir.exists(), "{dir:?} is still there");
+    assert_eq!(fs::read_dir(runtime.path()).unwrap().count(), 0);
+}
+
+fn exit_code_after_sigterm(child: &mut Killed) -> Option<i32> {
+    assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) }, 0);
+    let mut status = None;
+    within("team-watch exiting", || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    });
+    status.unwrap().code()
+}
+
+#[test]
+fn a_page_directory_that_cannot_be_removed_at_exit_is_reported_without_the_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let opened = sandbox.bin.path().join("opened");
+    let browser = sandbox.bin.path().join("fake-browser");
+    fake(
+        sandbox.bin.path(),
+        "fake-browser",
+        &format!("echo \"$1\" > '{}'", opened.display()),
+    );
+    let (mut child, _, link_line) =
+        chat_with_opener(&sandbox, runtime.path(), &browser, root.path());
+    let link = link_token(&link_line);
+    within("the opener running", || {
+        fs::read_to_string(&opened).is_ok_and(|text| text.ends_with('\n'))
+    });
+    let page = std::path::PathBuf::from(fs::read_to_string(&opened).unwrap().trim());
+    let dir = page.parent().unwrap();
+    assert!(page.exists());
+    fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let code = exit_code_after_sigterm(&mut child);
+    fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(code, Some(143));
+    let mut stderr = child.0.stderr.take().unwrap();
+    let report = within_30_s("the program's stderr to end", move || {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).map(|_| text)
+    })
+    .unwrap();
+    assert!(
+        report.contains(&format!("team-watch: cannot remove {}: ", dir.display())),
+        "{report}"
+    );
+    assert!(!report.contains(&link), "{report}");
+    assert!(dir.exists());
+    assert!(!page.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_fails_after_the_page_is_written_returns_from_main_and_leaves_no_page() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let marker = sandbox.bin.path().join("ran");
+    fake(
+        sandbox.bin.path(),
+        "fake-browser",
+        &format!("touch '{}'", marker.display()),
+    );
+    let mut command = team_watch(&sandbox, &["--port", "0", "--chat"]);
+    command
+        .env("TEAM_WATCH_CHAT_ROOT", root.path())
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("DISPLAY", ":0")
+        .env("BROWSER", sandbox.bin.path().join("fake-browser"))
+        .stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        );
+    let output = within_30_s("team-watch exiting", move || command.output()).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.starts_with("team-watch: stdout: "), "{stderr}");
+    assert!(!marker.exists());
+    assert_eq!(fs::read_dir(runtime.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_chat_page_that_cannot_be_written_is_reported_and_no_opener_runs() {
+    let sandbox = sandbox();
+    let root = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let missing = runtime.path().join("missing");
+    let marker = sandbox.bin.path().join("ran");
+    let browser = sandbox.bin.path().join("fake-browser");
+    fake(
+        sandbox.bin.path(),
+        "fake-browser",
+        &format!("touch '{}'", marker.display()),
+    );
+    let (mut child, port, link_line) = chat_with_opener(&sandbox, &missing, &browser, root.path());
+    let link = link_token(&link_line);
+    let report = next_line(child.0.stderr.take().unwrap());
+    assert!(
+        report.starts_with(&format!(
+            "team-watch: no browser opened, the chat link stays on the terminal: cannot create {}/team-watch-",
+            missing.display()
+        )),
+        "{report}"
+    );
+    assert!(!report.contains(&link), "{report}");
+    assert!(model(port).starts_with("HTTP/1.1 200"));
+    assert!(!marker.exists());
+    assert!(cookie_for(port, &link).starts_with("team_watch_chat_"));
+    assert_eq!(exit_code_after_sigterm(&mut child), Some(143));
+    assert!(!missing.exists());
 }

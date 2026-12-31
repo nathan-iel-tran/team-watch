@@ -120,6 +120,24 @@ fn the_three_collectors_fill_the_shared_sources_once_each() {
 }
 
 #[test]
+fn every_team_source_says_the_team_is_not_installed_without_team_commands() {
+    let world = world(&status_script());
+    let empty = tempfile::tempdir().unwrap();
+    let runner = Runner::new().with_only_path(empty.path()).unwrap();
+    let now = NOW.parse::<Timestamp>().unwrap();
+    let sources = collect_once(&runner, &Ok(world.dirs.clone()), now);
+    let reason = |program: &str| {
+        format!("{program} is not on PATH, so the do-no-work team is not installed on this machine")
+    };
+    assert_eq!(sources.records.good().err(), Some(reason("team-status")));
+    assert_eq!(sources.scope.good().err(), Some(reason("team-status")));
+    assert_eq!(
+        sources.next_tick.good().err(),
+        Some(reason("team-schedule"))
+    );
+}
+
+#[test]
 fn no_lock_is_held_while_a_command_runs() {
     let release = tempfile::tempdir().unwrap();
     let gate = release.path().join("go");
@@ -313,7 +331,7 @@ fn a_github_refresh_queries_every_owner_at_once_after_the_scope() {
 }
 
 #[test]
-fn a_scope_failure_fails_every_board_with_its_reason_and_asks_github_nothing() {
+fn a_scope_failure_fails_every_board_with_a_pointer_to_the_scope_and_asks_github_nothing() {
     let world = world(
         "case \"$1\" in --json) echo '[]';; --scope-json) echo 'search failed' >&2; exit 1;; esac",
     );
@@ -324,7 +342,9 @@ fn a_scope_failure_fails_every_board_with_its_reason_and_asks_github_nothing() {
     assert!(sources.scope.good().is_err());
     let error = sources.boards["example-owner"].good().unwrap_err();
     assert!(error.contains("scope unavailable"), "{error}");
-    assert!(error.contains("search failed"), "{error}");
+    assert!(!error.contains("search failed"), "{error}");
+    let scope_error = sources.scope.good().unwrap_err();
+    assert!(scope_error.contains("search failed"), "{scope_error}");
     assert!(!world.bin.path().join("gh-calls").exists());
 }
 

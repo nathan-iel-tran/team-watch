@@ -15,6 +15,230 @@ fn plan_with(vars: &[(&str, &str)], no_open: bool) -> Plan {
 const URL: &str = "http://127.0.0.1:7341";
 
 #[test]
+fn the_chat_link_is_printed_even_with_no_opener_and_writes_nothing() {
+    let mut quiet = plan_with(&[], true);
+    let chat = quiet.chat_link("abc");
+    assert_eq!(
+        chat.line,
+        format!("chat link (works once): {URL}/?chat=abc")
+    );
+    assert!(chat.failure.is_none());
+    assert!(quiet.open.is_none());
+    assert!(quiet.page_dir().is_none());
+    assert_eq!(quiet.lines, [format!("team-watch on {URL}")]);
+}
+
+#[cfg(not(unix))]
+#[test]
+fn without_unix_the_opener_is_dropped_and_the_failure_says_unsupported() {
+    let mut plan = plan_with(&[("BROWSER", "my-browser")], false);
+    let chat = plan.chat_link("abc");
+    assert_eq!(
+        chat.failure.unwrap().kind(),
+        std::io::ErrorKind::Unsupported
+    );
+    assert!(plan.open.is_none());
+    assert_eq!(
+        chat.line,
+        format!("chat link (works once): {URL}/?chat=abc")
+    );
+}
+
+#[cfg(unix)]
+mod page {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use team_watch::launch::Opener;
+
+    use super::{plan_with, URL};
+
+    const LINK: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn the_opener_gets_a_private_page_that_redirects_and_never_the_link() {
+        let runtime = tempfile::tempdir().unwrap();
+        let env = [
+            ("BROWSER", "my-browser"),
+            ("XDG_RUNTIME_DIR", runtime.path().to_str().unwrap()),
+        ];
+        let mut plain = plan_with(&env, false);
+        let plain_args = plain.open.take().unwrap().args;
+        let mut plan = plan_with(&env, false);
+        let chat = plan.chat_link(LINK);
+        assert!(chat.failure.is_none(), "{:?}", chat.failure);
+        let opener = plan.open.as_ref().unwrap();
+        assert_eq!(opener.program, "my-browser");
+        assert_eq!(opener.args.len(), 1);
+        assert!(!opener.args[0].contains(LINK), "{:?}", opener.args);
+        assert!(!opener.args[0].contains("chat="), "{:?}", opener.args);
+        let file = PathBuf::from(&opener.args[0]);
+        assert!(file.is_absolute());
+        assert_eq!(file.file_name().unwrap(), "open.html");
+        assert_eq!(mode(&file), 0o600);
+        let dir = file.parent().unwrap();
+        assert_eq!(mode(dir), 0o700);
+        assert_eq!(dir.parent().unwrap(), runtime.path());
+        assert_eq!(Some(dir), plan.page_dir());
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("team-watch-") && name.len() == "team-watch-".len() + 64);
+        let body = fs::read_to_string(&file).unwrap();
+        assert!(
+            body.contains(&format!(
+                "<meta http-equiv=\"refresh\" content=\"0;url={URL}/?chat={LINK}\">"
+            )),
+            "{body}"
+        );
+        assert!(!body.to_lowercase().contains("<script"), "{body}");
+        assert_eq!(plain_args, [URL]);
+        assert_eq!(
+            chat.line,
+            format!("chat link (works once): {URL}/?chat={LINK}")
+        );
+    }
+
+    #[test]
+    fn the_default_opener_keeps_its_leading_arguments_and_swaps_only_the_url() {
+        let runtime = tempfile::tempdir().unwrap();
+        let env = [("XDG_RUNTIME_DIR", runtime.path().to_str().unwrap())];
+        let plain = plan_with(&env, false).open.unwrap();
+        let mut plan = plan_with(&env, false);
+        assert!(plan.chat_link(LINK).failure.is_none());
+        let chat = plan.open.unwrap();
+        assert_eq!(chat.program, plain.program);
+        let last = plain.args.len() - 1;
+        assert_eq!(chat.args[..last], plain.args[..last]);
+        assert_eq!(chat.args.len(), plain.args.len());
+        assert_ne!(chat.args[last], plain.args[last]);
+    }
+
+    #[test]
+    fn two_launches_never_share_a_directory() {
+        let runtime = tempfile::tempdir().unwrap();
+        let env = [("XDG_RUNTIME_DIR", runtime.path().to_str().unwrap())];
+        let mut first = plan_with(&env, false);
+        let mut second = plan_with(&env, false);
+        assert!(first.chat_link(LINK).failure.is_none());
+        assert!(second.chat_link(LINK).failure.is_none());
+        assert_ne!(first.page_dir(), second.page_dir());
+    }
+
+    #[test]
+    fn without_a_runtime_directory_the_page_goes_under_tmpdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_text = tmp.path().to_str().unwrap();
+        for env in [
+            vec![("TMPDIR", tmp_text)],
+            vec![("TMPDIR", tmp_text), ("XDG_RUNTIME_DIR", "")],
+            vec![("TMPDIR", tmp_text), ("XDG_RUNTIME_DIR", "relative/run")],
+        ] {
+            let mut plan = plan_with(&env, false);
+            assert!(plan.chat_link(LINK).failure.is_none(), "{env:?}");
+            assert_eq!(
+                plan.page_dir().unwrap().parent().unwrap(),
+                tmp.path(),
+                "{env:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_opener_with_no_arguments_gets_the_page_as_its_only_one() {
+        let runtime = tempfile::tempdir().unwrap();
+        let env = [("XDG_RUNTIME_DIR", runtime.path().to_str().unwrap())];
+        let mut plan = plan_with(&env, false);
+        plan.open = Some(Opener {
+            program: "my-browser".to_string(),
+            args: Vec::new(),
+        });
+        assert!(plan.chat_link(LINK).failure.is_none());
+        let page = plan.page_dir().unwrap().join("open.html");
+        assert_eq!(plan.open.unwrap().args, [page.to_str().unwrap()]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_file_that_cannot_be_made_drops_the_opener_and_names_the_directory() {
+        const DIR_NAME: usize = "/team-watch-".len() + 64;
+        let base = tempfile::tempdir().unwrap();
+        let mut runtime = base.path().to_path_buf();
+        let wanted = libc::PATH_MAX as usize - DIR_NAME - "/open".len();
+        let mut left = wanted - runtime.as_os_str().len();
+        while left > 0 {
+            let name = if left >= 202 { 100 } else { left - 1 };
+            runtime.push("d".repeat(name));
+            left -= name + 1;
+        }
+        fs::create_dir_all(&runtime).unwrap();
+        let env = [
+            ("BROWSER", "my-browser"),
+            ("XDG_RUNTIME_DIR", runtime.to_str().unwrap()),
+        ];
+        let mut plan = plan_with(&env, false);
+        let chat = plan.chat_link(LINK);
+        let failure = chat.failure.unwrap().to_string();
+        let made: Vec<PathBuf> = fs::read_dir(&runtime)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(made.len(), 1, "{made:?}");
+        assert_eq!(mode(&made[0]), 0o700);
+        assert_eq!(fs::read_dir(&made[0]).unwrap().count(), 0);
+        assert!(
+            failure.starts_with(&format!("cannot write a page into {}: ", made[0].display())),
+            "{failure}"
+        );
+        assert!(!failure.contains(LINK), "{failure}");
+        assert!(plan.open.is_none());
+        assert!(plan.page_dir().is_none());
+        assert_eq!(
+            chat.line,
+            format!("chat link (works once): {URL}/?chat={LINK}")
+        );
+    }
+
+    #[test]
+    fn a_relative_tmpdir_is_ignored_for_tmp() {
+        let mut plan = plan_with(&[("TMPDIR", "relative/tmp")], false);
+        assert!(plan.chat_link(LINK).failure.is_none());
+        let dir = plan.page_dir().unwrap().to_path_buf();
+        let parent = dir.parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(parent, Path::new("/tmp"));
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_written_drops_the_opener_and_keeps_the_link_line() {
+        let runtime = tempfile::tempdir().unwrap();
+        let missing = runtime.path().join("missing");
+        let env = [
+            ("BROWSER", "my-browser"),
+            ("XDG_RUNTIME_DIR", missing.to_str().unwrap()),
+        ];
+        let mut plan = plan_with(&env, false);
+        let chat = plan.chat_link(LINK);
+        let failure = chat.failure.unwrap().to_string();
+        assert!(
+            failure.starts_with(&format!("cannot create {}/team-watch-", missing.display())),
+            "{failure}"
+        );
+        assert!(!failure.contains(LINK), "{failure}");
+        assert!(plan.open.is_none());
+        assert!(plan.page_dir().is_none());
+        assert_eq!(
+            chat.line,
+            format!("chat link (works once): {URL}/?chat={LINK}")
+        );
+        assert_eq!(fs::read_dir(runtime.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn ssh_without_a_display_prints_the_tunnel_and_opens_nothing() {
     let plan = plan_with(&[("SSH_CONNECTION", SSH)], false);
     assert_eq!(
