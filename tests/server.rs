@@ -602,6 +602,7 @@ fn a_half_closed_client_frees_its_slot() {
         .shutdown(std::net::Shutdown::Write)
         .unwrap();
     eventually("the slot is free", || run.server.open_streams() == 0);
+    eventually("the watcher is gone", || run.server.open_watchers() == 0);
 }
 
 #[test]
@@ -642,12 +643,28 @@ fn a_client_that_keeps_sending_keeps_its_slot() {
 
 #[test]
 fn a_reset_client_frees_its_slot() {
-    let run = start_with(quiet_config());
-    let events = open_streams(run.port, 1);
-    run.shared.update(|_| {});
-    thread::sleep(Duration::from_millis(200));
-    drop(events);
+    let mut config = quiet_config();
+    config.stall = Duration::from_secs(3600);
+    let run = start_with(config);
+    let streams = open_streams(run.port, 1);
+    huge_model(&run.shared, 8 << 20);
+    let unread = streams[0].reader.get_ref().peek(&mut [0u8; 1]).unwrap();
+    assert_eq!(unread, 1, "closing with an event unread is what resets");
+    drop(streams);
     eventually("the slot is free", || run.server.open_streams() == 0);
+    eventually("the watcher is gone", || run.server.open_watchers() == 0);
+}
+
+#[test]
+fn a_client_that_leaves_is_not_reported_however_it_leaves() {
+    for test in [
+        "a_closed_client_frees_its_slot_without_any_write",
+        "a_half_closed_client_frees_its_slot",
+        "a_reset_client_frees_its_slot",
+    ] {
+        let stderr = stderr_of(test);
+        assert!(!stderr.contains("team-watch:"), "{test}: {stderr}");
+    }
 }
 
 #[test]
@@ -1487,7 +1504,19 @@ fn watch_refusing(pending: fn() -> io::Result<Option<io::Error>>) -> io::Error {
 
 fn unwatched<W: server::Watched>(stream: &mut W) -> io::Error {
     let as_it_is = std::convert::identity;
-    server::serve_watched(stream, never_spawned, || {}, as_it_is, never_served).unwrap_err()
+    let permit = Arc::new(());
+    let hung_up = {
+        let held = permit.clone();
+        move || drop(held)
+    };
+    let error =
+        server::serve_watched(stream, never_spawned, hung_up, as_it_is, never_served).unwrap_err();
+    assert_eq!(
+        Arc::strong_count(&permit),
+        1,
+        "the watcher's permit is back"
+    );
+    error
 }
 
 #[test]
@@ -1577,6 +1606,7 @@ struct Watch {
     ended: io::Result<()>,
     served: bool,
     hung_up: bool,
+    let_go: bool,
     reads_left: usize,
 }
 
@@ -1605,6 +1635,7 @@ fn watch_scripted(
         ended,
         served,
         hung_up: hung_up.load(Ordering::SeqCst),
+        let_go: Arc::strong_count(&hung_up) == 1,
         reads_left,
     }
 }
@@ -1615,6 +1646,7 @@ impl Watch {
         assert_eq!(ending, "the stream's own ending");
         assert!(self.served);
         assert!(self.hung_up);
+        assert!(self.let_go);
         assert_eq!(self.reads_left, 0);
     }
 }
@@ -1633,6 +1665,7 @@ fn a_watch_with_no_thread_reports_why_and_never_says_the_client_hung_up() {
     );
     assert!(!watch.served);
     assert!(!watch.hung_up);
+    assert!(watch.let_go);
     assert_eq!(watch.reads_left, 1);
 }
 
@@ -1705,6 +1738,37 @@ fn a_stream_the_server_ends_leaves_no_watcher_behind() {
 fn ending_a_stream_whose_client_stays_reports_nothing() {
     let stderr = stderr_of("a_stream_the_server_ends_leaves_no_watcher_behind");
     assert!(!stderr.contains("team-watch:"), "{stderr}");
+}
+
+#[test]
+fn a_stalled_stream_leaves_no_watcher_behind() {
+    let run = start_with(quiet_config());
+    huge_model(&run.shared, 8 << 20);
+    let stalled: Vec<Events> = (0..2).map(|_| Events::open(run.port)).collect();
+    for events in &stalled {
+        assert_eq!(events.head.status, 200);
+    }
+    eventually("the stalled streams are dropped", || {
+        run.server.open_streams() == 0
+    });
+    eventually("every watcher is gone", || run.server.open_watchers() == 0);
+    drop(stalled);
+}
+
+#[test]
+fn dropping_a_stalled_stream_reports_the_stall_and_nothing_else() {
+    let stderr = stderr_of("a_stalled_stream_leaves_no_watcher_behind");
+    let reported: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("team-watch:"))
+        .collect();
+    assert_eq!(reported.len(), 2, "one line for each stall: {stderr}");
+    for line in reported {
+        assert!(
+            line.starts_with("team-watch: event stream ended: "),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

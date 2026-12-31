@@ -964,6 +964,7 @@ enum Gone {
     Client(io::Error),
     Model(String),
 }
+
 fn aborted_while_queued(error: &io::Error) -> bool {
     use io::ErrorKind::{ConnectionAborted, ConnectionReset};
     matches!(error.kind(), ConnectionAborted | ConnectionReset)

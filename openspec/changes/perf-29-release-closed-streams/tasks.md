@@ -6,6 +6,7 @@
 - [x] 2.1 Tests first, on a stand-in socket: no second handle, a timeout refused after a reset and with nothing pending, no thread, an interrupted read, a read that fails, a read that says the client left
 - [x] 2.2 `src/server.rs`: the watcher setup is generic over the socket and passes a refused timeout through the pending socket error
 - [x] 2.3 Test that runs on Windows too: a stream the server ends leaves no watcher thread and prints no error
+- [x] 2.4 Every way a stream ends (stop, stall, close, half-close, reset under a write) is tested for no watcher thread left and for what standard error holds; a watcher that cannot start gives its permit back
 
 ## 3. Docs
 - [x] 3.1 README, changelog fragment perf-29

@@ -48,8 +48,12 @@
 - **THEN** it keeps its slot and receives the next event
 
 #### Scenario: Stream ended by the server
-- **WHEN** the server stops while clients hold `/events` open and stay connected
-- **THEN** no thread is left reading their sockets and nothing is printed on standard error
+- **WHEN** the server stops, or drops a stream whose client stopped reading, while the clients hold `/events` open and stay connected
+- **THEN** no thread is left reading their sockets, and standard error holds nothing for the stop and only the one line that reports each stall
+
+#### Scenario: Client gone while an event is being sent
+- **WHEN** a client closes an `/events` connection with an event still unread, so that the connection is reset under a write
+- **THEN** its slot is freed, no thread is left reading its socket and nothing is printed on standard error
 
 #### Scenario: Watch cannot start
 - **WHEN** a second handle on the socket cannot be made, the socket refuses its timeout with no error pending, or no thread can be started
