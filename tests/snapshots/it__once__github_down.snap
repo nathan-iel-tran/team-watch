@@ -21,6 +21,12 @@ expression: model(&output)
     "title": null
   },
   "now": "2026-12-16T21:00:00Z",
+  "prs": {
+    "drafts": 0,
+    "error": "example-org: gh exited 1: HTTP 502; example-owner: gh exited 1: HTTP 502",
+    "jobs": [],
+    "state": "unknown"
+  },
   "repos": [
     {
       "colour": 0,

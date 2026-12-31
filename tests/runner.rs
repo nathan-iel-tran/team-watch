@@ -57,10 +57,52 @@ fn nonzero_exit_keeps_stdout() {
     );
 }
 
+fn empty_path_runner() -> (tempfile::TempDir, Runner) {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Runner::new().with_only_path(dir.path()).unwrap();
+    (dir, runner)
+}
+
 #[test]
-fn missing_command_is_a_spawn_error() {
-    let err = Runner::new().local("team-watch-no-such-command", &[]);
-    assert!(matches!(err, Err(RunError::Spawn { .. })));
+fn missing_team_command_says_the_team_is_not_installed() {
+    let (_dir, runner) = empty_path_runner();
+    let err = runner.local("team-status", &[]).unwrap_err();
+    assert!(matches!(&err, RunError::NotFound { program } if program == "team-status"));
+    assert_eq!(
+        err.to_string(),
+        "team-status is not on PATH, so the do-no-work team is not installed on this machine"
+    );
+}
+
+#[test]
+fn missing_other_command_makes_no_claim_about_the_team() {
+    let (_dir, runner) = empty_path_runner();
+    let err = runner.github("gh", &[]).unwrap_err();
+    assert_eq!(err.to_string(), "gh is not on PATH");
+}
+
+#[test]
+fn missing_session_command_is_not_found_too() {
+    let (dir, runner) = empty_path_runner();
+    let err = runner.spawn_session("claude", &[], dir.path()).unwrap_err();
+    assert_eq!(err.to_string(), "claude is not on PATH");
+}
+
+#[test]
+fn other_spawn_failures_keep_the_os_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("tool");
+    fs::write(&tool, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();
+    let err = runner(dir.path(), Duration::from_secs(5))
+        .local("tool", &[])
+        .unwrap_err();
+    assert!(matches!(err, RunError::Spawn { .. }), "{err}");
+    assert!(
+        err.to_string().starts_with("tool could not start: "),
+        "{err}"
+    );
 }
 
 #[test]

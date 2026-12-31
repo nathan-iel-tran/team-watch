@@ -18,6 +18,7 @@ mod layout;
 mod live;
 mod model;
 mod once;
+mod prs;
 mod readme;
 mod runner;
 mod server;

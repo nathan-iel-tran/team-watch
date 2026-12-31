@@ -16,6 +16,7 @@ pub type Now = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 struct Pulse {
     generation: u64,
     chat: u64,
+    probe: u64,
     stopped: bool,
 }
 
@@ -37,6 +38,7 @@ pub enum Signal {
     Chat,
     Timeout,
     Stopped,
+    Probe(u64),
 }
 
 /// What a waiter learned when it woke.
@@ -68,6 +70,7 @@ impl Shared {
             pulse: Mutex::new(Pulse {
                 generation: 0,
                 chat: 0,
+                probe: 0,
                 stopped: false,
             }),
             changed: Condvar::new(),
@@ -126,14 +129,23 @@ impl Shared {
         (events, ring.last)
     }
 
-    /// Blocks until the board generation is past `seen`, a chat event is past `seen_chat`, the program is
-    /// stopping, or `timeout` passes.
-    pub fn wait_signal(&self, seen: u64, seen_chat: u64, timeout: Duration) -> Signal {
+    /// Asks every stream waiter to check that its client is still there.
+    pub fn probe_streams(&self) {
+        self.pulse().probe += 1;
+        self.changed.notify_all();
+    }
+
+    /// Blocks until the program is stopping, a probe is past `probed`, the board generation is past `seen`,
+    /// a chat event is past `seen_chat`, or `timeout` passes.
+    pub fn wait_signal(&self, seen: u64, seen_chat: u64, probed: u64, timeout: Duration) -> Signal {
         let deadline = Instant::now() + timeout;
         let mut pulse = self.pulse();
         loop {
             if pulse.stopped {
                 return Signal::Stopped;
+            }
+            if pulse.probe > probed {
+                return Signal::Probe(pulse.probe);
             }
             if pulse.generation > seen {
                 return Signal::Board(pulse.generation);
