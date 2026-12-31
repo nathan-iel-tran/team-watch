@@ -323,4 +323,6 @@ fn the_query_asks_for_the_merge_state_and_the_check_contexts_in_the_same_call() 
     assert_eq!(log.lines().count(), 1);
     assert!(log.contains(" mergeable "), "{log}");
     assert!(log.contains("contexts(first:100)"), "{log}");
+    assert!(log.contains("... on CheckRun{name conclusion}"), "{log}");
+    assert!(log.contains("... on StatusContext{context state}"), "{log}");
 }
