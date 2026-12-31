@@ -17,6 +17,9 @@ pub const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 /// Why a command produced no output.
 #[derive(Debug)]
 pub enum RunError {
+    NotFound {
+        program: String,
+    },
     Spawn {
         program: String,
         error: String,
@@ -45,6 +48,11 @@ pub enum RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotFound { program } if program.starts_with("team-") => write!(
+                f,
+                "{program} is not on PATH, so the do-no-work team is not installed on this machine"
+            ),
+            Self::NotFound { program } => write!(f, "{program} is not on PATH"),
             Self::Spawn { program, error } => write!(f, "{program} could not start: {error}"),
             Self::Timeout { program, secs } => write!(f, "{program} timed out after {secs}s"),
             Self::Exit {
@@ -173,10 +181,7 @@ impl Runner {
                 Ok(())
             });
         }
-        command.spawn().map_err(|e| RunError::Spawn {
-            program: program.to_string(),
-            error: e.to_string(),
-        })
+        command.spawn().map_err(|e| spawn_error(program, &e))
     }
 
     fn spawn(&self, program: &str, args: &[&str]) -> Result<Child, RunError> {
@@ -191,10 +196,18 @@ impl Runner {
         }
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        command.spawn().map_err(|e| RunError::Spawn {
-            program: program.to_string(),
-            error: e.to_string(),
-        })
+        command.spawn().map_err(|e| spawn_error(program, &e))
+    }
+}
+
+fn spawn_error(program: &str, error: &io::Error) -> RunError {
+    let program = program.to_string();
+    match error.kind() {
+        io::ErrorKind::NotFound => RunError::NotFound { program },
+        _ => RunError::Spawn {
+            program,
+            error: error.to_string(),
+        },
     }
 }
 

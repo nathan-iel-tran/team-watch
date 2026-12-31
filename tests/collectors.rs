@@ -120,6 +120,24 @@ fn the_three_collectors_fill_the_shared_sources_once_each() {
 }
 
 #[test]
+fn every_team_source_says_the_team_is_not_installed_without_team_commands() {
+    let world = world(&status_script());
+    let empty = tempfile::tempdir().unwrap();
+    let runner = Runner::new().with_only_path(empty.path()).unwrap();
+    let now = NOW.parse::<Timestamp>().unwrap();
+    let sources = collect_once(&runner, &Ok(world.dirs.clone()), now);
+    let reason = |program: &str| {
+        format!("{program} is not on PATH, so the do-no-work team is not installed on this machine")
+    };
+    assert_eq!(sources.records.good().err(), Some(reason("team-status")));
+    assert_eq!(sources.scope.good().err(), Some(reason("team-status")));
+    assert_eq!(
+        sources.next_tick.good().err(),
+        Some(reason("team-schedule"))
+    );
+}
+
+#[test]
 fn no_lock_is_held_while_a_command_runs() {
     let release = tempfile::tempdir().unwrap();
     let gate = release.path().join("go");
