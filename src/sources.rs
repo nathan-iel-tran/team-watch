@@ -72,6 +72,10 @@ pub struct Record {
     pub question: Option<String>,
     #[serde(default)]
     pub alive: bool,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub exited: Option<String>,
     #[serde(default, deserialize_with = "chief_log")]
     pub chief_log: Vec<ChiefEntry>,
 }

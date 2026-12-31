@@ -175,6 +175,8 @@
 
   const stalePill = (job) => (job.stale_since ? unit(job, staleNote(job)) : pill(job));
 
+  const FINISHED_TEXT = "finished, waiting for the next tick";
+
   const stuckTag = () => el("span", "stuck-tag", "Stuck");
 
   function reviewCaption(job) {
@@ -206,7 +208,10 @@
       run.append(stuckTag(), " ");
     }
     const words = el("span", stuck ? "stuck-text" : "");
-    if (slot.alive === false) {
+    if (slot.alive === false && job.finished) {
+      card.dataset.finished = "";
+      words.append(FINISHED_TEXT);
+    } else if (slot.alive === false) {
       words.append(el("span", "gone", "process gone"));
       if (stuck?.since) words.append(" · started ", agoSpan(stuck.since));
     } else {
@@ -677,14 +682,14 @@
     if (job.stuck) fact(list, "Stuck", stuckFact(job.stuck));
     if (slot) {
       const step = el("span");
-      if (slot.alive === false) step.textContent = "process gone";
+      if (slot.alive === false) step.textContent = job.finished ? FINISHED_TEXT : "process gone";
       else step.append(typeof slot.step === "string" ? `${slot.step} · ` : "", elapsedOf(slot));
       fact(list, "Step", step);
     }
     fact(list, "Labels", job.labels === null ? "?" : job.labels.length ? job.labels.join(", ") : "none");
     const runs = job.runs === null ? "?" : String(job.runs);
     const asked = job.questions ? ` · ${job.questions} question${job.questions === 1 ? "" : "s"}` : "";
-    fact(list, "Run", `${runs}${slot ? ` · ${slot.alive === false ? "gone" : "alive"}` : ""}${asked}`);
+    fact(list, "Run", `${runs}${slot ? ` · ${slot.alive === false ? (job.finished ? "finished" : "gone") : "alive"}` : ""}${asked}`);
     fact(list, "PR", linkOrText(job.pr_url) ?? "not yet");
     if (job.pr_url !== null) {
       fact(list, "CI", CI_TEXT[job.ci] ?? CI_TEXT.unknown);
@@ -1058,7 +1063,7 @@
     document.querySelectorAll("[data-ago]").forEach((n) => {
       n.textContent = formatAgo((nowMs() - Date.parse(n.dataset.ago)) / 1000);
     });
-    document.querySelectorAll(".card[data-stuck] .run").forEach((n) => {
+    document.querySelectorAll(".card:is([data-stuck], [data-finished]) .run").forEach((n) => {
       n.title = n.textContent;
     });
   }

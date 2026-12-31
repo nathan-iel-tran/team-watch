@@ -204,6 +204,30 @@ function scenario(name) {
         openPrs: [checkedPr(54, "FAILURE", []), checkedPr(55, "SUCCESS", ["REVIEWED"])],
         merged: [],
       };
+    case "finished":
+      return {
+        ...base,
+        concurrency: 4,
+        records: [
+          record("example-owner/app", 71, "running", {
+            started: "2026-12-16T20:40:00Z",
+            alive: false,
+            exit_code: 0,
+            exited: "2026-12-16T20:50:00Z",
+          }),
+          record("example-owner/web", 72, "running", {
+            started: "2026-12-16T20:41:00Z",
+            alive: false,
+            exit_code: 137,
+            exited: "2026-12-16T20:49:00Z",
+          }),
+          record("example-owner/worker", 73, "running", { started: "2026-12-16T20:42:00Z", alive: false }),
+          record("example-org/svc", 74, "running", { started: "2026-12-16T20:55:00Z", alive: true }),
+        ],
+        issues: [],
+        openPrs: [],
+        merged: [],
+      };
     case "durations":
       return {
         ...base,

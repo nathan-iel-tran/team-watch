@@ -261,6 +261,12 @@ pub struct Stuck {
     pub limit_minutes: Option<u32>,
 }
 
+/// A run whose engineer process ended normally and is waiting for the next tick to close it.
+#[derive(Debug, Serialize)]
+pub struct Finished {
+    pub since: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Job {
     pub repo: String,
@@ -283,6 +289,8 @@ pub struct Job {
     pub flag: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished: Option<Finished>,
     /// When the last good GitHub data that placed this job was fetched; absent for a job the live data places.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_since: Option<String>,
@@ -666,6 +674,7 @@ fn job(
         reviewed,
         flag,
         stuck: None,
+        finished: None,
         stale_since: None,
         closed: view.is_some_and(|v| v.is_closed(repo, number)),
     }
@@ -676,6 +685,7 @@ struct Timing {
     ended: Option<Timestamp>,
     elapsed: Option<i64>,
     alive: bool,
+    exited_zero: bool,
     max_run_minutes: Option<u32>,
 }
 
@@ -686,6 +696,7 @@ fn stuck_of(at: Where, job: &Job, timing: &Timing) -> Option<Stuck> {
         limit_minutes,
     };
     match at {
+        Where::Engineers if !timing.alive && timing.exited_zero => None,
         Where::Engineers if !timing.alive => Some(stuck("process_gone", timing.started, None)),
         Where::Engineers => {
             let limit = timing.max_run_minutes?;
@@ -1049,6 +1060,13 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
                     &mut warnings,
                 )
             });
+            let exited_zero =
+                at == Where::Engineers && !alive && record.is_some_and(|r| r.exit_code == Some(0));
+            if exited_zero {
+                job.finished = Some(Finished {
+                    since: record.and_then(|r| r.exited.clone()),
+                });
+            }
             job.stuck = stuck_of(
                 at,
                 &job,
@@ -1057,6 +1075,7 @@ fn build_pass(src: &Sources, clock: &Clock, last_good: bool) -> Model {
                     ended,
                     elapsed,
                     alive,
+                    exited_zero,
                     max_run_minutes,
                 },
             );
