@@ -1570,10 +1570,14 @@ fn a_watch_with_no_second_handle_reports_why() {
 }
 
 #[derive(Clone)]
-struct Scripted(Arc<Mutex<VecDeque<io::Result<usize>>>>);
+struct Scripted(
+    Arc<Mutex<VecDeque<io::Result<usize>>>>,
+    Arc<Mutex<Vec<Option<Duration>>>>,
+);
 
 impl server::Wire for Scripted {
-    fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.1.lock().unwrap().push(timeout);
         Ok(())
     }
 
@@ -1608,13 +1612,14 @@ struct Watch {
     hung_up: bool,
     let_go: bool,
     reads_left: usize,
+    read_timeouts: Vec<Option<Duration>>,
 }
 
 fn watch_scripted(
     reads: Vec<io::Result<usize>>,
     spawn: fn(Box<dyn FnOnce() + Send>) -> io::Result<()>,
 ) -> Watch {
-    let mut script = Scripted(Arc::new(Mutex::new(reads.into())));
+    let mut script = Scripted(Arc::new(Mutex::new(reads.into())), Arc::default());
     let hung_up = Arc::new(AtomicBool::new(false));
     let mut served = false;
     let ended = {
@@ -1631,7 +1636,9 @@ fn watch_scripted(
         )
     };
     let reads_left = script.0.lock().unwrap().len();
+    let read_timeouts = script.1.lock().unwrap().clone();
     Watch {
+        read_timeouts,
         ended,
         served,
         hung_up: hung_up.load(Ordering::SeqCst),
@@ -1674,6 +1681,24 @@ fn a_watch_reads_through_bytes_and_interruptions_until_the_client_closes() {
     let interrupted = io::ErrorKind::Interrupted.into();
     watch_scripted(vec![Ok(5), Err(interrupted), Ok(7), Ok(0)], at_once)
         .assert_served_until_the_hang_up();
+}
+
+#[test]
+fn a_watch_reads_again_after_a_wait_only_where_a_shutdown_cannot_end_its_read() {
+    assert_eq!(server::WATCH_AGAIN.is_some(), cfg!(windows));
+    let waited = || io::ErrorKind::TimedOut.into();
+    let watch = watch_scripted(vec![Err(waited()), Err(waited()), Ok(0)], at_once);
+    assert_eq!(watch.read_timeouts, [server::WATCH_AGAIN]);
+    assert!(watch.hung_up);
+    let reads_left_at_the_end = if cfg!(windows) { 0 } else { 2 };
+    assert_eq!(watch.reads_left, reads_left_at_the_end);
+}
+
+#[test]
+fn a_watch_that_waited_is_reported_only_where_it_does_not_read_again() {
+    let test = "a_watch_reads_again_after_a_wait_only_where_a_shutdown_cannot_end_its_read";
+    let reported = stderr_of(test).contains("team-watch: event stream ended:");
+    assert_eq!(reported, !cfg!(windows));
 }
 
 #[test]

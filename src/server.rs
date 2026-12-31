@@ -313,6 +313,19 @@ impl Watched for TcpStream {
     }
 }
 
+/// How long one read of a watcher waits before it reads again; `None` waits for the client.
+// Winsock leaves a recv that is already blocked waiting when another handle shuts the socket down, and only fails the next one, so on Windows the watcher has to come back and read again: https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-shutdown
+pub const WATCH_AGAIN: Option<Duration> = if cfg!(windows) {
+    Some(Duration::from_secs(1))
+} else {
+    None
+};
+
+fn waited_out(error: &io::Error) -> bool {
+    use io::ErrorKind::{TimedOut, WouldBlock};
+    WATCH_AGAIN.is_some() && matches!(error.kind(), TimedOut | WouldBlock)
+}
+
 fn read_until_hangup<R: Read>(watched: &mut R) {
     let mut sink = [0u8; 512];
     loop {
@@ -320,6 +333,7 @@ fn read_until_hangup<R: Read>(watched: &mut R) {
             Ok(0) => return,
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if waited_out(&e) => {}
             Err(e) if client_left(&e) => return,
             Err(e) => return eprintln!("team-watch: event stream ended: {e}"),
         }
@@ -333,7 +347,7 @@ fn watch_for_hangup<W: Watched>(
 ) -> io::Result<()> {
     let mut watched = stream.second_handle()?;
     watched
-        .set_read_timeout(None)
+        .set_read_timeout(WATCH_AGAIN)
         .map_err(|refused| pending_or(&watched, refused))?;
     spawn(Box::new(move || {
         read_until_hangup(&mut watched);
