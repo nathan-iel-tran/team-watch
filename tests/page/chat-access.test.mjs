@@ -96,7 +96,7 @@ describe("chat panel: access, panes and layout", () => {
       const { page: p, context } = await open(browser, server.url);
       await p.waitForSelector('[data-conn="live"]');
       await p.click("#chat-button");
-      await p.waitForSelector(".chat-line.error");
+      await p.waitForFunction(() => document.querySelectorAll(".chat-line.error").length >= 2);
       const messages = await texts(p, ".chat-line.error");
       assert.ok(messages.some((m) => /^Could not list directories: 401 .*open the link team-watch printed/.test(m)), messages.join());
       assert.ok(messages.some((m) => /^Could not list running turns: 401 /.test(m)), messages.join());
