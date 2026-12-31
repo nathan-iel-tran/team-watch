@@ -3,5 +3,5 @@
 - [x] 1.2 `src/sources.rs`: query, `BoardPr.mergeable` and `failing`
 - [x] 1.3 `src/model.rs`: `merge`, `failing`, the new waits and their order
 - [x] 1.4 `assets/app.js`, `assets/app.css`
-- [x] 1.5 README line, the fix-18 changelog fragment, GraphQL cost in the PR Proof
-- [x] 1.6 `openspec validate fix-18-pr-blockers --strict` clean
+- [x] 1.5 README line, the fix-20 changelog fragment, GraphQL cost in the PR Proof
+- [x] 1.6 `openspec validate fix-20-pr-blockers --strict` clean

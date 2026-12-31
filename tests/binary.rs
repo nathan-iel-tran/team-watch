@@ -52,6 +52,14 @@ fn team_watch(sandbox: &Sandbox, args: &[&str]) -> Command {
         .env_remove("BROWSER")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
     command
 }
 

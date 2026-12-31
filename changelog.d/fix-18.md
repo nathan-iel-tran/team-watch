@@ -1,1 +1,1 @@
-Open PR rows say when a PR conflicts with main, name the failed check, show an unknown merge state as unknown, and no longer read "Ready to merge" for a needs-human PR.
+Needs you rows say how long a job has waited without "ago", and every age or run time of a day or more shows in days (`3d`, `4d ago`, `3d 6h`).
