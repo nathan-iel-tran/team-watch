@@ -162,6 +162,81 @@ fn a_long_run_whose_process_just_exited_is_stuck_process_gone() {
     assert_eq!(job.flag, None);
 }
 
+fn gone(extra: Value) -> Model {
+    let mut fields = json!({"started": "2026-12-16T20:00:00Z", "alive": false});
+    fields
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    build(&world(
+        vec![record("app", 1, "running", fields)],
+        board(vec![], vec![], vec![]),
+    ))
+}
+
+#[test]
+fn a_gone_process_that_exited_zero_is_finished_not_stuck() {
+    let m = gone(json!({"exit_code": 0, "exited": "2026-12-16T20:30:00Z"}));
+    assert!(stuck_kinds(&m).is_empty());
+    assert_eq!(m.header.stuck, Some(0));
+    let slot = &m.stations.engineers.slots[0];
+    let job = slot.job.as_ref().unwrap();
+    assert_eq!(slot.alive, Some(false));
+    assert_eq!(
+        job.finished.as_ref().unwrap().since.as_deref(),
+        Some("2026-12-16T20:30:00Z")
+    );
+}
+
+#[test]
+fn a_gone_process_that_exited_nonzero_is_stuck() {
+    let m = gone(json!({"exit_code": 137, "exited": "2026-12-16T20:30:00Z"}));
+    assert_eq!(stuck_kinds(&m)[0].1, "process_gone");
+    assert_eq!(m.header.stuck, Some(1));
+    assert!(m.stations.engineers.slots[0]
+        .job
+        .as_ref()
+        .unwrap()
+        .finished
+        .is_none());
+}
+
+#[test]
+fn a_gone_process_with_no_exit_is_stuck() {
+    let m = gone(json!({"exit_code": null, "exited": null}));
+    assert_eq!(stuck_kinds(&m)[0].1, "process_gone");
+    assert!(m.stations.engineers.slots[0]
+        .job
+        .as_ref()
+        .unwrap()
+        .finished
+        .is_none());
+}
+
+#[test]
+fn a_live_process_is_never_finished() {
+    let m = gone(json!({"alive": true, "exit_code": 0, "exited": "2026-12-16T20:30:00Z"}));
+    assert!(m.stations.engineers.slots[0]
+        .job
+        .as_ref()
+        .unwrap()
+        .finished
+        .is_none());
+}
+
+#[test]
+fn a_finished_job_with_no_exit_time_is_still_finished() {
+    let m = gone(json!({"exit_code": 0}));
+    let finished = m.stations.engineers.slots[0]
+        .job
+        .as_ref()
+        .unwrap()
+        .finished
+        .as_ref()
+        .unwrap();
+    assert_eq!(finished.since, None);
+}
+
 fn scope(repos: &[&str]) -> Scope {
     serde_json::from_value(json!({
         "topic": "example-topic", "owners": [OWNER],

@@ -44,6 +44,22 @@ fn records_parse_and_ignore_extras() {
 }
 
 #[test]
+fn a_record_keeps_the_exit_when_team_status_gives_it() {
+    let dir = tempfile::tempdir().unwrap();
+    printing(
+        dir.path(),
+        "team-status",
+        r#"[{"repo":"example-owner/app","issue":1,"status":"running","alive":false,"exit_code":0,"exited":"2026-12-23T01:05:00Z"},{"repo":"example-owner/app","issue":2,"status":"running","alive":false,"exit_code":null,"exited":null},{"repo":"example-owner/app","issue":3,"status":"running","alive":false}]"#,
+    );
+    let records = sources::records(&runner(dir.path())).unwrap().records;
+    assert_eq!(records[0].exit_code, Some(0));
+    assert_eq!(records[0].exited.as_deref(), Some("2026-12-23T01:05:00Z"));
+    assert_eq!(records[1].exit_code, None);
+    assert_eq!(records[2].exit_code, None);
+    assert_eq!(records[2].exited, None);
+}
+
+#[test]
 fn a_record_keeps_the_engineers_question() {
     let dir = tempfile::tempdir().unwrap();
     printing(
