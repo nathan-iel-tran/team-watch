@@ -102,7 +102,7 @@ A job is one `(repo, issue)`. The first matching rule places it:
 | 3 | issue label `ready` without `epic`, `claimed:eng`, `question`, `needs-human` | intake |
 | 4 | record `question`, or issue label `question` | NEEDS YOU (escalated question) |
 | 5 | issue label `needs-human` | NEEDS YOU (reason from the record when there is one) |
-| 6 | record `failed` or `blocked` ended today | NEEDS YOU |
+| 6 | record `blocked`, or record `failed` ended today, and the issue not closed | NEEDS YOU |
 | 7 | record `handoff` | HANDOFF |
 | 8 | record `pr`, PR open | REVIEW |
 | 9 | record `pr`, PR merged since local midnight | SHIPPED |
@@ -110,7 +110,7 @@ A job is one `(repo, issue)`. The first matching rule places it:
 
 A fresh `ready` label is the owner's newest word on an issue, so rule 3 comes before every record rule except a live run (1) and a pending chief resume (2): an escalated question the owner has answered, a retried failure or a reopened shipped issue shows at intake as soon as it is relabelled, not after the next tick.
 
-Labels and PR state come from GitHub; rules 3, 4 (label part), 5, 8, 9 and 10 need it, and rule 6 needs it to know the issue was not relabelled `ready`. Without good GitHub data for an owner, rules 1, 2 and 7 still place that owner's jobs, rule 4 places `question` records, and intake, dispatch, review, shipped and needs you are `unknown` for that owner. An `unknown` station still holds the jobs that are certain from records (a `question` record at needs you), drawn as usual, with `?` beside the station name; its count reads `≥n`, the footer reads `Needs you ≥n ?`, and `needs_you_first` is chosen from the certain jobs (null when there are none). Today is the host's local date. Footer counts: shipped = PRs of team records merged since local midnight; failed = records `failed` or `blocked` ended since local midnight; answered = `chief_log` entries with outcome `answered` since local midnight.
+Labels and PR state come from GitHub; rules 3, 4 (label part), 5, 8, 9 and 10 need it, and rule 6 needs it to know the issue was not relabelled `ready` and is not closed (a blocked job still needs a person on a later day, so only a close the closed search shows, a `ready` label or a newer run resolves it). Without good GitHub data for an owner, rules 1, 2 and 7 still place that owner's jobs, rule 4 places `question` records, and intake, dispatch, review, shipped and needs you are `unknown` for that owner. An `unknown` station still holds the jobs that are certain from records (a `question` record at needs you), drawn as usual, with `?` beside the station name; its count reads `≥n`, the footer reads `Needs you ≥n ?`, and `needs_you_first` is chosen from the certain jobs (null when there are none). Today is the host's local date. Footer counts: shipped = PRs of team records merged since local midnight; failed = records `failed` or `blocked` ended since local midnight; answered = `chief_log` entries with outcome `answered` since local midnight.
 
 Order inside a station: oldest first, by the record's `started` (else the issue's creation time), then repo and issue number. `needs_you_first` is the first job of NEEDS YOU in that order.
 

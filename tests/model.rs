@@ -447,6 +447,109 @@ fn failed_or_blocked_needs_you_only_when_ended_today() {
 }
 
 #[test]
+fn a_blocked_job_stays_in_needs_you_after_midnight() {
+    let sources = world(
+        vec![
+            record(
+                "app",
+                1,
+                "blocked",
+                json!({"ended": "2026-12-15T20:00:00Z", "reason": "needs a key"}),
+            ),
+            record(
+                "app",
+                2,
+                "blocked",
+                json!({"ended": "2026-12-01T00:00:00Z"}),
+            ),
+            record("app", 3, "failed", json!({"ended": "2026-12-15T20:00:00Z"})),
+        ],
+        board(vec![], vec![], vec![]),
+    );
+    let m = build(&sources);
+    assert_eq!(refs(&m.stations.needs_you), ["app#1", "app#2"]);
+    assert_eq!(
+        m.stations.needs_you.jobs[0].reason.as_deref(),
+        Some("needs a key")
+    );
+    assert_eq!(
+        m.stations.needs_you.jobs[1].status.as_deref(),
+        Some("blocked")
+    );
+    assert_eq!(m.today.failed, Some(0));
+}
+
+#[test]
+fn a_blocked_job_leaves_needs_you_when_its_issue_closes_or_is_relabelled_ready() {
+    let mut closed_board = board(
+        vec![issue("app", 3, &["ready"], "2026-12-10T00:00:00Z")],
+        vec![],
+        vec![],
+    );
+    closed_board.closed = vec![closed("app", 2)];
+    let m = build(&world(
+        vec![
+            record(
+                "app",
+                1,
+                "blocked",
+                json!({"ended": "2026-12-10T20:00:00Z"}),
+            ),
+            record(
+                "app",
+                2,
+                "blocked",
+                json!({"ended": "2026-12-10T20:00:00Z"}),
+            ),
+            record(
+                "app",
+                3,
+                "blocked",
+                json!({"ended": "2026-12-10T20:00:00Z"}),
+            ),
+        ],
+        closed_board,
+    ));
+    assert_eq!(refs(&m.stations.needs_you), ["app#1"]);
+    assert_eq!(refs(&m.stations.intake), ["app#3"]);
+}
+
+#[test]
+fn a_blocked_job_with_github_down_is_not_placed_and_one_closed_out_of_sight_stays() {
+    let mut down = world(
+        vec![record(
+            "app",
+            1,
+            "blocked",
+            json!({"ended": "2026-12-01T00:00:00Z"}),
+        )],
+        board(vec![], vec![], vec![]),
+    );
+    failed_github(&mut down, "scope unavailable");
+    assert!(build(&down).stations.needs_you.jobs.is_empty());
+
+    let up = world(
+        vec![record(
+            "app",
+            1,
+            "blocked",
+            json!({"ended": "2026-12-01T00:00:00Z"}),
+        )],
+        board(vec![], vec![], vec![]),
+    );
+    assert_eq!(refs(&build(&up).stations.needs_you), ["app#1"]);
+}
+
+#[test]
+fn a_blocked_record_with_no_ended_time_still_needs_you() {
+    let m = build(&world(
+        vec![record("app", 1, "blocked", json!({"reason": "no key"}))],
+        board(vec![], vec![], vec![]),
+    ));
+    assert_eq!(refs(&m.stations.needs_you), ["app#1"]);
+}
+
+#[test]
 fn needs_human_takes_its_reason_from_the_record() {
     let sources = world(
         vec![record(

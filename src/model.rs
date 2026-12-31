@@ -593,7 +593,8 @@ fn place(
         return Some((Where::NeedsYou, None));
     }
     if let Some(r) = record.filter(|r| matches!(r.status.as_str(), "failed" | "blocked")) {
-        if !view.is_closed(&r.repo, r.issue) && ended_today(r, clock, warnings) {
+        let still_waiting = r.status == "blocked" || ended_today(r, clock, warnings);
+        if still_waiting && !view.is_closed(&r.repo, r.issue) {
             let cause = if r.status == "failed" {
                 "failed"
             } else {
