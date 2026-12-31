@@ -134,7 +134,7 @@ fn labelled_with_id(bare: &str, own_id: &str) -> bool {
         return false;
     }
     let found = &bare[..kind + 1 + digits];
-    found == own_id || after.is_empty() || after.starts_with([':', ']', ')', '*', '_', '`'])
+    found == own_id || !after.starts_with(char::is_whitespace)
 }
 
 #[test]
@@ -167,6 +167,23 @@ fn fragment_rules_reject_bad_fragments() {
     assert!(fragment_problem("fix-1.md", "**perf-4**: x\n").is_some());
     assert!(fragment_problem("fix-1.md", "[fix-1] x\n").is_some());
     assert!(fragment_problem("fix-1.md", "[fix-2] x\n").is_some());
+    for label in [
+        "fix-2. x",
+        "fix-2, x",
+        "fix-2; x",
+        "fix-2/ x",
+        "fix-2.",
+        "(fix-2) x",
+        "(fix-1) x",
+        "_fix-2_ x",
+        "`fix-2` x",
+        "`fix-1` x",
+    ] {
+        assert!(
+            fragment_problem("fix-1.md", &format!("{label}\n")).is_some(),
+            "{label}"
+        );
+    }
     assert_eq!(fragment_problem("fix-1.md", "Bumps 3.5 to 4\n"), None);
     assert_eq!(fragment_problem("fix-1.md", "fix-ups land\n"), None);
 }
