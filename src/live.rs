@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -17,6 +16,7 @@ pub type Now = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 struct Pulse {
     generation: u64,
     chat: u64,
+    probe: u64,
     stopped: bool,
 }
 
@@ -38,7 +38,7 @@ pub enum Signal {
     Chat,
     Timeout,
     Stopped,
-    Gone,
+    Probe(u64),
 }
 
 /// What a waiter learned when it woke.
@@ -70,6 +70,7 @@ impl Shared {
             pulse: Mutex::new(Pulse {
                 generation: 0,
                 chat: 0,
+                probe: 0,
                 stopped: false,
             }),
             changed: Condvar::new(),
@@ -128,29 +129,23 @@ impl Shared {
         (events, ring.last)
     }
 
-    /// Wakes every stream waiter so it re-reads its `gone` flag.
-    pub fn wake_streams(&self) {
-        drop(self.pulse());
+    /// Asks every stream waiter to check that its client is still there.
+    pub fn probe_streams(&self) {
+        self.pulse().probe += 1;
         self.changed.notify_all();
     }
 
-    /// Blocks until the board generation is past `seen`, a chat event is past `seen_chat`, the program is
-    /// stopping, `gone` is set and a wake-up follows, or `timeout` passes.
-    pub fn wait_signal(
-        &self,
-        seen: u64,
-        seen_chat: u64,
-        timeout: Duration,
-        gone: &AtomicBool,
-    ) -> Signal {
+    /// Blocks until the program is stopping, a probe is past `probed`, the board generation is past `seen`,
+    /// a chat event is past `seen_chat`, or `timeout` passes.
+    pub fn wait_signal(&self, seen: u64, seen_chat: u64, probed: u64, timeout: Duration) -> Signal {
         let deadline = Instant::now() + timeout;
         let mut pulse = self.pulse();
         loop {
             if pulse.stopped {
                 return Signal::Stopped;
             }
-            if gone.load(Ordering::SeqCst) {
-                return Signal::Gone;
+            if pulse.probe > probed {
+                return Signal::Probe(pulse.probe);
             }
             if pulse.generation > seen {
                 return Signal::Board(pulse.generation);

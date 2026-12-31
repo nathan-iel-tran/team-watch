@@ -1,1 +1,1 @@
-A closed event-stream client now frees its slot at once instead of after the next write, so a reloaded page is no longer refused with `503` for up to 10 s.
+A reloaded page is no longer refused with `503` for up to 10 s: a new event stream that finds all 4 slots taken now waits up to 1 s while the open streams give up the slots of clients that have closed.
