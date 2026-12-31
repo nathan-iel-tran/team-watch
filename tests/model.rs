@@ -440,6 +440,32 @@ fn a_blocked_job_leaves_needs_you_when_its_issue_closes_or_is_relabelled_ready()
 }
 
 #[test]
+fn a_blocked_job_with_github_down_is_not_placed_and_one_closed_out_of_sight_stays() {
+    let mut down = world(
+        vec![record(
+            "app",
+            1,
+            "blocked",
+            json!({"ended": "2026-12-01T00:00:00Z"}),
+        )],
+        board(vec![], vec![], vec![]),
+    );
+    failed_github(&mut down, "scope unavailable");
+    assert!(build(&down).stations.needs_you.jobs.is_empty());
+
+    let up = world(
+        vec![record(
+            "app",
+            1,
+            "blocked",
+            json!({"ended": "2026-12-01T00:00:00Z"}),
+        )],
+        board(vec![], vec![], vec![]),
+    );
+    assert_eq!(refs(&build(&up).stations.needs_you), ["app#1"]);
+}
+
+#[test]
 fn a_blocked_record_with_no_ended_time_still_needs_you() {
     let m = build(&world(
         vec![record("app", 1, "blocked", json!({"reason": "no key"}))],

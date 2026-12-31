@@ -12,4 +12,4 @@
 
 ## Impact
 - `src/model.rs`, `README.md`, feat-1's `design.md`, tests, a changelog fragment.
-- A closed issue is known only from the closed search (since yesterday, UTC); the dispatcher drops the record of a closed issue on its next cleanup, so an old blocked record of an issue closed long ago leaves with that cleanup.
+- A closed issue is known only from the closed search (since yesterday, UTC). The dispatcher drops the record of a closed issue on its next cleanup, but keeps one whose worktree holds unpushed commits, and a host may run no cleanup. A blocked record of an issue closed earlier than yesterday that the cleanup kept is not seen as closed and stays in Needs you. Fixing that needs a per-issue state lookup and is left open.
