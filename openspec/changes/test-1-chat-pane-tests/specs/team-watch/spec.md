@@ -1,7 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Chat pane behaviours are pinned by page tests
-Each branch of the chat pane that decides what the reader sees or can press SHALL have a page test that fails when the branch is removed.
+The chat pane's exit error tail, its filter on other panes' turns, the disabled states of Stop, focus on close, the reset of tool names between turns and the Content-Type rule SHALL each have a page test that fails when that behaviour is removed.
+
+#### Scenario: Tool names between turns
+- **WHEN** a tool result names a tool call from an earlier, finished turn
+- **THEN** the result is shown as `tool result`, not under the earlier tool's name
+
+#### Scenario: Content-Type
+- **WHEN** the pane sends a request with no body
+- **THEN** it sends no Content-Type
 
 #### Scenario: Exit with an error tail
 - **WHEN** a turn exits with text on standard error

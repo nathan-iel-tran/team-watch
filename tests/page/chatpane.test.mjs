@@ -54,13 +54,18 @@ async function fakeStream(page) {
     );
 }
 
-function held(context, method, path) {
+function held(context, method, path, { beforeServer = false } = {}) {
   let release;
   const gate = new Promise((done) => (release = done));
   let reached;
   const arrived = new Promise((done) => (reached = done));
   const ready = context.route(path, async (route) => {
     if (route.request().method() !== method) return route.continue();
+    if (beforeServer) {
+      reached();
+      await gate;
+      return route.continue();
+    }
     const reply = await route.fetch();
     reached();
     await gate;
@@ -141,7 +146,7 @@ describe("chat pane behaviours", () => {
       await stoppable(p);
       const stops = [];
       p.on("request", (r) => r.url().endsWith("/chat/stop") && stops.push(r.postData()));
-      const stop = held(context, "POST", "**/chat/stop");
+      const stop = held(context, "POST", "**/chat/stop", { beforeServer: true });
       await stop.ready;
       await p.click(".chat-stop");
       await stop.arrived;
