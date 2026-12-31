@@ -21,6 +21,8 @@ struct Spec<'a> {
     labels: &'a [&'a str],
     ci: Option<&'a str>,
     draft: bool,
+    mergeable: Option<&'a str>,
+    contexts: Vec<Value>,
 }
 
 fn spec(number: u64, created: &str) -> Spec<'_> {
@@ -31,18 +33,20 @@ fn spec(number: u64, created: &str) -> Spec<'_> {
         labels: &[],
         ci: None,
         draft: false,
+        mergeable: Some("MERGEABLE"),
+        contexts: Vec::new(),
     }
 }
 
 fn pr(s: &Spec) -> BoardPr {
     let commits = s.ci.map_or(
         json!([]),
-        |state| json!([{"commit": {"statusCheckRollup": {"state": state}}}]),
+        |state| json!([{"commit": {"statusCheckRollup": {"state": state, "contexts": {"nodes": s.contexts}}}}]),
     );
     serde_json::from_value(json!({
         "number": s.number, "title": format!("title {}", s.number), "createdAt": s.created,
         "url": format!("https://github.com/{OWNER}/{}/pull/{}", s.project, s.number),
-        "isDraft": s.draft,
+        "isDraft": s.draft, "mergeable": s.mergeable,
         "repository": {"nameWithOwner": format!("{OWNER}/{}", s.project)},
         "labels": {"nodes": s.labels.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()},
         "commits": {"nodes": commits},
@@ -406,4 +410,215 @@ fn a_pr_with_no_creation_time_comes_last_in_its_group() {
         pr(&spec(2, "2026-12-12T00:00:00Z")),
     ])));
     assert_eq!(numbers(&m), [2, 1]);
+}
+
+fn failed_run(name: &str) -> Value {
+    json!({"__typename": "CheckRun", "name": name, "conclusion": "FAILURE"})
+}
+
+fn blocked(ci: &'static str, extra: Spec<'static>) -> BoardPr {
+    pr(&Spec {
+        ci: Some(ci),
+        labels: &["REVIEWED"],
+        ..extra
+    })
+}
+
+#[test]
+fn a_conflicting_pr_is_conflict_whatever_its_checks_say() {
+    let at = "2026-12-10T00:00:00Z";
+    let m = build(&world(board(vec![
+        blocked(
+            "SUCCESS",
+            Spec {
+                mergeable: Some("CONFLICTING"),
+                ..spec(1, at)
+            },
+        ),
+        blocked(
+            "FAILURE",
+            Spec {
+                mergeable: Some("CONFLICTING"),
+                contexts: vec![failed_run("pr-template")],
+                ..spec(2, at)
+            },
+        ),
+        blocked(
+            "PENDING",
+            Spec {
+                mergeable: Some("CONFLICTING"),
+                ..spec(3, at)
+            },
+        ),
+    ])));
+    assert_eq!(waits(&m), ["conflict", "conflict", "conflict"]);
+    assert!(m.prs.jobs.iter().all(|j| j.merge == "conflict"));
+    assert_eq!(m.prs.jobs[1].failing, ["pr-template"]);
+}
+
+#[test]
+fn a_failed_pr_names_its_failed_checks_in_order() {
+    let at = "2026-12-10T00:00:00Z";
+    let contexts = vec![
+        json!({"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS"}),
+        failed_run("pr-template"),
+        json!({"__typename": "StatusContext", "context": "legacy/ci", "state": "ERROR"}),
+        json!({"__typename": "StatusContext", "context": "legacy/ok", "state": "SUCCESS"}),
+        json!({"__typename": "CheckRun", "name": "tests", "conclusion": "TIMED_OUT"}),
+        json!({"__typename": "CheckRun", "name": "slow", "conclusion": null}),
+    ];
+    let m = build(&world(board(vec![
+        blocked(
+            "FAILURE",
+            Spec {
+                contexts,
+                ..spec(1, at)
+            },
+        ),
+        blocked("FAILURE", spec(2, at)),
+    ])));
+    assert_eq!(waits(&m), ["red", "red"]);
+    assert_eq!(m.prs.jobs[0].failing, ["pr-template", "legacy/ci", "tests"]);
+    assert!(m.prs.jobs[1].failing.is_empty());
+    let first = &json_of(&m)["prs"]["jobs"][0];
+    assert_eq!(
+        first["failing"],
+        json!(["pr-template", "legacy/ci", "tests"])
+    );
+    assert!(json_of(&m)["prs"]["jobs"][1].get("failing").is_none());
+}
+
+#[test]
+fn failed_checks_are_not_named_while_the_rollup_is_green() {
+    let at = "2026-12-10T00:00:00Z";
+    let m = build(&world(board(vec![blocked(
+        "SUCCESS",
+        Spec {
+            contexts: vec![failed_run("flaky")],
+            ..spec(1, at)
+        },
+    )])));
+    assert!(m.prs.jobs[0].failing.is_empty());
+}
+
+#[test]
+fn an_unknown_or_missing_merge_state_is_not_ready() {
+    let at = "2026-12-10T00:00:00Z";
+    let m = build(&world(board(vec![
+        blocked(
+            "SUCCESS",
+            Spec {
+                mergeable: Some("UNKNOWN"),
+                ..spec(1, at)
+            },
+        ),
+        blocked(
+            "SUCCESS",
+            Spec {
+                mergeable: None,
+                ..spec(2, at)
+            },
+        ),
+        blocked(
+            "SUCCESS",
+            Spec {
+                mergeable: Some("MERGEABLE"),
+                ..spec(3, at)
+            },
+        ),
+    ])));
+    assert_eq!(waits(&m), ["ready", "unknown", "unknown"]);
+    assert_eq!(numbers(&m), [3, 1, 2]);
+    assert_eq!(m.prs.jobs[1].merge, "unknown");
+    assert_eq!(m.prs.jobs[0].merge, "clean");
+}
+
+#[test]
+fn a_green_reviewed_needs_human_pr_is_human_not_ready() {
+    let at = "2026-12-10T00:00:00Z";
+    let m = build(&world(board(vec![
+        pr(&Spec {
+            ci: Some("SUCCESS"),
+            labels: &["REVIEWED", "needs-human"],
+            ..spec(1, at)
+        }),
+        pr(&Spec {
+            ci: Some("SUCCESS"),
+            labels: &["REVIEWED"],
+            ..spec(2, at)
+        }),
+        pr(&Spec {
+            ci: Some("FAILURE"),
+            labels: &["needs-human"],
+            ..spec(3, at)
+        }),
+    ])));
+    assert_eq!(waits(&m), ["ready", "human", "red"]);
+    assert_eq!(numbers(&m), [2, 1, 3]);
+}
+
+#[test]
+fn waits_sort_ready_review_human_unknown_red_conflict_running_none() {
+    let at = "2026-12-10T00:00:00Z";
+    let m = build(&world(board(vec![
+        pr(&Spec {
+            ci: None,
+            ..spec(8, at)
+        }),
+        pr(&Spec {
+            ci: Some("PENDING"),
+            ..spec(7, at)
+        }),
+        pr(&Spec {
+            ci: Some("SUCCESS"),
+            mergeable: Some("CONFLICTING"),
+            ..spec(6, at)
+        }),
+        pr(&Spec {
+            ci: Some("FAILURE"),
+            ..spec(5, at)
+        }),
+        pr(&Spec {
+            ci: Some("SUCCESS"),
+            labels: &["REVIEWED"],
+            mergeable: Some("UNKNOWN"),
+            ..spec(4, at)
+        }),
+        pr(&Spec {
+            ci: Some("SUCCESS"),
+            labels: &["REVIEWED", "needs-human"],
+            ..spec(3, at)
+        }),
+        pr(&Spec {
+            ci: Some("SUCCESS"),
+            ..spec(2, at)
+        }),
+        pr(&Spec {
+            ci: Some("SUCCESS"),
+            labels: &["REVIEWED"],
+            ..spec(1, at)
+        }),
+    ])));
+    assert_eq!(
+        waits(&m),
+        ["ready", "review", "human", "unknown", "red", "conflict", "running", "none"]
+    );
+}
+
+#[test]
+fn a_stale_pr_keeps_no_merge_state_and_no_failed_checks() {
+    let at = "2026-12-10T00:00:00Z";
+    let mut sources = world(board(Vec::new()));
+    sources.boards.insert(
+        OWNER.into(),
+        stale(board(vec![pr(&Spec {
+            ci: Some("FAILURE"),
+            mergeable: Some("CONFLICTING"),
+            contexts: vec![failed_run("pr-template")],
+            ..spec(1, at)
+        })])),
+    );
+    let m = build(&sources);
+    assert_eq!(m.prs.jobs[0].merge, "unknown");
+    assert!(m.prs.jobs[0].failing.is_empty());
 }

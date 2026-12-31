@@ -88,6 +88,7 @@ function openPr() {
     createdAt: "2026-12-15T00:00:00Z",
     url: "https://github.com/example-owner/web/pull/40",
     isDraft: false,
+    mergeable: "MERGEABLE",
     repository: { nameWithOwner: "example-owner/web" },
     labels: labels(["REVIEWED"]),
     commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] },
@@ -122,11 +123,35 @@ function listedPr(repo, number, extra) {
     createdAt: "2026-12-10T00:00:00Z",
     url: `https://github.com/example-owner/${repo}/pull/${number}`,
     isDraft: false,
+    mergeable: "MERGEABLE",
     repository: { nameWithOwner: `example-owner/${repo}` },
     labels: labels(names),
     commits: { nodes: state ? [{ commit: { statusCheckRollup: { state } } }] : [] },
     ...rest,
   };
+}
+
+function blockedPr(repo, number, state, { mergeable = "MERGEABLE", failed = [], names = [], createdAt }) {
+  const contexts = failed.map((name) => ({ __typename: "CheckRun", name, conclusion: "FAILURE" }));
+  return listedPr(repo, number, {
+    names,
+    mergeable,
+    createdAt,
+    commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes: contexts } } } }] },
+  });
+}
+
+function blockerPrs() {
+  return [
+    blockedPr("app", 81, "SUCCESS", { names: ["REVIEWED"], createdAt: "2026-12-10T00:00:00Z" }),
+    blockedPr("web", 82, "SUCCESS", { names: ["REVIEWED"], mergeable: "CONFLICTING", createdAt: "2026-12-11T00:00:00Z" }),
+    blockedPr("app", 83, "FAILURE", { mergeable: "CONFLICTING", failed: ["pr-template"], createdAt: "2026-12-12T00:00:00Z" }),
+    blockedPr("web", 84, "FAILURE", { failed: ["pr-template"], createdAt: "2026-12-13T00:00:00Z" }),
+    blockedPr("worker", 85, "FAILURE", { failed: ["pr-template", "tests", "lint"], createdAt: "2026-12-14T00:00:00Z" }),
+    blockedPr("app", 86, "SUCCESS", { names: ["REVIEWED"], mergeable: "UNKNOWN", createdAt: "2026-12-15T00:00:00Z" }),
+    blockedPr("web", 87, "SUCCESS", { names: ["REVIEWED", "needs-human"], createdAt: "2026-12-09T00:00:00Z" }),
+    blockedPr("app", 88, "FAILURE", { createdAt: "2026-12-15T12:00:00Z" }),
+  ];
 }
 
 export const HOSTILE_PR_TITLE = "<b>bold</b> <img src=x onerror=alert(1)> and a title long enough to overflow the row at any width of the page";
@@ -139,7 +164,7 @@ function listedPrs() {
     listedPr("web", 64, { state: "PENDING", createdAt: "2026-12-16T20:00:00Z" }),
     listedPr("worker", 65, { createdAt: "2026-12-09T00:00:00Z" }),
     listedPr("app", 66, { state: "SUCCESS", isDraft: true }),
-    listedPr("web", 67, { state: "SUCCESS", names: ["REVIEWED", "needs-human"], createdAt: "2026-12-12T00:00:00Z", title: HOSTILE_PR_TITLE }),
+    listedPr("web", 67, { state: "SUCCESS", names: ["REVIEWED"], createdAt: "2026-12-12T00:00:00Z", title: HOSTILE_PR_TITLE }),
     listedPr("app", 68, { createdAt: "2026-12-10T00:00:00Z", url: "https://github.com.evil.example/x/y/pull/68" }),
   ];
 }
@@ -220,6 +245,8 @@ function scenario(name) {
       };
     case "open-prs":
       return { ...base, openPrs: listedPrs() };
+    case "pr-blockers":
+      return { ...base, openPrs: blockerPrs() };
     case "github-down":
       return { ...base, ghFails: true };
     case "github-down-quiet":

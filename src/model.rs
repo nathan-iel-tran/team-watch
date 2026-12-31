@@ -195,7 +195,11 @@ pub struct OpenPr {
     pub ci: &'static str,
     pub reviewed: Option<bool>,
     pub needs_human: bool,
-    /// What the PR waits on: `ready`, `review`, `red`, `running` or `none`.
+    /// How the PR merges: `clean`, `conflict` or `unknown`.
+    pub merge: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<String>,
+    /// What the PR waits on: `ready`, `review`, `human`, `unknown`, `red`, `conflict`, `running` or `none`.
     pub wait: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_since: Option<String>,
@@ -437,12 +441,23 @@ fn ci_state(pr: &BoardPr) -> &'static str {
     }
 }
 
-fn wait_of(ci: &str, reviewed: bool) -> &'static str {
-    match (ci, reviewed) {
-        ("success", true) => "ready",
-        ("success", false) => "review",
-        ("failure", _) => "red",
-        ("pending", _) => "running",
+fn merge_of(pr: &BoardPr) -> &'static str {
+    match pr.mergeable.as_deref() {
+        Some("MERGEABLE") => "clean",
+        Some("CONFLICTING") => "conflict",
+        _ => "unknown",
+    }
+}
+
+fn wait_of(ci: &str, reviewed: bool, merge: &str, needs_human: bool) -> &'static str {
+    match (ci, reviewed, merge) {
+        (_, _, "conflict") => "conflict",
+        ("success", true, _) if needs_human => "human",
+        ("success", true, "unknown") => "unknown",
+        ("success", true, _) => "ready",
+        ("success", false, _) => "review",
+        ("failure", _, _) => "red",
+        ("pending", _, _) => "running",
         _ => "none",
     }
 }
@@ -453,9 +468,12 @@ fn wait_rank(wait: &str) -> usize {
     match wait {
         "ready" => 0,
         "review" => 1,
-        "red" => 2,
-        "running" => 3,
-        _ => 4,
+        "human" => 2,
+        "unknown" => 3,
+        "red" => 4,
+        "conflict" => 5,
+        "running" => 6,
+        _ => 7,
     }
 }
 
@@ -490,6 +508,8 @@ fn open_prs(
         let ci = ci_state(pr);
         let has = |label: &str| pr.labels.iter().any(|l| l == label);
         let reviewed = has("REVIEWED");
+        let needs_human = has("needs-human");
+        let merge = merge_of(pr);
         let created = stamp(
             Some(&pr.created_at),
             &format!("{}/pull/{} created", pr.repo, pr.number),
@@ -504,8 +524,14 @@ fn open_prs(
             created_at: created,
             ci,
             reviewed: Some(reviewed),
-            needs_human: has("needs-human"),
-            wait: wait_of(ci, reviewed),
+            needs_human,
+            merge,
+            failing: if ci == "failure" {
+                pr.failing.clone()
+            } else {
+                Vec::new()
+            },
+            wait: wait_of(ci, reviewed, merge, needs_human),
             stale_since: None,
         });
     }
@@ -542,6 +568,8 @@ fn keep_stale_prs(
             .or_else(|| github_at.map(String::from));
         pr.ci = "unknown";
         pr.reviewed = None;
+        pr.merge = "unknown";
+        pr.failing.clear();
         pr.wait = "none";
         prs.jobs.push(pr);
     }
