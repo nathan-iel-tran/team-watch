@@ -820,7 +820,22 @@
     red: "CI failed",
     running: "CI running",
     none: "No checks",
+    human: "Needs a person",
+    unknown: "Merge state unknown",
+    conflict: "Conflicts with main",
   };
+
+  function ciFailed(pr) {
+    const names = pr.failing ?? [];
+    if (names.length === 0) return "CI failed";
+    return `CI failed: ${names[0]}${names.length > 1 ? ` +${names.length - 1}` : ""}`;
+  }
+
+  function prWords(pr) {
+    if (pr.wait === "red") return ciFailed(pr);
+    if (pr.wait === "conflict" && pr.ci === "failure") return `${WAIT_TEXT.conflict} · ${ciFailed(pr)}`;
+    return WAIT_TEXT[pr.wait] ?? String(pr.wait);
+  }
 
   function prRow(pr) {
     const url = safeUrl(pr.url);
@@ -834,8 +849,9 @@
     }
     const title = el("span", "pr-title", pr.title);
     title.title = pr.title;
-    const wait = pr.stale_since ? staleNote(pr) : el("span", "", WAIT_TEXT[pr.wait] ?? String(pr.wait));
+    const wait = pr.stale_since ? staleNote(pr) : el("span", "", prWords(pr));
     wait.classList.add("pr-wait");
+    wait.title = wait.textContent;
     const meta = el("span", "pr-meta");
     meta.append(wait);
     if (pr.created) {

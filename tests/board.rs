@@ -277,3 +277,52 @@ fn board_timeout_is_a_source_error() {
         .to_string();
     assert!(err.contains("gh timed out"), "{err}");
 }
+
+#[test]
+fn board_reads_the_merge_state_and_the_failed_checks_of_an_open_pr() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = pr_node();
+    node["mergeable"] = json!("CONFLICTING");
+    node["commits"] = json!({"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+        {"__typename": "CheckRun", "name": "lint", "conclusion": "SUCCESS"},
+        {"__typename": "CheckRun", "name": "pr-template", "conclusion": "FAILURE"},
+        {"__typename": "StatusContext", "context": "legacy/ci", "state": "ERROR"},
+        {"__typename": "StatusContext", "context": "legacy/ok", "state": "SUCCESS"},
+        {"__typename": "CheckRun", "name": "slow", "conclusion": null},
+    ]}}}}]});
+    logging_gh(dir.path(), &answer_with_pr(node));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    let board = sources::board(&runner(dir.path()), "example-owner", &repos(), now).unwrap();
+    let pr = &board.open_prs[0];
+    assert_eq!(pr.mergeable.as_deref(), Some("CONFLICTING"));
+    assert_eq!(pr.ci.as_deref(), Some("FAILURE"));
+    assert_eq!(pr.failing, ["pr-template", "legacy/ci"]);
+}
+
+#[test]
+fn board_reads_a_pr_with_no_merge_state_and_no_contexts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = pr_node();
+    node["commits"] = json!({"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]});
+    logging_gh(dir.path(), &answer_with_pr(node));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    let board = sources::board(&runner(dir.path()), "example-owner", &repos(), now).unwrap();
+    let pr = &board.open_prs[0];
+    assert_eq!(pr.mergeable, None);
+    assert!(pr.failing.is_empty());
+    assert_eq!(pr.ci.as_deref(), Some("SUCCESS"));
+}
+
+#[test]
+fn the_query_asks_for_the_merge_state_and_the_check_contexts_in_the_same_call() {
+    let dir = tempfile::tempdir().unwrap();
+    logging_gh(dir.path(), &answer_with_pr(pr_node()));
+    let now = "2026-12-23T09:00:00Z".parse().unwrap();
+    sources::board(&runner(dir.path()), "example-owner", &repos(), now).unwrap();
+    let log = fs::read_to_string(dir.path().join("gh.log")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains(" mergeable "), "{log}");
+    assert!(log.contains("contexts(first:100)"), "{log}");
+    assert!(log.contains("... on CheckRun{name conclusion}"), "{log}");
+    assert!(log.contains("... on StatusContext{context state}"), "{log}");
+}

@@ -311,7 +311,7 @@ const SEARCH_LIMIT: usize = 100;
 
 const QUERY: &str = "query($issues:String!,$open_prs:String!,$merged:String!,$closed:String!){\
 issues:search(query:$issues,type:ISSUE,first:100){nodes{... on Issue{number title url createdAt repository{nameWithOwner} labels(first:20){nodes{name}}}}}\
-open_prs:search(query:$open_prs,type:ISSUE,first:100){nodes{... on PullRequest{number title createdAt url isDraft repository{nameWithOwner} labels(first:20){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}\
+open_prs:search(query:$open_prs,type:ISSUE,first:100){nodes{... on PullRequest{number title createdAt url isDraft repository{nameWithOwner} labels(first:20){nodes{name}} mergeable commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename ... on CheckRun{name conclusion} ... on StatusContext{context state}}}}}}}}}}\
 merged:search(query:$merged,type:ISSUE,first:100){nodes{... on PullRequest{number url mergedAt repository{nameWithOwner}}}}\
 closed:search(query:$closed,type:ISSUE,first:100){nodes{... on Issue{number repository{nameWithOwner}}}}}";
 
@@ -340,15 +340,33 @@ fn repository<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Repo::deserialize(d)?.name_with_owner)
 }
 
-fn rollup<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+#[derive(Default)]
+struct Rollup {
+    state: Option<String>,
+    failing: Vec<String>,
+}
+
+fn rollup<'de, D: Deserializer<'de>>(d: D) -> Result<Rollup, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Commit {
-        status_check_rollup: Option<State>,
+        status_check_rollup: Option<Checks>,
     }
     #[derive(Deserialize)]
-    struct State {
+    struct Checks {
         state: String,
+        contexts: Option<Contexts>,
+    }
+    #[derive(Deserialize)]
+    struct Contexts {
+        nodes: Vec<Context>,
+    }
+    #[derive(Deserialize)]
+    struct Context {
+        name: Option<String>,
+        conclusion: Option<String>,
+        context: Option<String>,
+        state: Option<String>,
     }
     #[derive(Deserialize)]
     struct Node {
@@ -359,10 +377,37 @@ fn rollup<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
         nodes: Vec<Node>,
     }
     let last = Nodes::deserialize(d)?.nodes.into_iter().next_back();
-    Ok(last
-        .and_then(|n| n.commit.status_check_rollup)
-        .map(|s| s.state))
+    let Some(checks) = last.and_then(|n| n.commit.status_check_rollup) else {
+        return Ok(Rollup::default());
+    };
+    let failing = checks
+        .contexts
+        .into_iter()
+        .flat_map(|c| c.nodes)
+        .filter_map(|c| match (c.name, c.conclusion, c.context, c.state) {
+            (Some(name), Some(conclusion), _, _) if FAILED_RUNS.contains(&conclusion.as_str()) => {
+                Some(name)
+            }
+            (_, _, Some(context), Some(state)) if FAILED_STATUSES.contains(&state.as_str()) => {
+                Some(context)
+            }
+            _ => None,
+        })
+        .collect();
+    Ok(Rollup {
+        state: Some(checks.state),
+        failing,
+    })
 }
+
+const FAILED_RUNS: [&str; 5] = [
+    "FAILURE",
+    "TIMED_OUT",
+    "STARTUP_FAILURE",
+    "CANCELLED",
+    "ACTION_REQUIRED",
+];
+const FAILED_STATUSES: [&str; 2] = ["FAILURE", "ERROR"];
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -377,20 +422,55 @@ pub struct BoardIssue {
     pub labels: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RawPr {
+    number: u64,
+    title: String,
+    created_at: String,
+    url: String,
+    is_draft: bool,
+    mergeable: Option<String>,
+    #[serde(rename = "repository", deserialize_with = "repository")]
+    repo: String,
+    #[serde(deserialize_with = "labels")]
+    labels: Vec<String>,
+    #[serde(rename = "commits", deserialize_with = "rollup")]
+    checks: Rollup,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(from = "RawPr")]
 pub struct BoardPr {
     pub number: u64,
     pub title: String,
     pub created_at: String,
     pub url: String,
     pub is_draft: bool,
-    #[serde(rename = "repository", deserialize_with = "repository")]
     pub repo: String,
-    #[serde(deserialize_with = "labels")]
     pub labels: Vec<String>,
-    #[serde(rename = "commits", deserialize_with = "rollup")]
     pub ci: Option<String>,
+    /// GitHub's `mergeable` for the PR: `MERGEABLE`, `CONFLICTING` or `UNKNOWN`; `None` when the answer has none.
+    pub mergeable: Option<String>,
+    /// Names of the failed checks of the last commit.
+    pub failing: Vec<String>,
+}
+
+impl From<RawPr> for BoardPr {
+    fn from(raw: RawPr) -> Self {
+        BoardPr {
+            number: raw.number,
+            title: raw.title,
+            created_at: raw.created_at,
+            url: raw.url,
+            is_draft: raw.is_draft,
+            repo: raw.repo,
+            labels: raw.labels,
+            ci: raw.checks.state,
+            mergeable: raw.mergeable,
+            failing: raw.checks.failing,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

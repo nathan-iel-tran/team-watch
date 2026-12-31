@@ -28,6 +28,7 @@ expression: model(&output)
       {
         "ci": "pending",
         "created": "2026-12-15T00:00:00Z",
+        "merge": "clean",
         "needs_human": false,
         "number": 40,
         "repo": "example-owner/web",
