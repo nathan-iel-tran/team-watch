@@ -226,7 +226,7 @@ describe("a stream that never speaks", () => {
         await page.clock.fastForward(40000);
         await page.waitForSelector('[data-conn="disconnected"]');
         const read = () =>
-          page.$$eval("[data-elapsed], [data-countdown], [data-ago]", (els) => els.map((e) => e.textContent));
+          page.$$eval("[data-elapsed], [data-countdown], [data-ago], [data-since]", (els) => els.map((e) => e.textContent));
         const before = await read();
         assert.ok(before.length >= 3, `clocks found: ${before}`);
         await page.clock.fastForward(60000);
