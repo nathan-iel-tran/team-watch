@@ -218,6 +218,16 @@ function scenario(name) {
         openPrs: [],
         merged: [],
       };
+    case "blocked-days-ago":
+      return {
+        ...base,
+        records: [
+          record("example-owner/web", 31, "blocked", { ended: "2026-12-10T20:00:00Z", reason: "needs a signing key" }),
+        ],
+        issues: [issue("example-owner/web", 31, [], "2026-12-09T00:00:00Z", "Rotate the signing key")],
+        openPrs: [],
+        merged: [],
+      };
     case "open-prs":
       return { ...base, openPrs: listedPrs() };
     case "github-down":
