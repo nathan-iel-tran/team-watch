@@ -420,14 +420,17 @@ fn the_page_tests_run_three_shards_that_cover_every_file() {
         job.lines.contains(&"fail-fast: false".to_string()),
         "one failing shard must not hide the others"
     );
-    let shards = bracketed_list(&job.lines, "shard:");
-    let count = shard_count_in_test_command(&job.lines);
+    assert_eq!(shard_problem(&job.lines), None);
+    assert_eq!(shard_count_in_test_command(&job.lines), 3);
+}
+
+fn shard_problem(lines: &[String]) -> Option<String> {
+    let shards = bracketed_list(lines, "shard:");
+    let count = shard_count_in_test_command(lines);
     let expected: Vec<String> = (1..=count).map(|n| n.to_string()).collect();
-    assert_eq!(
-        shards, expected,
-        "the matrix must list exactly 1..={count}, the shard count in the test command"
-    );
-    assert_eq!(count, 3);
+    (shards != expected).then(|| {
+        format!("the matrix must list exactly 1..={count}, the shard count in the test command: {shards:?}")
+    })
 }
 
 #[test]
@@ -442,17 +445,19 @@ fn a_matrix_that_drops_a_shard_or_a_flag_after_the_pattern_is_found() {
         "[1, 2, 3]",
         "--test-shard=${{ matrix.shard }}/3 \"tests/page/*.test.mjs\"",
     );
-    assert_eq!(shard_count_in_test_command(&good), 3);
-    assert_eq!(bracketed_list(&good, "shard:"), ["1", "2", "3"]);
-    assert_ne!(
-        bracketed_list(&job("[1, 3]", ""), "shard:"),
-        ["1", "2", "3"]
+    assert_eq!(shard_problem(&good), None);
+    let dropped = job(
+        "[1, 3]",
+        "--test-shard=${{ matrix.shard }}/3 \"tests/page/*.test.mjs\"",
     );
+    assert!(shard_problem(&dropped).is_some_and(|p| p.contains("exactly 1..=3")));
     let after = job(
         "[1, 2, 3]",
         "\"tests/page/*.test.mjs\" --test-shard=${{ matrix.shard }}/3",
     );
-    assert!(std::panic::catch_unwind(|| shard_count_in_test_command(&after)).is_err());
+    let panic = std::panic::catch_unwind(|| shard_count_in_test_command(&after)).unwrap_err();
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(message.contains("must come first"), "{message}");
 }
 
 #[test]
@@ -512,10 +517,12 @@ fn the_merged_report_reads_every_shard_then_runs_jslcov_once_and_joins_the_rust_
         "jslcov needs node"
     );
     assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("parts/coverage-v8-$shard/")),
+        lines.contains(&r#"for file in parts/coverage-v8-$shard/*.json; do"#),
         "each shard's artifact directory is read"
+    );
+    assert!(
+        lines.contains(&r#"cp "$file" "v8/$(basename "$file" .json)-s$shard.json""#),
+        "each file gets a shard suffix: two shards can write the same pid and counter"
     );
 }
 
