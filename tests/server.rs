@@ -1,5 +1,6 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +23,7 @@ pub(crate) fn config() -> Config {
     );
     config.heartbeat = Duration::from_millis(20);
     config.stall = Duration::from_millis(300);
+    config.slot_wait = Duration::from_millis(50);
     config
 }
 
@@ -559,6 +561,266 @@ fn closed_streams_free_their_slots() {
     }
 }
 
+fn quiet_config(slot_wait: Duration) -> Config {
+    let mut config = config();
+    config.heartbeat = Duration::from_secs(3600);
+    config.slot_wait = slot_wait;
+    config
+}
+
+fn has_an_event_unread(events: &Events) -> bool {
+    loop {
+        match events.reader.get_ref().peek(&mut [0u8; 1]) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            unread => return unread.unwrap() == 1,
+        }
+    }
+}
+
+#[test]
+fn quick_reloads_are_each_served_without_waiting_for_a_write() {
+    let run = start_with(quiet_config(LONG));
+    let started = Instant::now();
+    for _ in 0..20 {
+        drop(open_streams(run.port, 1));
+    }
+    assert!(started.elapsed() < LONG / 3, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_client_that_closes_while_a_request_waits_hands_over_its_slot() {
+    let run = start_with(quiet_config(LONG));
+    let mut streams = open_streams(run.port, 4);
+    let port = run.port;
+    let fifth = thread::spawn(move || Events::open(port).head.status);
+    thread::sleep(Duration::from_millis(200));
+    assert!(!fifth.is_finished(), "the fifth request did not wait");
+    streams.pop();
+    assert_eq!(fifth.join().unwrap(), 200);
+    run.shared.update(|_| {});
+    assert!(!streams[0].model().is_null());
+}
+
+#[test]
+fn a_half_closed_client_gives_up_its_slot_and_has_its_socket_closed() {
+    let run = start_with(quiet_config(LONG));
+    let mut streams = open_streams(run.port, 4);
+    streams[0]
+        .reader
+        .get_ref()
+        .shutdown(Shutdown::Write)
+        .unwrap();
+    assert_eq!(Events::open(run.port).head.status, 200);
+    assert!(finished_reading(streams[0].reader.get_mut()));
+}
+
+#[test]
+fn clients_that_reset_an_idle_stream_give_up_their_slots() {
+    let run = start_with(quiet_config(LONG));
+    let streams = open_streams(run.port, 4);
+    run.shared.update(|_| {});
+    assert!(streams.iter().all(has_an_event_unread));
+    drop(streams);
+    assert_eq!(Events::open(run.port).head.status, 200);
+}
+
+#[test]
+fn a_client_that_resets_under_a_write_gives_up_its_slot() {
+    let mut config = quiet_config(LONG);
+    config.stall = Duration::from_secs(3600);
+    let run = start_with(config);
+    let streams = open_streams(run.port, 1);
+    huge_model(&run.shared, 8 << 20);
+    assert!(has_an_event_unread(&streams[0]));
+    drop(streams);
+    eventually("the slot is free", || run.server.open_streams() == 0);
+}
+
+#[test]
+fn live_clients_keep_their_slots_and_a_fifth_waits_before_its_503() {
+    let wait = Duration::from_millis(300);
+    let mut config = quiet_config(wait);
+    config.stall = LONG;
+    let run = start_with(config);
+    let mut streams = open_streams(run.port, 4);
+    let started = Instant::now();
+    let reply = get(run.port, "/events");
+    assert_eq!(reply.status, 503);
+    reply.assert_hardened("503");
+    assert!(started.elapsed() >= wait, "{:?}", started.elapsed());
+    assert_eq!(run.server.open_streams(), 4);
+    huge_model(&run.shared, 8 << 20);
+    thread::sleep(Duration::from_millis(100));
+    for events in &mut streams {
+        assert!(!events.model().is_null());
+    }
+}
+
+#[test]
+fn a_client_that_sent_more_bytes_keeps_its_slot_until_a_write_finds_it_gone() {
+    let run = start();
+    let mut streams = open_streams(run.port, 4);
+    for events in &mut streams {
+        events.reader.get_mut().write_all(b"more bytes").unwrap();
+    }
+    assert_eq!(get(run.port, "/events").status, 503);
+    run.shared.update(|_| {});
+    assert!(!streams[0].model().is_null());
+    drop(streams);
+    eventually("the slots are free", || run.server.open_streams() == 0);
+}
+
+#[test]
+fn stalled_clients_are_dropped_and_a_waiting_request_takes_a_slot() {
+    let run = start_with(quiet_config(LONG));
+    huge_model(&run.shared, 8 << 20);
+    let stalled: Vec<Events> = (0..4).map(|_| Events::open(run.port)).collect();
+    assert!(stalled.iter().all(|events| events.head.status == 200));
+    assert_eq!(Events::open(run.port).head.status, 200);
+    eventually("every stream is over", || run.server.open_streams() == 0);
+    drop(stalled);
+}
+
+#[test]
+fn stopping_ends_the_streams_of_live_and_closed_clients_alike() {
+    let run = start_with(quiet_config(LONG));
+    let mut streams = open_streams(run.port, 4);
+    streams.truncate(2);
+    run.shared.stop();
+    eventually("every slot is free", || run.server.open_streams() == 0);
+    for events in &mut streams {
+        assert!(finished_reading(events.reader.get_mut()));
+    }
+    run.server.stop();
+}
+
+#[test]
+fn a_stream_thread_that_panics_frees_its_slot_and_closes_its_socket() {
+    let broken = Arc::new(AtomicBool::new(false));
+    let mut config = quiet_config(LONG);
+    config.now = {
+        let broken = broken.clone();
+        Arc::new(move || {
+            assert!(!broken.load(Ordering::SeqCst), "the clock broke");
+            NOW.parse().unwrap()
+        })
+    };
+    let run = start_with(config);
+    let mut streams = open_streams(run.port, 4);
+    broken.store(true, Ordering::SeqCst);
+    run.shared.update(|_| {});
+    eventually("every slot is free", || run.server.open_streams() == 0);
+    eventually("every connection is free", || {
+        run.server.open_connections() == 0
+    });
+    for events in &mut streams {
+        assert!(finished_reading(events.reader.get_mut()));
+    }
+    broken.store(false, Ordering::SeqCst);
+    assert_eq!(open_streams(run.port, 4).len(), 4);
+}
+
+#[test]
+fn requests_arriving_together_share_the_slots_closed_clients_gave_up() {
+    let run = start_with(quiet_config(Duration::from_secs(2)));
+    drop(open_streams(run.port, 4));
+    let port = run.port;
+    let arrivals: Vec<_> = (0..12)
+        .map(|_| thread::spawn(move || Events::open(port)))
+        .collect();
+    let answered: Vec<Events> = arrivals
+        .into_iter()
+        .map(|arrival| arrival.join().unwrap())
+        .collect();
+    let with_status = |status| {
+        answered
+            .iter()
+            .filter(|events| events.head.status == status)
+            .count()
+    };
+    assert_eq!((with_status(200), with_status(503)), (4, 8));
+    eventually("only the four streams hold a connection", || {
+        run.server.open_connections() == 4
+    });
+    assert_eq!(get(run.port, "/model").status, 200);
+}
+
+#[test]
+fn a_request_that_keeps_waiting_for_a_slot_does_not_hold_back_the_comments() {
+    let mut config = quiet_config(LONG);
+    config.heartbeat = Duration::from_millis(300);
+    let run = start_with(config);
+    let mut streams = open_streams(run.port, 4);
+    let port = run.port;
+    let fifth = thread::spawn(move || Events::open(port).head.status);
+    while !streams[0].block()[0].starts_with(':') {}
+    assert!(!fifth.is_finished(), "the fifth request did not wait");
+    streams.pop();
+    assert_eq!(fifth.join().unwrap(), 200);
+}
+
+fn reported_by(test: &str) -> Vec<String> {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("server::{test}"),
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    stderr
+        .lines()
+        .filter(|line| line.contains("team-watch:") || line.contains("panicked"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_client_that_only_left_or_stayed_is_never_reported() {
+    for test in [
+        "quick_reloads_are_each_served_without_waiting_for_a_write",
+        "a_client_that_closes_while_a_request_waits_hands_over_its_slot",
+        "a_half_closed_client_gives_up_its_slot_and_has_its_socket_closed",
+        "clients_that_reset_an_idle_stream_give_up_their_slots",
+        "a_client_that_resets_under_a_write_gives_up_its_slot",
+        "live_clients_keep_their_slots_and_a_fifth_waits_before_its_503",
+        "a_client_that_sent_more_bytes_keeps_its_slot_until_a_write_finds_it_gone",
+        "stopping_ends_the_streams_of_live_and_closed_clients_alike",
+        "requests_arriving_together_share_the_slots_closed_clients_gave_up",
+        "a_request_that_keeps_waiting_for_a_slot_does_not_hold_back_the_comments",
+    ] {
+        assert_eq!(reported_by(test), [""; 0], "{test}");
+    }
+}
+
+#[test]
+fn each_stalled_stream_is_reported_once_and_nothing_else_is() {
+    let reported = reported_by("stalled_clients_are_dropped_and_a_waiting_request_takes_a_slot");
+    assert_eq!(reported.len(), 4, "{reported:?}");
+    for line in &reported {
+        assert!(
+            line.starts_with("team-watch: event stream ended: "),
+            "{reported:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stream_thread_that_panics_reports_only_its_panic() {
+    let reported = reported_by("a_stream_thread_that_panics_frees_its_slot_and_closes_its_socket");
+    assert_eq!(reported.len(), 4, "{reported:?}");
+    for line in &reported {
+        assert!(line.contains("panicked"), "{reported:?}");
+    }
+}
+
 #[test]
 fn stopping_does_not_wait_for_open_streams() {
     let mut config = config();
@@ -1078,6 +1340,7 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.stall, Duration::from_secs(10));
     assert_eq!(config.head_deadline, Duration::from_secs(10));
     assert_eq!((config.max_connections, config.max_streams), (64, 4));
+    assert_eq!(config.slot_wait, Duration::from_secs(1));
     assert_eq!(
         (server::MAX_HEAD, server::MAX_TARGET, server::MAX_HEADERS),
         (8192, 2048, 64)

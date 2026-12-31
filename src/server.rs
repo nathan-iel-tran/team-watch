@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -20,11 +20,13 @@ pub const STALL: Duration = Duration::from_secs(10);
 pub const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 pub const MAX_CONNECTIONS: usize = 64;
 pub const MAX_STREAMS: usize = 4;
+pub const SLOT_WAIT: Duration = Duration::from_secs(1);
 pub const MAX_HEAD: usize = 8 * 1024;
 pub const MAX_TARGET: usize = 2 * 1024;
 pub const MAX_HEADERS: usize = 64;
 
 pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+const PROBE_EVERY: Duration = Duration::from_millis(50);
 const REFUSAL_DEADLINE: Duration = Duration::from_secs(1);
 const WRITE_CHUNK: usize = 64 * 1024;
 const MAX_REFUSALS: usize = 16;
@@ -53,6 +55,8 @@ pub struct Config {
     pub head_deadline: Duration,
     pub max_connections: usize,
     pub max_streams: usize,
+    /// A stream request that finds every slot taken waits this long for a client that has closed to give one up.
+    pub slot_wait: Duration,
     /// Set only for a server started with `--chat`; with `None` the server answers GET only.
     pub chat: Option<Chat>,
     /// Starts the `claude` child of a chat turn.
@@ -71,6 +75,7 @@ impl Config {
             head_deadline: HEAD_DEADLINE,
             max_connections: MAX_CONNECTIONS,
             max_streams: MAX_STREAMS,
+            slot_wait: SLOT_WAIT,
             chat: None,
             runner: Runner::new(),
             turn_timeout: chat::DEFAULT_TURN_TIMEOUT,
@@ -103,6 +108,7 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 struct Gate {
     open: Mutex<usize>,
+    freed: Condvar,
     max: usize,
 }
 
@@ -112,16 +118,31 @@ impl Gate {
     fn new(max: usize) -> Arc<Self> {
         Arc::new(Self {
             open: Mutex::new(0),
+            freed: Condvar::new(),
             max,
         })
     }
 
     fn acquire(self: &Arc<Self>) -> Option<Permit> {
+        self.acquire_within(Duration::ZERO)
+    }
+
+    fn acquire_within(self: &Arc<Self>, wait: Duration) -> Option<Permit> {
+        let deadline = Instant::now() + wait;
         let mut open = locked(&self.open);
-        (*open < self.max).then(|| {
-            *open += 1;
-            Permit(Arc::clone(self))
-        })
+        while *open >= self.max {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            open = self
+                .freed
+                .wait_timeout(open, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *open += 1;
+        Some(Permit(Arc::clone(self)))
     }
 
     fn count(&self) -> usize {
@@ -132,6 +153,7 @@ impl Gate {
 impl Drop for Permit {
     fn drop(&mut self) {
         *locked(&self.0.open) -= 1;
+        self.0.freed.notify_all();
     }
 }
 
@@ -294,6 +316,16 @@ pub fn client_left(error: &io::Error) -> bool {
             error.kind(),
             BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected
         )
+}
+
+fn client_gone(stream: &TcpStream) -> io::Result<bool> {
+    use io::ErrorKind::{Interrupted, WouldBlock};
+    stream.set_nonblocking(true)?;
+    match stream.peek(&mut [0u8; 1]) {
+        Ok(0) => Ok(true),
+        Err(e) if !matches!(e.kind(), WouldBlock | Interrupted) => Err(e),
+        Ok(_) | Err(_) => stream.set_nonblocking(false).map(|()| false),
+    }
 }
 
 fn close(stream: &TcpStream) {
@@ -816,12 +848,26 @@ impl Context {
             .transpose()
     }
 
+    fn stream_slot(&self) -> Option<Permit> {
+        let deadline = Instant::now() + self.config.slot_wait;
+        let mut slot = self.streams.acquire();
+        while slot.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            self.shared.probe_streams();
+            slot = self.streams.acquire_within(left.min(PROBE_EVERY));
+        }
+        slot
+    }
+
     fn events(&self, mut stream: TcpStream, request: &Request) {
         let resume = match self.resume_point(request) {
             Ok(resume) => resume,
             Err(why) => return send(&mut stream, &bad_reply(why), self.config.stall, true),
         };
-        let Some(_slot) = self.streams.acquire() else {
+        let Some(_slot) = self.stream_slot() else {
             let refusal = Reply::text(503, "too many event streams");
             return send(&mut stream, &refusal, self.config.stall, true);
         };
@@ -858,9 +904,19 @@ impl Context {
         let mut seen = shared.generation();
         put(stream, &event()?)?;
         let mut sent = self.send_chat(stream, resume, chat_ok)?;
+        let mut probed = 0;
+        let mut comment_due = Instant::now() + config.heartbeat;
         loop {
-            match shared.wait_signal(seen, sent, config.heartbeat) {
+            let quiet = comment_due.saturating_duration_since(Instant::now());
+            match shared.wait_signal(seen, sent, probed, quiet) {
                 Signal::Stopped => return Ok(()),
+                Signal::Probe(probe) => {
+                    probed = probe;
+                    if client_gone(stream).map_err(Gone::Client)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Signal::Timeout => put(stream, b": keep-alive\n\n")?,
                 Signal::Board(generation) => {
                     seen = generation;
@@ -868,6 +924,7 @@ impl Context {
                 }
                 Signal::Chat => sent = self.send_chat(stream, Some(sent), chat_ok)?,
             }
+            comment_due = Instant::now() + config.heartbeat;
         }
     }
 
