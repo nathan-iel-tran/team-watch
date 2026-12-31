@@ -70,7 +70,7 @@ describe("Open PRs in the overview panel on desktop", () => {
       );
       assert.match(rows[1].ref, /^#61 app$/);
       assert.equal(rows[1].title, "Add retry to the intake poller");
-      for (const row of rows) assert.match(row.age, /^\d+h ago$/);
+      for (const row of rows) assert.match(row.age, /^\d+[hd] ago$/);
     } finally {
       await context.close();
     }
@@ -294,6 +294,18 @@ describe("Open PRs when empty or unknown", () => {
     model.prs.jobs = model.prs.jobs.map((job, n) => (n < 2 ? job : { ...job, stale_since: "2026-12-16T20:58:00Z", wait: "none" }));
     await served(model, async (page) => {
       assert.equal(await page.textContent("#panel .prs-title"), "Open PRs ≥2 ? · 2 ready");
+    });
+  });
+
+  it("counts a PR open a day or more in days and a younger one in hours", async () => {
+    const model = once("open-prs");
+    const hoursBefore = (h) => new Date(Date.parse(model.now) - h * 3600 * 1000).toISOString();
+    model.prs.jobs[0].created = hoursBefore(98);
+    model.prs.jobs[1].created = hoursBefore(5);
+    model.prs.jobs[2].created = hoursBefore(30);
+    await served(model, async (page) => {
+      const ages = (await rowsIn(page, "#panel")).map((r) => r.age);
+      assert.deepEqual(ages.slice(0, 3).sort(), ["1d ago", "4d ago", "5h ago"]);
     });
   });
 

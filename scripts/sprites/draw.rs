@@ -248,6 +248,7 @@ impl BitWriter {
 }
 
 const WINDOW: usize = 32768;
+const MAX_CANDIDATES: usize = 1024;
 
 fn run_at(bytes: &[u8], at: usize, from: usize) -> usize {
     let limit = (bytes.len() - at).min(MAX_MATCH);
@@ -268,6 +269,7 @@ fn longest_match(bytes: &[u8], at: usize, seen: &HashMap<[u8; 3], Vec<usize>>) -
         .iter()
         .rev()
         .take_while(|from| at - **from <= WINDOW)
+        .take(MAX_CANDIDATES)
     {
         let len = run_at(bytes, at, *from);
         if len > best.0 {

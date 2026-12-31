@@ -237,6 +237,40 @@ fn a_repeat_beyond_the_32_kibibyte_window_is_not_matched() {
     assert_eq!(trailer, adler(&case).to_be_bytes());
 }
 
+fn repeat_after(gap: usize, repeat: bool) -> Vec<u8> {
+    let noise = noise_bytes(300, 7);
+    let mut case = noise.clone();
+    case.extend(noise_bytes(gap - 300, 99));
+    case.extend(if repeat { noise } else { noise_bytes(300, 8) });
+    case
+}
+
+fn deflated(case: &[u8]) -> usize {
+    let zlib = draw::zlib(case);
+    let (stream, _) = zlib[2..].split_at(zlib.len() - 6);
+    assert!(inflate(stream) == case, "inflated bytes differ");
+    zlib.len()
+}
+
+#[test]
+fn a_repeat_exactly_one_window_back_is_matched() {
+    let saved = deflated(&repeat_after(32768, false)) - deflated(&repeat_after(32768, true));
+    assert!(saved > 250, "saved only {saved} bytes");
+}
+
+#[test]
+fn a_repeat_one_byte_past_the_window_is_not_matched() {
+    let saved =
+        deflated(&repeat_after(32769, false)) as i64 - deflated(&repeat_after(32769, true)) as i64;
+    assert!(saved < 50, "saved {saved} bytes");
+}
+
+#[test]
+fn a_long_zero_run_round_trips_with_capped_candidates() {
+    let case = vec![0u8; 100_000];
+    assert!(deflated(&case) < 1000);
+}
+
 #[test]
 fn the_writer_round_trips_noise_and_runs() {
     let noise = noise_bytes(300, 7);
