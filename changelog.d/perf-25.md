@@ -1,1 +1,0 @@
-Stop the build script watching the git index, so `git status` and `git add` no longer recompile the crate; the build string still changes on every commit, checkout and reset (linked reftable worktrees included), but a `-dirty` suffix can stay stale after an index-only change until an input file or the commit changes.
