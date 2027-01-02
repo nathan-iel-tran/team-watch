@@ -7,7 +7,7 @@
 - `tests/workflows.rs` follows the new shape.
 
 ## Non-goals
-- No test, doc test, clippy, fmt or diff-coverage gate is dropped or loosened; the macOS and windows legs are unchanged; the toolchain is still the pinned `dtolnay/rust-toolchain` on stable.
+- No test, doc test, clippy, fmt or diff-coverage gate is dropped or loosened; the macOS and windows legs are unchanged; the toolchain is still the pinned toolchain action on stable.
 
 ## Impact
 - `.github/workflows/ci.yml`, `tests/workflows.rs`, README, changelog fragment.
