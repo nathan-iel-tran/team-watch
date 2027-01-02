@@ -1,1 +1,0 @@
-With `--chat` the browser opener is now given the path of a private redirect page (a 0600 file in a 0700 directory, removed when team-watch exits) instead of the one-use chat link, so another local user can no longer read the link from the process list and redeem it first; the link is still printed on the terminal, and without `--chat` nothing changes.

@@ -1,1 +1,0 @@
-`.github/review-policy.json` tells the `land` skill which paths are ordinary work: `src/`, `assets/`, `design/`, `examples/`, `scripts/sprites/` and `CLAUDE.md` land under the merge grant, while the workflows, `.claude/`, `install.sh`, `install.ps1`, `scripts/public-safety-scan.sh` and the policy file itself are owner-only and always ask the owner.

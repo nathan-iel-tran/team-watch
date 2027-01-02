@@ -1,1 +1,0 @@
-The two longest page-test files are split so `node --test` spreads them over its workers: `interaction.test.mjs` into four files (`interaction`, `-sheet`, `-controls`, `-live`) and `needs.test.mjs` into two (`needs`, `needs-stuck`), with shared helpers in `interaction.helpers.mjs` and `needs.helpers.mjs`; the same 325 tests, no file over about 8 s serial.

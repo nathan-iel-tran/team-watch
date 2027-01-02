@@ -1,6 +1,6 @@
 # Plan
 
 ## Current State
-- Phase: feat-1-factory-view v1 built, all seven task groups ticked (scaffold and CI, sources, model, server, page, installers and docs, do-no-work companion).
-- Next: archive the change and cut the first release through the repo's release flow, once the stacked PRs have merged.
+- Phase: v0.1.0 released, feat-1-factory-view and all later changes archived.
+- Next: issue #65 (finished runs read Stuck; needs an exit time from team-status) and issue #10.
 - Blocked: none.

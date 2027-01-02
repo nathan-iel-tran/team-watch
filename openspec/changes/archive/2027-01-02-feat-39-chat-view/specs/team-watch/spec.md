@@ -62,7 +62,7 @@ team-watch SHALL read the run records from `team-status --json`, the scope from 
 - **WHEN** the opener cannot start, exits non-zero or cannot be waited for
 - **THEN** one line on stderr names the program and why (the exit status when it ran), never the URL, and the server keeps running with its exit code unchanged
 
-#### Scenario: No write routes without the flag
+#### Scenario: No write routes
 - **WHEN** a `POST` is sent to any path, `/chat` and `/chat/stop` included, on a server started without `--chat`
 - **THEN** the response is 405 with `Allow: GET` and nothing runs
 
