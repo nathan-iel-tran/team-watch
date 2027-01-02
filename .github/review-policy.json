@@ -1,0 +1,18 @@
+{
+  "land_allow": [
+    "src/*",
+    "assets/*",
+    "design/*",
+    "examples/*",
+    "scripts/sprites/*",
+    "CLAUDE.md"
+  ],
+  "owner_only": [
+    ".github/review-policy.json",
+    ".github/workflows/*",
+    ".claude/*",
+    "install.sh",
+    "install.ps1",
+    "scripts/public-safety-scan.sh"
+  ]
+}
