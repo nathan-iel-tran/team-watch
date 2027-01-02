@@ -252,9 +252,15 @@ const MAX_CANDIDATES: usize = 1024;
 
 fn run_at(bytes: &[u8], at: usize, from: usize) -> usize {
     let limit = (bytes.len() - at).min(MAX_MATCH);
-    (0..limit)
-        .take_while(|k| bytes[at + k] == bytes[from + k])
-        .count()
+    let (ahead, behind) = (&bytes[at..at + limit], &bytes[from..from + limit]);
+    let mut run = 0;
+    while run + 8 <= limit && ahead[run..run + 8] == behind[run..run + 8] {
+        run += 8;
+    }
+    while run < limit && ahead[run] == behind[run] {
+        run += 1;
+    }
+    run
 }
 
 fn longest_match(bytes: &[u8], at: usize, seen: &HashMap<[u8; 3], Vec<usize>>) -> (usize, usize) {

@@ -93,29 +93,40 @@ impl Bits<'_> {
         value
     }
 
-    fn code(&mut self, lengths: &[usize]) -> usize {
+    fn code(&mut self, table: &Canonical) -> usize {
         let mut code = 0;
         let mut first = 0;
         let mut index = 0;
         for len in 1..16 {
             code |= self.take(1);
-            let count = lengths.iter().filter(|l| **l == len).count();
+            let count = table.counts[len];
             if code < first + count {
-                let mut seen = code - first;
-                for (symbol, l) in lengths.iter().enumerate() {
-                    if *l == len {
-                        if seen == 0 {
-                            return symbol;
-                        }
-                        seen -= 1;
-                    }
-                }
+                return table.symbols[index + code - first];
             }
             index += count;
             first = (first + count) << 1;
             code <<= 1;
         }
         panic!("bad code after {index} symbols");
+    }
+}
+
+struct Canonical {
+    counts: [usize; 16],
+    symbols: Vec<usize>,
+}
+
+impl Canonical {
+    fn new(lengths: &[usize]) -> Self {
+        let mut counts = [0; 16];
+        for len in lengths {
+            counts[*len] += 1;
+        }
+        let mut symbols = Vec::new();
+        for len in 1..16 {
+            symbols.extend((0..lengths.len()).filter(|symbol| lengths[*symbol] == len));
+        }
+        Canonical { counts, symbols }
     }
 }
 
@@ -140,7 +151,8 @@ fn inflate(stream: &[u8]) -> Vec<u8> {
     fixed_lit.extend([9; 112]);
     fixed_lit.extend([7; 24]);
     fixed_lit.extend([8; 8]);
-    let fixed_dist = [5; 30];
+    let fixed_lit = Canonical::new(&fixed_lit);
+    let fixed_dist = Canonical::new(&[5; 30]);
     let mut bits = Bits {
         bytes: stream,
         at: 0,
