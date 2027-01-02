@@ -229,10 +229,6 @@ fn default_concurrency() -> u32 {
     1
 }
 
-fn default_every() -> u32 {
-    10
-}
-
 fn default_max_run() -> u32 {
     90
 }
@@ -246,8 +242,6 @@ pub struct Config {
     pub owners: Vec<String>,
     #[serde(default = "default_concurrency")]
     pub concurrency: u32,
-    #[serde(default = "default_every")]
-    pub dispatch_every_minutes: u32,
     #[serde(default = "default_max_run")]
     pub max_run_minutes: u32,
 }

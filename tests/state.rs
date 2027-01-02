@@ -90,19 +90,32 @@ fn dirs_with_config(root: &Path, text: &str) -> Dirs {
 }
 
 #[test]
-fn config_reads_four_keys_with_defaults() {
+fn config_reads_three_keys_with_defaults() {
     let root = tempfile::tempdir().unwrap();
     let dirs = dirs_with_config(root.path(), r#"{"owners":["example-owner"],"secret":"x"}"#);
     let cfg = sources::config(&dirs).unwrap();
     assert_eq!(
-        (
-            cfg.owners,
-            cfg.concurrency,
-            cfg.dispatch_every_minutes,
-            cfg.max_run_minutes
-        ),
-        (vec!["example-owner".to_string()], 1, 10, 90)
+        (cfg.owners, cfg.concurrency, cfg.max_run_minutes),
+        (vec!["example-owner".to_string()], 1, 90)
     );
+}
+
+#[test]
+fn config_ignores_dispatch_every_minutes_whatever_its_value() {
+    let root = tempfile::tempdir().unwrap();
+    for value in [r#""10""#, "10", "null", "[1]"] {
+        let text = format!(r#"{{"owners":["example-owner"],"dispatch_every_minutes":{value}}}"#);
+        let dirs = dirs_with_config(root.path(), &text);
+        assert!(sources::config(&dirs).is_ok(), "{value}");
+    }
+}
+
+#[test]
+fn a_badly_typed_used_key_still_names_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = dirs_with_config(root.path(), r#"{"owners":[],"concurrency":"2"}"#);
+    let error = sources::config(&dirs).unwrap_err().to_string();
+    assert!(error.contains("config.json"), "{error}");
 }
 
 #[test]

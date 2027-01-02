@@ -266,6 +266,23 @@ fn healthy_sources_print_the_model_and_exit_zero() {
 }
 
 #[test]
+fn a_string_dispatch_every_minutes_is_ignored() {
+    let f = Fixture::new();
+    fs::write(
+        f.config.path().join("config.json"),
+        r#"{"owners":["example-owner","example-org"],"concurrency":2,"dispatch_every_minutes":"10"}"#,
+    )
+    .unwrap();
+    let output = f.run(NOW);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn one_gh_call_per_owner_and_nothing_written() {
     let f = Fixture::new();
     let before = (tree(f.config.path()), tree(f.state.path()));
