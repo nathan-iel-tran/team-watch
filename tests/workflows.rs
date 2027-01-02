@@ -222,34 +222,12 @@ fn a_toolchain_install_in_any_form_is_found() {
 }
 
 #[test]
-fn only_the_ubuntu_test_leg_and_the_coverage_job_install_the_latest_stable_rust() {
+fn only_the_ubuntu_test_job_installs_the_latest_stable_rust() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
     let lines: Vec<&str> = text.lines().map(code).collect();
     let uses = toolchain_lines(&lines);
-    assert_eq!(
-        uses.len(),
-        2,
-        "one toolchain step in the test job and one in the coverage job"
-    );
-    let coverage_step = uses[1];
-    let coverage_job = lines[..coverage_step]
-        .iter()
-        .rev()
-        .find(|line| line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':'))
-        .map(|line| line.trim());
-    assert_eq!(coverage_job, Some("coverage:"));
-    assert_eq!(
-        lines[coverage_step].trim(),
-        lines[uses[0]].trim(),
-        "the coverage toolchain step uses the same pinned action"
-    );
-    assert_eq!(lines[coverage_step + 1].trim(), "with:");
-    assert_eq!(lines[coverage_step + 2].trim(), "toolchain: stable");
-    assert_eq!(
-        lines[coverage_step + 3].trim(),
-        "components: llvm-tools-preview"
-    );
+    assert_eq!(uses.len(), 1, "one toolchain step, in the ubuntu test job");
     let step = uses[0];
     let pin = lines[step]
         .trim()
@@ -260,23 +238,22 @@ fn only_the_ubuntu_test_leg_and_the_coverage_job_install_the_latest_stable_rust(
         "the toolchain step is pinned to a commit: {}",
         lines[step]
     );
-    assert_eq!(lines[step + 2].trim(), "with:");
+    assert_eq!(lines[step + 1].trim(), "with:");
     assert_eq!(
-        lines[step + 3].trim(),
+        lines[step + 2].trim(),
         "toolchain: stable",
         "the toolchain step names the stable channel"
+    );
+    assert_eq!(
+        lines[step + 3].trim(),
+        "components: clippy, rustfmt, llvm-tools-preview"
     );
     let job = lines[..step]
         .iter()
         .rev()
         .find(|line| line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':'))
         .map(|line| line.trim());
-    assert_eq!(job, Some("test:"));
-    assert_eq!(
-        lines[step + 1].trim(),
-        "if: matrix.os == 'ubuntu-latest'",
-        "the toolchain step is guarded to the ubuntu leg"
-    );
+    assert_eq!(job, Some("test-ubuntu:"));
     let top_env: Vec<&str> = lines
         .iter()
         .skip_while(|line| **line != "env:")
@@ -349,32 +326,48 @@ fn ci_job(name: &str) -> Job {
 }
 
 #[test]
-fn the_coverage_job_uploads_one_pinned_lcov_report() {
-    let job = ci_job("coverage");
-    let lines = job.lines;
-    for expected in [
-        "tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.154",
-        "components: llvm-tools-preview",
-        "- run: mkdir coverage",
-        "- run: cargo llvm-cov nextest --locked --lcov --output-path coverage/lcov.info",
-        "name: coverage-rust",
-        "path: coverage/lcov.info",
-    ] {
-        assert!(
-            lines.contains(&expected.to_string()),
-            "missing {expected:?}"
-        );
-    }
-    assert!(job.timeout.is_some(), "the coverage job has no timeout");
+fn the_ubuntu_test_job_records_coverage_in_its_one_test_run_and_uploads_it() {
+    let job = ci_job("test-ubuntu");
+    let lines: Vec<&str> = job.lines.iter().map(String::as_str).collect();
+    assert!(lines.contains(&"name: test (ubuntu-latest)"));
+    assert!(lines.contains(&"tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.154"));
+    let order = in_order(
+        &lines,
+        &[
+            "- run: mkdir coverage",
+            "- run: cargo llvm-cov nextest --locked --lcov --output-path coverage/lcov.info",
+            "TEAM_WATCH_REQUIRE_PWSH: '1'",
+            "name: coverage-rust",
+            "path: coverage/lcov.info",
+            "- run: cargo test --locked --doc",
+        ],
+    );
+    assert_eq!(order, Ok(()));
+    assert!(job.timeout.is_some(), "the ubuntu test job has no timeout");
     assert!(
-        lines.contains(&"runs-on: ubuntu-latest".to_string()),
+        lines.contains(&"runs-on: ubuntu-latest"),
         "a public repo must run on a hosted runner"
     );
     assert!(
         lines
             .iter()
             .any(|line| line.starts_with("- uses: Swatinem/rust-cache@")),
-        "the coverage job reuses the cargo cache"
+        "the ubuntu test job reuses the cargo cache"
+    );
+}
+
+#[test]
+fn no_separate_coverage_job_runs_the_tests_again() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+    let text = fs::read_to_string(&path).unwrap();
+    let found = jobs(&text).unwrap();
+    assert!(found.iter().all(|job| job.name != "coverage"));
+    assert_eq!(
+        runs_per_job(
+            &found,
+            "cargo llvm-cov nextest --locked --lcov --output-path coverage/lcov.info"
+        ),
+        [("test-ubuntu", 1)]
     );
 }
 
@@ -400,7 +393,7 @@ fn the_merged_report_joins_the_rust_and_the_page_script_reports() {
     let job = ci_job("merge-coverage");
     let lines = job.lines;
     for expected in [
-        "needs: [coverage, page-tests]",
+        "needs: [test-ubuntu, page-tests]",
         "pattern: coverage-*",
         "- run: awk 1 parts/coverage-rust/lcov.info parts/coverage-js/lcov.info > merged/lcov.info",
         "name: coverage-report",
@@ -539,18 +532,18 @@ fn every_rust_test_job_runs_nextest_and_the_doc_tests() {
     let found = jobs(&text).unwrap();
     assert_eq!(
         runs_per_job(&found, "cargo nextest run --locked"),
-        [("test", 1), ("windows", 1)]
+        [("windows", 1)]
     );
     assert_eq!(
         runs_per_job(
             &found,
             "cargo nextest run --locked -E 'not test(/^powershell::/)'"
         ),
-        [("test", 1)]
+        [("test-macos", 1)]
     );
     assert_eq!(
         runs_per_job(&found, "cargo test --locked --doc"),
-        [("test", 1), ("windows", 1)]
+        [("test-ubuntu", 1), ("test-macos", 1), ("windows", 1)]
     );
     assert_eq!(
         runs_per_job(&found, "cargo test --locked"),
@@ -560,57 +553,36 @@ fn every_rust_test_job_runs_nextest_and_the_doc_tests() {
 }
 
 #[test]
-fn only_the_non_ubuntu_test_leg_skips_the_powershell_tests() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
-    let text = fs::read_to_string(&path).unwrap();
-    let found = jobs(&text).unwrap();
+fn only_the_macos_test_job_skips_the_powershell_tests_and_the_ubuntu_job_requires_pwsh() {
     let filter = "-E 'not test(/^powershell::/)'";
-    let filtered: Vec<&str> = found
-        .iter()
-        .filter(|job| job.lines.iter().any(|line| line.contains(filter)))
-        .map(|job| job.name.as_str())
-        .collect();
-    assert_eq!(filtered, ["test"], "only the test job filters");
-    let lines: Vec<&str> = found
-        .iter()
-        .find(|job| job.name == "test")
-        .unwrap()
-        .lines
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let at = |command: &str| {
-        let hits: Vec<usize> = (0..lines.len())
-            .filter(|&i| lines[i] == format!("run: {command}"))
-            .collect();
-        assert_eq!(hits.len(), 1, "{command} appears once in the test job");
-        hits[0]
+    let filtered: Vec<String> = {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
+        let text = fs::read_to_string(&path).unwrap();
+        jobs(&text)
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.lines.iter().any(|line| line.contains(filter)))
+            .map(|job| job.name)
+            .collect()
     };
-    let all = at("cargo nextest run --locked");
-    assert_eq!(lines[all - 1], "- if: runner.os != 'macOS'");
-    assert_eq!(lines[all + 1], "env:");
-    assert_eq!(lines[all + 2], "TEAM_WATCH_REQUIRE_PWSH: '1'");
-    let skipping = at(&format!("cargo nextest run --locked {filter}"));
-    assert_eq!(lines[skipping - 1], "- if: runner.os == 'macOS'");
-    let matrix: Vec<&str> = lines
+    assert_eq!(filtered, ["test-macos"], "only the macOS job filters");
+    let ubuntu = ci_job("test-ubuntu");
+    let lines: Vec<&str> = ubuntu.lines.iter().map(String::as_str).collect();
+    let run = lines
         .iter()
-        .find_map(|line| line.strip_prefix("os: ["))
-        .and_then(|rest| rest.strip_suffix(']'))
-        .expect("no os matrix")
-        .split(',')
-        .map(str::trim)
-        .collect();
-    assert_eq!(
-        matrix.len(),
-        2,
-        "one ubuntu leg and one macOS leg: {matrix:?}"
-    );
-    assert_eq!(matrix[0], "ubuntu-latest");
-    assert!(matrix[1].starts_with("macos-"), "{matrix:?}");
-    assert!(
-        lines.contains(&"timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 12 || 5 }}"),
-        "the macOS timeout follows the macOS entry, whatever its image"
-    );
+        .position(|line| line.starts_with("- run: cargo llvm-cov nextest"))
+        .expect("no coverage run");
+    assert_eq!(lines[run + 1], "env:");
+    assert_eq!(lines[run + 2], "TEAM_WATCH_REQUIRE_PWSH: '1'");
+    let macos = ci_job("test-macos");
+    let lines: Vec<&str> = macos.lines.iter().map(String::as_str).collect();
+    assert!(lines.contains(&"name: test (macos-26-intel)"));
+    let runner = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("runs-on: "))
+        .expect("no runs-on");
+    assert!(runner.starts_with("macos-"), "{runner}");
+    assert!(lines.contains(&"timeout-minutes: 12"));
 }
 
 fn runs_per_job<'a>(found: &'a [Job], command: &str) -> Vec<(&'a str, usize)> {
@@ -642,32 +614,18 @@ fn a_command_counted_in_the_wrong_job_or_twice_is_not_a_pass() {
 }
 
 #[test]
-fn clippy_and_fmt_run_once_on_the_ubuntu_leg() {
+fn clippy_and_fmt_run_once_in_the_ubuntu_test_job() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml");
     let text = fs::read_to_string(&path).unwrap();
-    let lines: Vec<&str> = text.lines().map(|line| code(line).trim()).collect();
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.starts_with("os: [") && line.contains("ubuntu-latest")),
-        "the test matrix includes ubuntu-latest"
-    );
+    let found = jobs(&text).unwrap();
     for command in [
         "cargo clippy --locked --all-targets -- -D warnings",
         "cargo fmt --check",
     ] {
-        let at: Vec<usize> = lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.ends_with(command))
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(at.len(), 1, "{command} appears once");
-        assert_eq!(lines[at[0]], format!("run: {command}"));
         assert_eq!(
-            lines[at[0] - 1],
-            "- if: matrix.os == 'ubuntu-latest'",
-            "{command} is guarded to the ubuntu leg"
+            runs_per_job(&found, command),
+            [("test-ubuntu", 1)],
+            "{command} runs once, in the ubuntu test job"
         );
     }
 }
